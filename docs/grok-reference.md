@@ -8,7 +8,7 @@ The library is built into the `grok` feature. Most of it is derived from the ups
 
 `Library::add` and `add_file` add or replace definitions. `add_json` reads a JSON object of `"NAME": "definition"` pairs.
 
-Where a format's documentation and an older definition of the same name disagree, the documentation wins. `SYSLOG5424SD` reads the structured data RFC 5424 describes and is wider in two places: a name can be longer than 32 characters or hold any character but white space, `=`, `"` and `]`, and a value can hold a `]` with no backslash. `SYSLOG5424PRI` and `PROG` keep the upstream library's wider reading. `SYSLOG5424PRI` takes any number and `PROG` takes a tag that runs through a `:`. Define the name yourself for a narrower one.
+Where a format's documentation and an older definition of the same name disagree, the documentation wins. `SYSLOG5424SD` reads the structured data RFC 5424 describes and is wider in two places: a name can be longer than 32 characters or hold any character but white space, `=`, `"` and `]`, and a value can hold a `]` with no backslash. `SYSLOG5424PRI` and `PROG` keep the upstream library's wider reading. `SYSLOG5424PRI` takes any whole number and `PROG` takes a tag that runs through a `:`. Define the name yourself for a narrower one.
 
 `GrokBuilder::aliases(library)` gives a parser definitions of its own. A name in its patterns, or in another alias, finds the alias before the library. A library definition's own references still find the library, so an alias `PORT` changes `%{PORT}` in a pattern and leaves `%{HOSTPORT}` as it was. An alias that reaches itself fails the build with `GrokBuildError::Expand`, holding `GrokError::Cycle`.
 
@@ -61,11 +61,11 @@ If other projects would use your field too, [adding a primitive](adding-a-primit
 Either your scan runs or the regex answers for the whole pattern. The regex answers where:
 
 - your field can hold a character the next step can start with
-- your regex can match no text, or checks what's beside it with anything but `\b` and those lookarounds
+- your regex can match no text, has a named group, or checks what's beside it with anything but `\b` and those lookarounds
 - the pattern reads your regex differently, as one under Oniguruma or `(?i)` can
 - your field replaces `NUMBER` or `BASE10NUM` under `atomic_number(true)`.
 
-A field of yours costs 6 instructions a line more than the same stock one, for the check on its end (1,222 against 1,216 in a release build). A stock pattern such as `^%{COMMONAPACHELOG}$` has generated code, and with a field replaced it runs on steps, so it costs 2.4 times as much (5,893 against 2,470 a line). Those are the `instr_extend` rows of [the grind tools](benchmarks.md#the-grind-tools).
+A field of yours costs 6 instructions a line more than the same stock one, for the check on its end. A stock pattern such as `^%{COMMONAPACHELOG}$` has generated code, and with a field replaced it runs on steps, so it costs 2.4 times as much. [The release data](data/release-speed.tsv) has the `instr_extend` rows.
 
 ### Check your own field
 
@@ -130,7 +130,7 @@ On `agent/v8.15.0 started` that gives `version` as `8.15.0`.
 - A `_` ends a version unless a digit follows it, so `app_1.2.3_amd64.deb` gives `1.2.3`.
 - What follows a `-` is a pre-release, as the specification has it. So `5.15.0-91-generic` and `1.2.3-4ubuntu1` match whole.
 - Three numbers with dots are a version, and so is the date `24.12.2026`.
-- Each number has at most 19 digits, and the pre-release and the build at most 8 parts each.
+- The three numbers have at most 19 digits and no leading zero, and the pre-release and the build at most 8 parts each.
 - `field("SEMVER")` finds it, though `field::FIELDS` leaves it out so that the list is the same in every build. It has no [score](adding-a-primitive.md) or false-positive figure.
 - It's for patterns built at run time. `grok!` doesn't know the name, so use `Grok::builder`.
 
@@ -140,7 +140,7 @@ To compare versions, use [the CEL functions](cel-fallback.md#versions).
 
 The IPv4 and number checks are lookarounds, which the linear engine can't run. Each field's `regex` keeps them as written, and `expand` returns the regex with them. The regex tier keeps the linear engine's match where it passes them. Where the match fails one, fancy-regex reads the record from that match's start with the lookarounds as written, so the next branch there still gets its turn.
 
-Each pattern searches once a record. The fancy-regex searches a record runs, on this tier and the backtracking one, share 1,000,000 backtracks, which is fancy-regex's default for one search. The budget is split evenly among the patterns that can run a search, and a search past its share returns `ParseError::Limit`. The budget counts backtracks and not every step, so a search's time also grows with the line. A list doesn't search for a pattern that can start nowhere in the line, so that pattern spends none. Where the regex runs out and the steps can settle the line, their answer stands, so whether a line is an error never depends on the lines before it.
+Each pattern gets at most one fancy-regex search a record. The fancy-regex searches a record runs, on this tier and the backtracking one, share 1,000,000 backtracks, which is fancy-regex's default for one search. The budget is split evenly among the patterns that can run a search, and a search past its share returns `ParseError::Limit`. The budget counts backtracks and not every step, so a search's time also grows with the line. A list doesn't search for a pattern that can start nowhere in the line, so that pattern spends none. Where the regex runs out and the steps can settle the line, their answer stands, so whether a line is an error never depends on the lines before it.
 
 ## Dialects
 
@@ -148,7 +148,7 @@ Three dialects read a pattern:
 
 - `Dialect::Rust` reads it as written. It is the default, and what every library definition builds in.
 - `Dialect::Oniguruma` reads it as Oniguruma's Ruby syntax does, as joni and Onigmo run it (Elasticsearch, Logstash, Fluent Bit):
-  - `^` and `$` match at lines, and a final `$` allows one line terminator.
+  - `^` and `$` match at lines, and a final `$` allows one line terminator, except under [`Span::Whole`](grok.md#whole-lines).
   - `(?m)` lets `.` cross a newline.
   - `\<` and `\>` are the brackets, `\h` is a hex digit and `\R` is one line break.
   - `\d`, `\w` and `\s` are ASCII, unless `ascii_classes(false)` is set.
@@ -157,14 +157,14 @@ Three dialects read a pattern:
 - `Dialect::Pcre` reads it as a PCRE engine does:
   - `\<` and `\>` are the brackets.
   - A `[` inside a class is the bracket unless it opens `[:name:]`.
-  - A branch-reset group `(?|...)` is a plain group.
+  - A branch-reset group `(?|...)` reads as `(?:...)`.
   - Definitions stay in Rust's syntax, one written inside the pattern included, so `a++` there is a repeat of a repeat.
 
 `Dialect` is the crate-wide `grippo::Dialect`, and `grippo::grok::Dialect` names the same type. grok reads the Rust, Oniguruma and PCRE dialects. `Dialect::Java`, `Dialect::JavaScript` and `Dialect::Python` fail the build with `GrokBuildError::Expand`, holding `GrokError::Dialect`, because grok's native steps don't read their meanings. `strmatch` reads [Java, PCRE2, JavaScript and Python](dialects.md#java-regexes). Its `Dialect::Pcre` is PCRE2 as pcre2test reads it, strict where grok's reading is lenient.
 
 In both the Oniguruma and PCRE dialects a `{` that opens no interval is the brace, and `{,n}` is `{0,n}`. Oniguruma names a group `(?'name'...)` or `(?<NAME:field:type>...)`. A name may hold dots: `(?<user.name>...)` writes the field `user.name`, and `\k<user.name>` reads it back where the pattern backtracks. Oniguruma takes any group with the name, so a backreference to a name two groups before it have fails the build with `GrokBuildError::Expand`, holding `GrokError::Backreference`.
 
-`INT`, `NUMBER`, `PORT` and the other numeric stock patterns read `[0-9]` in every dialect, so a captured number is ASCII digits. `number_from_hint` reads one as `i64`, then as `u64`, and gives `None` past that, so the caller keeps the text. `UNIXPATH` takes a Unicode letter, mark or digit in every dialect. Under Oniguruma a pattern with `\d`, `\w`, `\s` or a POSIX bracket, written or inside a definition such as `%{WORD}` or `%{NOTSPACE}`, runs its native steps on an ASCII line only. A line with a byte past ASCII takes the regex, which reads the classes as Oniguruma does. `[[:alpha:]]` in the Rust dialect stays ASCII, as Rust's syntax has it.
+`INT`, `NUMBER`, `PORT` and the other numeric stock patterns read `[0-9]` in every dialect, so a captured number is ASCII digits. Under `:int`, `number_from_hint` reads one as `i64`, then as `u64`, and gives `None` past that, so the caller keeps the text. `UNIXPATH` takes a Unicode letter, mark or digit in every dialect. Under Oniguruma a pattern with `\d`, `\w`, `\s` or a POSIX bracket, written or inside a definition such as `%{WORD}` or `%{NOTSPACE}`, runs its native steps on an ASCII line only. A line with a byte past ASCII takes the regex, which reads the classes as Oniguruma does. `[[:alpha:]]` in the Rust dialect stays ASCII, as Rust's syntax has it.
 
 `GrokBuilder::ascii_classes(false)` reads them as Oniguruma's default syntax does, which VRL's `parse_groks` and the `grok` crate run: `\w` takes U+00E9, which Ruby syntax leaves out. Its `\w` is then the set C Oniguruma has. Rust's lacks U+00B2, U+00B3, U+00B9 and U+00BC to U+00BE, which `\w` takes outside a class only, and has U+200C and U+200D, which neither takes. `\d` and `\s` are Rust's own sets, which match C Oniguruma's.
 
@@ -178,12 +178,12 @@ With `backtracking`, `GrokBuilder::backtracking_pattern` adds a pattern that run
 
 ## Limits on lowering
 
-Past these a pattern fails the build or stays on the regex:
+These bound a pattern and its steps:
 
 - A pattern expands to at most 1 MiB (`GrokError::TooLarge`), and definitions nest 64 deep (`GrokError::TooDeep`). Both are `ErrorClass::Limit` errors, held in `GrokBuildError::Expand`.
 - A list builds one combined regex, and a pattern's own regex on the first record that needs it, so memory grows with the list's length.
 - A pattern of more than 8,192 references, or groups and definitions nested past 250, stays on the regex.
-- A repeated group runs at most 127 passes on the steps, shared with any group nested in it, and leaves a longer record to the regex. The exception is a greedy group where nothing after it can start where a pass starts and each pass has one end. Its passes then run in turn with no limit, as RFC 5424's structured data does.
+- A repeated group holds at most 128 passes open on the steps, shared with any group nested in it, and leaves a longer record to the regex. The exception is a greedy group where nothing after it can start where a pass starts and each pass has one end. Its passes then run in turn with no limit, as RFC 5424's structured data does.
 
 A field that is one class repeated (`%{DATA}`, `%{NOTSPACE}`, `%{GREEDYDATA}`) tries its ends in the regex's order, and a choice tries its branches in order. Any other field settles its end per record. Where its characters leave one place the rest of the pattern can start, the field's scanner settles it, and where they leave none the record misses. Otherwise the field regex's DFA lists every end it can reach, and when one of those alone lets the rest start, the regex has to end the field there as well. The first record that needs a costly DFA builds it, and others take the regex until it's ready.
 

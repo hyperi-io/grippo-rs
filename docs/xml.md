@@ -59,7 +59,7 @@ With `record: auto` the records are the elements named by the most frequent repe
 - One element is carried at a time, so an element entry at or inside another's element is rejected.
 - `carry` and `single` take a slash path, `/feed/entry`, or a dotted one, `feed.entry`. A name holding `.` is quoted: `feed["a.b"]`.
 
-No two keys of an object are the same. The metadata key, `_xml` by default, keeps its name, then an attribute does, then an element, then the text. Any other key of that name gets `_` before it, as many as it takes to match no other key. So `<_xml>` is `__xml`, or `___xml` beside a real `__xml`, and under `text_key: value` the text beside a `<value>` element is `_value`. Under `namespaces: expand` two prefixes of one namespace can give two attributes one key, which is then a list of their values, as a repeated element's is. An element named as an attribute's key or the text's, such as `<@x>` or `<#text>`, is `malformed`.
+No two keys an element converts to are the same. The metadata key, `_xml` by default, keeps its name, then an attribute does, then an element, then the text. Any other key of that name gets `_` before it, as many as it takes to match no other key. So `<_xml>` is `__xml`, or `___xml` beside a real `__xml`, and under `text_key: value` the text beside a `<value>` element is `_value`. Under `namespaces: expand` two prefixes of one namespace can give two attributes one key, which is then a list of their values, as a repeated element's is. With the default keys, `<@x>` and `<#text>` are `malformed`.
 
 ## SOAP envelopes
 
@@ -67,14 +67,14 @@ A SOAP 1.1 or 1.2 envelope is unwrapped:
 
 - Records come from inside `Body`.
 - `Header` lands in `_xml.soap.header` of the first record only.
-- A `Fault` is `XmlError::SoapFault`, with `to_json()` giving its code, subcode, reason, node, role and detail. Where you ask for the envelope or its `Body` as the record, with `record` or `xml::to_json`, the fault is part of that record.
+- A `Fault` is `XmlError::SoapFault`, with `to_json()` giving its version, code and reason, and any subcode, node, role and detail. Where you ask for the envelope or its `Body` as the record, with `record` or `xml::to_json`, the fault is part of that record.
 - Each config lists its own `envelopes`, SOAP 1.1 and 1.2 by default. A list given replaces them, so two configs in one process can unwrap different envelopes.
-- Serde and `XmlConfig::check` reject the same configs, each with an `EnvelopeError`: here, two envelopes for one root and a path that is empty or has an empty step.
+- `XmlConfig::check` returns an `EnvelopeError` for two envelopes for one root or a path that is empty or has an empty step, and serde rejects the same configs with its own error.
 - `dialects: off` reads an envelope like any other document.
 
 ## Limits and errors
 
-A `<!DOCTYPE>` is rejected, so no declared entity is ever expanded. The predefined entities and character references decode. Malformed XML is an error, never a partial record, and any error ends an `XmlRecords` stream. An attribute value holding a plain `<` or U+FFFF is read, though XML allows neither. Plain text and CDATA outside the root element are ignored.
+A `<!DOCTYPE>` is rejected, so no declared entity expands. The predefined entities and character references decode. Malformed XML is an error, never a partial record, and any error ends an `XmlRecords` stream after the records before it. An attribute value holding a plain `<` or U+FFFF is read, though XML allows neither. Plain text and CDATA outside the root element are ignored.
 
 These caps hold by default:
 
@@ -90,9 +90,8 @@ These caps hold by default:
 - Until `record: auto` knows the split, the reader holds the document. It settles on what it has read once the held bytes reach `detect_bytes`, checked on whole chunks, so chunk boundaries can move the split, and `detect_bytes` can exceed `max_record_bytes`.
 - An element in a record's tree, a SOAP header or fault, or the context carried counts 128 bytes plus its names, an attribute 48 bytes plus its name and value, and text as held.
 - Text still waiting for its end counts as it is held, and so do the names and namespace declarations of the elements still open.
-- `detect_bytes` is where `record: auto` stops waiting for the split.
 
-A UTF-16 byte order mark or a declared encoding is decoded with `charset::Transcoder`, on encoding_rs. Bytes that don't decode are `malformed`, never replaced.
+A UTF-16 byte order mark or a declared non-UTF-8 encoding is decoded with `charset::Transcoder`, on encoding_rs. Bytes that don't decode are `malformed`, never replaced.
 
 `XmlError::kind()` gives a stable label: `malformed`, `too_deep`, `record_too_large`, `too_many_attributes`, `doctype`, `encoding`, `soap_fault` or `finished`, a chunk fed after `finish` or after an error. Map it to a status or a metric label. Don't match on the error's text.
 
@@ -113,7 +112,7 @@ A character reference is digits alone and names a character XML 1.1 allows: `&#x
 
 `XmlConfig` reads and writes with serde, `carry` in its order, and derives a JSON Schema under `schemars`. A `serde_json::Value` sorts object keys, so `carry` keeps its order through JSON or YAML text and loses it through a `Value`. Writing a config that wouldn't read back is an error:
 
-- a `record` or `carry` path that is empty or has an empty step
+- a `record`, `carry` or envelope path that is empty or has an empty step
 - an empty `attr_prefix`
 - two element `carry` entries where one is at or inside the other
 - two envelopes for one root
@@ -145,7 +144,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The read goes through the document once. Where two steps of the set match one element, such as `a` and `a[@id="1"]`, it reads that element's content once for each. An element no path wants is skipped by counting its tags, with no name, attribute or text read, and the walk stops once every path has its answer. `Paths` is `Send + Sync` and `Slots` is per-worker scratch. A read allocates nothing once `Slots` has grown to the set and to the most attributes and namespace declarations one tag of a document holds, except for a namespace URI spelled with a reference.
+The read goes through the document once. Where two steps of the set match one element, such as `a` and `a[@id="1"]`, it reads that element's content once for each. An element no path wants is skipped by counting its tags, with nothing inside it read, and the walk stops once every path has its answer. `Paths` is `Send + Sync` and `Slots` is per-worker scratch. A read allocates nothing once `Slots` has grown to the set and to the most attributes and namespace declarations one tag of a document holds, except for a namespace URI spelled with a reference.
 
 These path forms read a document:
 
@@ -191,7 +190,7 @@ The five XML entities and character references decode, and a `<!DOCTYPE>` is mal
 
 ## As a record
 
-`record::Xml`, with the `record` feature too, reads one document as a `record::Record` on the same scanner. CEL filters run on it with no JSON round trip, and `Scrubber::scrub_xml_with` scrubs it and splices each masked value back escaped. [The XML mapping and write-back](record.md#xml-records) are in the record page.
+`record::Xml`, with the `record` feature too, reads one document as a `record::Record` on the same scanner. CEL filters run on it with no JSON round trip, and `Scrubber::scrub_xml_with` scrubs it and splices each masked value back escaped. See the [XML mapping](record.md#xml-records) and [write-back](record-walk.md#writing-a-record-back).
 
 To filter or scrub a document, use `record::Xml` and `scrub_xml_with`. Don't convert to JSON and back.
 

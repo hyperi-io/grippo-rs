@@ -8,7 +8,7 @@ The parsers grippo ships, each a [`Parser`](parse.md#a-parser) to name in a chai
 
 ## Each format in detail
 
-The rules and settings of each parser are on three reference pages:
+The parsers' rules are on three reference pages, and their config keys are in [the settings table](parse-reference.md#format-settings):
 
 | Page | Formats |
 | --- | --- |
@@ -73,7 +73,7 @@ None of these is detected, so each is named in a chain.
 
 The `yaml`, `toml`, `msgpack` and `protobuf` parsers name fields as `ndjson` names them, and `protobuf` reads its message by a descriptor set from config.
 
-`Formats::stock()` also builds `csv`, `dissect`, the cloud log parsers, `ini`, `properties`, `dotenv`, `http`, `headers`, `protobuf` and `otlp` from their settings ([the settings table](parse-reference.md#format-settings)). The access log parsers, `logfmt`, `prometheus`, `yaml`, `toml` and `msgpack` are built and registered by the caller.
+`Formats::stock()` also builds `grok`, `csv`, `dissect`, the cloud log parsers, `ini`, `properties`, `dotenv`, `http`, `headers`, `protobuf` and `otlp` from their settings ([the settings table](parse-reference.md#format-settings)). The access log parsers, `logfmt`, `prometheus`, `yaml`, `toml` and `msgpack` are built and registered by the caller.
 
 `syslog` and `ndjson` are [Generic](parse.md#detection), so a Specific parser that fires on the same line wins: a GELF message under syslog parses as `gelf`.
 

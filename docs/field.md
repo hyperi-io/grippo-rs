@@ -31,7 +31,7 @@ On valid UTF-8, `Defer` happens in one place. A `UNIXPATH` segment with a non-AS
 
 A field's answer is the regex's first one, leftmost-first. Inside a longer pattern the regex can back into a field to try another length. The grok planner [lowers](grok.md#what-lowers-to-native-steps) a capture where it can't, so one answer is enough.
 
-`Field::new` makes a field of your own from a regex and a scan that keeps to the same rules, and [grok](grok-reference.md#your-own-fields) runs it as it runs these. `Field::score` gives the score out of 10 of the job a field does, and `None` for your own unless `with_score` gave it one.
+`Field::new` makes a field of your own from a regex and a scan that keeps to the same rules, and [grok](grok-reference.md#your-own-fields) runs it as it runs these. `Field::score` gives a stock field's three marks out of 10 (`common`, `faster`, `small`). It is `None` for `SEMVER`, and for your own field unless `with_score` set one.
 
 Property tests hold every answer that isn't `Defer` to the regex's, on lines with a byte that isn't UTF-8 too. The regex reads whole characters only, so a text field stops at such a byte and the checked IPv6 fields defer beside one.
 

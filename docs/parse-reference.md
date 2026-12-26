@@ -46,13 +46,13 @@ All three have default bodies, so a sink that overrides none gets the field it a
 
 A name is its keys joined with `.`, in `grippo::path::Path`'s grammar. An empty key, or one holding `.`, `[`, `]` or `"`, is written as a JSON string in brackets, with no `.` before it, so `{"a.b":1}` writes `["a.b"]` and `{"a":{"b":1}}` writes `a.b`. Every other key is written as it is.
 
-`ndjson`, `gelf`, `xml`, `kv`, `csv`, `cef`, `leef`, `w3c` and syslog's structured data names quote their keys. Grok reads `[a][b]` references and named groups the same way, so `[a][b]` is `a.b` and `[a.b][c]` is `["a.b"].c`. A sink that joins prefixes itself drops the `.` before a part that opens with `["`, as `PrefixStack` does.
+Every stock parser whose keys come from the record quotes them, syslog's structured data names included. Grok reads `[a][b]` references and named groups the same way, so `[a][b]` is `a.b` and `[a.b][c]` is `["a.b"].c`. A sink that joins prefixes itself drops the `.` before a part that opens with `["`, as `PrefixStack` does.
 
-The readers take the same names: `record::Fields`, a hop's `field("...")`, scrub's `except_fields`, and `xml`'s `single` and `carry`. `field('a["b"]')` and `field("a.b")` name the same field. `grippo::path::keys` gives a name's keys decoded, for a flat writer: `["say \"hi\""]` is the one key `say "hi"`, `["a.b"]` is `a.b`, and `a.b` is `a` then `b`.
+The readers take the same names: `record::Fields`, a hop's `field("...")`, scrub's `except_fields`, and `xml`'s `single` and `carry`. `field("a[\"b\"]")` and `field("a.b")` name the same field. `grippo::path::keys` gives a name's keys decoded, for a flat writer: `["say \"hi\""]` is the one key `say "hi"`, `["a.b"]` is `a.b`, and `a.b` is `a` then `b`.
 
 ## Errors
 
-Every grippo error implements `Classify`. `error.class()` gives its `ErrorClass` with no match on the crate's own variants: `malformed`, `missing`, `limit`, `type`, `range`, `refused`, `state` or `external`, the same words in every crate. A third-party error sits behind `source()`, boxed, so a dependency's next major isn't a change to grippo's types. `ResolveError::Settings` is the exception: it gives its reason as text and has no `source()`.
+Every grippo error but `grippo::regex::Error` implements `Classify`. `error.class()` gives its `ErrorClass` with no match on the crate's own variants: `malformed`, `missing`, `limit`, `type`, `range`, `refused`, `state` or `external`, the same words in every crate. A third-party error sits behind `source()`, boxed, so a dependency's next major isn't a change to grippo's types. `ResolveError::Settings`, `ProtobufError::Descriptor`, `GrokError::Json` and `regex::Error` keep only its text.
 
 A parser of yours returns `ParseError::Malformed`, `ParseError::Incomplete` for a record whose input ends before it closes, or `ParseError::Limit` where they fit, and `ParseError::Other { class, source }` for any other failure.
 
@@ -62,10 +62,10 @@ The `ndjson` and `gelf` parsers give one answer for a record that fails, the fir
 | --- | --- | --- | --- |
 | 1 | The walk passes the nesting bound or the name budget | `Limit` | `Limit` |
 | 2 | A container past the bound, read by brackets and quotes | `Limit` | `Limit` |
-| 3 | A root object that never closes | `Incomplete` | no match |
+| 3 | A root object past `{"` that never closes | `Incomplete` | no match |
 | 4 | Anything else the walk rejects | `Malformed` at the byte it stopped | no match |
 
-`plan.frame` returns a `framing::FrameError`. `Malformed { offset, reason }` is for input that doesn't fit the framing (class `malformed`), and `TooLong { len, max }` for a record over `max_bytes` (class `limit`). `ParseError::Frame` holds one, and `?` converts it.
+`plan.frame` and `plan.finish` return a `framing::FrameError`. `Malformed` and `Truncated` have class `malformed`. `TooLong` (a record over `max_bytes`), `TooMany` and `TooManyGroups` (a document past [`framing_max_records` or `framing_max_groups`](framing.md#caps)) have class `limit`. `ParseError::Frame` holds one, and `?` converts it.
 
 ## Detection cost
 
@@ -77,13 +77,11 @@ A transport that knows its format avoids detection by naming the parser:
 
 ## How a chain parses
 
-A chain parses every record by these rules:
-
-- A record parses the same way every time. Nothing is remembered between records.
+- A record parses the same way every time, whatever came before it.
 - `auto*` ends its chain. It skips the field a parser writes as a copy of its body, so a body isn't parsed twice.
 - The first hop writes plain names. Every other parser writes under its name and a dot (`cef.act`), and `prefix` sets either.
 - A value its parser had to unescape is parsed where it sits, and the fields below it are copied out once.
-- A named parser's signature runs first unless the cost table says the parser rejects a line more cheaply. The table is the `x86_64` one, so off `x86_64` every signature runs first. `gelf`, `hec` and `beats` never run a signature ahead of themselves, on any architecture.
+- A named parser's signature runs first unless the cost table says the parser rejects a line more cheaply. A parser whose `gated_by_signature` is `false`, as `gelf`, `hec` and `beats` are, skips it. The table is the `x86_64` one, so off `x86_64` every other signature runs first.
 
 ## Bounds
 
@@ -134,16 +132,16 @@ Each format's settings are a serde type in its module of `grippo::format`, `grip
 | `protobuf`, `otlp` | `protobuf::ProtobufConfig` | `message`, `descriptors` |
 | every decoder | `decode::DecoderConfig` | `max_bytes` and the keys below |
 
-- `syslog` takes `levels`, `numbers` or `names`. `cisco` reads [Cisco's header forms](formats-logs-reference.md#cisco-headers) and is off by default. A `%FAC-SEV-MNEMONIC` code isn't a tag, as RFC 3164 4.1.3 has a TAG alphanumeric, so it stays in the message. The name `syslog_nopri` sets `pri_optional`, and `syslog` rejects it.
+- `syslog` takes `levels`, as `numbers` (the default) or `names`. `cisco` reads [Cisco's header forms](formats-logs-reference.md#cisco-headers) and is off by default. A `%FAC-SEV-MNEMONIC` code isn't a tag, as RFC 3164 4.1.3 has a TAG alphanumeric, so it stays in the message. The name `syslog_nopri` sets `pri_optional`.
 - `ndjson` takes `arrays` as `each`, `json` or `json_compact`, `objects` as `flatten`, `json` or `json_compact`, and `nulls` as `skip` or `keep`.
 - `dissect` needs `pattern`. `trim_line_end` is true by default, and false matches the input as given.
 - `grok` needs `patterns` and also takes `strict`, `validate`, `span` and `drop_empty`.
 - `ini`, `properties` and `dotenv` take no keys, because the name picks the syntax. `http` and `headers` take `incomplete_body`, which hands on a body shorter than its `Content-Length`. The name picks what it reads.
 - `aws_vpc_flow` alone takes `format`, the flow log's `${field}` format string.
 - `protobuf` and `otlp` need `message`. `descriptors` is for `protobuf` alone, the `FileDescriptorSet` in base64.
-- `skip_whitespace` is for `base64` and `base64url`. `charset` is for `charset`, its label, else the instance's, so `charset:latin1` reads Latin-1. `prefix` and `escaped` are for `rsyslog`.
+- `skip_whitespace` is for `base64` and `base64url`. `charset` is for `charset`, its label, else the instance's, so `charset:latin1` reads Windows-1252. `prefix` and `escaped` are for `rsyslog`.
 
-The name picks the variant where one type covers several. A key for another variant is rejected when it is set: `pri_optional: true` on `syslog`, or `descriptors` on `otlp`. `headers` accepts `incomplete_body` and ignores it. `logfmt` is `kv` with a preset. Register `Kv::logfmt()` and name it, or set `kv` to `KvConfig::logfmt()`. `cef`, `leef` and `cri` take no settings.
+The name picks the variant where one type covers several. A key for another variant is rejected when it is set: `pri_optional: true` on `syslog`, or `descriptors` on `otlp`. `headers` accepts `incomplete_body` and ignores it. `logfmt` is `kv` with a preset. Register `Kv::logfmt()` and name it, or set `kv` to `KvConfig::logfmt()`. A format outside the table takes none.
 
 `gelf::GelfConfig` has `allow_missing_host`, which reads a message whose `host` is missing, empty or not a string. `hec::HecConfig` has `lenient`, which takes any object with an `event` as HEC and reads past a key outside the envelope. `w3c::W3cConfig` sets the names a `w3c::W3c` reader starts from. That reader keeps a file's `#Fields:` line between records, so it is no parser and no format builds it.
 
@@ -186,7 +184,7 @@ max_depth: 4
 max_invocations: 256
 framing: { kind: none }
 settings:                   # per parser, keyed by its exact name
-  "grok:fw": { patterns: ["..."] }
+  "grok:fw": { patterns: ["^FW %{WORD:action}$"] }
 ```
 
 `candidates: [cef, leef]` limits what `auto` detects to those two. The list form takes a setting a hop:
@@ -195,21 +193,22 @@ settings:                   # per parser, keyed by its exact name
 chain:
   - syslog
   - { format: [cef, leef], prefix: "event." }
-  - { field: msg, format: "grok:fw", fallback: reject }
+  - { field: msg, format: "grok:fw", fallback: reject,
+      settings: { "grok:fw": { patterns: ["^FW %{WORD:action}$"] } } }
 ```
 
-- Only `chain` is required. A config that names no parser doesn't load.
+- Only `chain` is required. An empty chain doesn't compile.
 - A hop is a string in the chain's grammar, or a table with `format` and any of `field`, `fields`, `each`, `prefix`, `fallback` and `settings`.
 - `detect_bodies` (true) detects the body the chain's last parser hands on, a parser `auto` picked included. `false` leaves a bare `syslog` to parse its header alone.
 
 A hop and its settings follow these rules:
 
-- A hop's `settings` entry replaces the plan's for that parser. It applies to the parsers the hop names, its format list and its fallback. An `auto` or `auto*` hop names none, so a key there is stray, and a detected parser's settings go under the plan's `settings`.
+- A hop's `settings` entry replaces the plan's for that parser. It applies to the parsers the hop names, its format list and its fallback. An `auto` or `auto*` hop names only its fallback, so any other key there is stray. A detected parser's settings go under the plan's `settings`.
 - Unknown keys are rejected. So are settings for a parser the chain never runs, and a `fallback` on an `each` hop or one with a list or glob of fields. The plan's `fallback` doesn't run on such a hop either.
 
 What `auto` detects follows these rules:
 
-- Without `candidates`, `auto` detects each detectable parser under `settings` or built by a hop, then every other detectable parser the registry holds, so a configured parser wins a tie with the stock one of its name. A candidate `auto` can't detect fails the compile.
+- Without `candidates`, `auto` detects each detectable parser given `settings`, the plan's or a hop's, then every other detectable parser the registry holds, so a configured parser wins a tie with the stock one of its name. A name in `candidates` that `auto` can't detect fails the compile.
 - `hec` and `beats` join only where `candidates` lists them, whatever `settings` or a hop gives them. Under `chain: auto` with no list, settings for `hec` are stray.
 - A registry that gives one parser object under two names gives `auto` one candidate. It carries the name the config built it under, so a resolver mapping `arcsight` to the stock `cef` object, with settings for `arcsight`, has `auto` report `arcsight` for a CEF line. With settings for both names, the first in name order is the one tried. Registering a parser under a name already held keeps that name's place in `auto`'s order.
 - An instance such as `gzip:small` is a candidate beside the stock `gzip`, so a record over its cap can still read through the stock one. Name `candidates` to hold `auto` to the instance's limits.
@@ -219,12 +218,12 @@ The types are plain serde, and `schemars` adds JSON Schema.
 
 ## Counters
 
-With the `metrics` feature the plan registers its counters at compile, so a record pays no label lookup. Every name starts `grippo_`, and the config's `name` (default `default`) is the `plan` label, so two plans in one process count apart. Each name is a series per counter, so take it from a small, stable set. The first 64 distinct names a process uses keep a label, and every later one counts under `other`.
+With the `metrics` feature the plan registers its counters at compile, so a record pays no label lookup. Every name starts `grippo_`, and the config's `name` (default `default`) is the `plan` label, so plans with different names count apart. Each name is a series per counter, so take it from a small, stable set. The first 64 distinct names a process uses keep a label, and every later one counts under `other`.
 
 | Counter | Counts |
 | --- | --- |
 | `grippo_parse_layer_total{plan,depth,format}` | A parser that took an input |
-| `grippo_parse_detected_total{plan,format}` | An input `auto` or `auto*` gave to this parser |
+| `grippo_parse_detected_total{plan,format}` | An input this parser won by detection |
 | `grippo_parse_fallback_total{plan}` | A record that ended `Fallback` or `Rejected` |
 | `grippo_parse_truncated_total{plan}` | A record that ended `Truncated` |
 | `grippo_parse_error_total{plan,format}` | A parser error |

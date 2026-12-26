@@ -51,21 +51,21 @@ The table shows the reading and the parts each input gives. A `-` in the Reading
 | `203.0.113.24:8080/index.html` | - | - |
 | `"http://h:80-/ "` | - | - |
 
-A quoted input ends in a space. The quotes aren't part of it.
+A quoted input ends in a space, the quotes aside.
 
 The `URI` reading follows these rules:
 
-- Every character is in RFC 2396's legal set or is non-ASCII and neither a control nor a space. A `%` needs two hex digits. The path takes no bracket but the query, the fragment and an opaque part do.
+- Every character is in RFC 2396's legal set or is non-ASCII and neither a control nor a space. A `%` outside a bracketed host needs two hex digits. The path takes no bracket but the query, the fragment and an opaque part do.
 - The first colon before any `/`, `?` or `#` has a scheme name in front of it and something other than a fragment after it. `//` can't be all that follows the scheme.
 - A bracket in the authority is legal only as a host's IPv6 literal. Its zone after a `%` is ASCII letters, digits, `_` and `.`.
 - The authority is server-based when it has at most one `@`, its host is a hostname, a dotted IPv4 address (leading zeros allowed) or a bracketed IPv6 literal and its port is empty or digits no greater than `i32::MAX`, as Java's port is an `int`. Otherwise it's a registry authority, which has no user info, host or port. A bracketed host with a port past `i32::MAX` fails both readings.
 - A scheme with a non-empty remainder that doesn't start with `/` is opaque: only the scheme and fragment are set.
 
-The `URL` fallback trims characters at or below a space off both ends. It needs one of the schemes `http`, `https`, `file`, `ftp`, `jar` or `mailto`. A bracketed host must be an IPv6 address, with any zone, and a port must be empty or a whole number from -1 to `i32::MAX`, a `+` allowed. Any other non-empty host is taken as written, where JDK 25 rejects one with a space, a control or any of ``"<>[]\^`{|}``. An authority with two `@` has no user info, host or port. What a `jar` URL holds isn't checked, and a `mailto` URL is split as the others are where Java gives it no host or fragment.
+The `URL` fallback trims characters at or below a space off both ends. It needs one of the schemes `http`, `https`, `file`, `ftp`, `jar` or `mailto`. A bracketed host must be an IPv6 address, with any non-empty zone, and a port must be empty or a whole number from -1 to `i32::MAX`, a `+` allowed. Other hosts with a `:` fail and the rest are taken as written, where JDK 25 rejects one with a space, a control or any of ``"<>[]\^`{|}``. An authority with two `@` has no user info, host or port. What a `jar` URL holds isn't checked, and a `mailto` URL is split as the others are where Java gives it no host or fragment.
 
 The path is `Some("")` where an authority has no path and `None` where neither is there.
 
-`decoded_path` and `decoded_query` return what `getPath` and `getQuery` return. Under `Reading::Uri` that is decoded once, with bad UTF-8 as U+FFFD. Under `Reading::Url` it is as written. Both borrow when there's no escape. The raw spans are `path` and `query`.
+`decoded_path` and `decoded_query` match `getPath` and `getQuery`. Under `Reading::Uri` they decode once, with bad UTF-8 as U+FFFD. Under `Reading::Url` they don't. Both borrow when there's no escape. The raw spans are `path` and `query`.
 
 ## Percent-decoding
 
@@ -83,6 +83,6 @@ The table shows what each preset mode returns for one input.
 | `%FF` | U+FFFD | U+FFFD | U+FFFD |
 | `abc` | borrowed | borrowed | borrowed |
 
-`FORM` is `java.net.URLDecoder` with UTF-8 as JDK 25 reads it, but an encoded surrogate such as `%ED%A0%80` is three U+FFFD where Java writes one. JDK 17 and 21 parse the two digits with `Integer.parseInt`, which takes `%+5` as U+0005. `URI` is `java.net.URI`'s decoding getters. `LENIENT` never fails and leaves a bad escape as written. `Mode::new(plus, bad_escape, utf8)` builds any other mix, where `Utf8::Error` returns `PercentError::Utf8` with how many decoded bytes were UTF-8.
+`FORM` is `java.net.URLDecoder` with UTF-8 as JDK 25 reads it, but an encoded surrogate such as `%ED%A0%80` is three U+FFFD, in every preset, where Java writes one. JDK 17 and 21 parse the two digits with `Integer.parseInt`, which takes `%+5` as U+0005. `URI` is `java.net.URI`'s decoding getters. `LENIENT` never fails and leaves a bad escape as written. `Mode::new(plus, bad_escape, utf8)` builds any other mix, where `Utf8::Error` returns `PercentError::Utf8` with how many decoded bytes were UTF-8.
 
 See [domains](domain.md) to split a URI's host at its public suffix.

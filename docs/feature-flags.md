@@ -1,6 +1,6 @@
 # Feature flags
 
-The default features are `strmatch` and `parse`, and they build for `wasm32-wasip2`. No feature needs a network or TLS, and only `tokio` pulls in an async runtime. `crates/grippo/Cargo.toml` is the source for this table.
+The default features are `strmatch` and `parse`, and they build for `wasm32-wasip2`. No feature needs a network or TLS, and only `tokio` pulls in an async runtime. `crates/grippo/Cargo.toml` is the source for both tables.
 
 ## Library features
 
@@ -13,12 +13,12 @@ Everything that isn't a stock format or a decoder:
 | --- | --- | --- |
 | [`backtracking`](strmatch.md#backtracking) | `false` | Lookaround and backreferences, on `fancy-regex` |
 | `charset` | `false` | `charset::Transcoder`: UTF-16 and code pages to UTF-8 |
-| [`check`](grok-reference.md#check-your-own-field) | `false` | For your tests: `check::field`, and `check::function` with `expr-cel` |
+| [`check`](grok-reference.md#check-your-own-field) | `false` | For tests: `check::field`, `check::function` (`expr-cel`) |
 | [`compose`](compose.md) | `false` | Parsers joined from field scanners, with no pattern text |
 | [`convert`](convert.md) | `false` | Field text to a typed integer, float, boolean or IP address |
 | [`domain`](domain.md) | `false` | `domain::split`, a host name at its public suffix |
 | [`expr`](expr.md) | `false` | `expr::Program`: CEL filters with no interpreter |
-| [`expr-cel`](cel-fallback.md) | `false` | CEL that `expr` can't [lower](grok.md), run on cel-rust |
+| [`expr-cel`](cel-fallback.md) | `false` | CEL that `expr` can't [lower](expr.md), run on cel-rust |
 | [`expr-cel-pratt`](expr-reference.md#parsing) | `false` | Pratt parsing with the environment's macros and offsets |
 | [`field`](field.md) | `false` | `field::FIELDS`, `field::Edge` and `grippo::ip` |
 | [`framing`](framing.md) | `false` | The `stream`, `container` and `json_pointer` framers |
@@ -39,7 +39,7 @@ Everything that isn't a stock format or a decoder:
 | [`scrub`](scrub.md) | `false` | `scrub::Scrubber`, with secret, field, text and PII layers |
 | `scrub-json` | `false` | `Scrubber::scrub_value_with` for a `serde_json::Value` |
 | `scrub-phone` | `false` | Phone numbers in the PII layer (needs `protoc`) |
-| [`semver`](grok-reference.md#versions) | `false` | `%{SEMVER}` with `grok`, [`semver()`](cel-fallback.md#versions) with `expr-cel` |
+| [`semver`](grok-reference.md#versions) | `false` | `%{SEMVER}`, CEL [`semver()`](cel-fallback.md#versions) |
 | [`strmatch`](strmatch.md) | `true` | Regexes on the cheapest engine, and signature sets |
 | `time` | `false` | `time::parse`, `parse_any` and `render` |
 | `time-tz` | `false` | Zones by name, such as `Europe/Berlin` |
@@ -62,7 +62,7 @@ Everything that isn't a stock format or a decoder:
 
 ## Formats and decoders
 
-One feature for each stock format and each decoder:
+The `format-*` and `decode-*` features, and two bundles:
 
 <details>
 <summary>Format and decoder features</summary>
@@ -111,10 +111,10 @@ One feature for each stock format and each decoder:
 - A `KvConfig` that sets a pattern is `KvConfigError::PatternReading` under line reading. Otherwise it needs `format-kv-patterns`, and without it the error is `PatternsOff`. With it, the patterns run on the linear tiers, and one that needs backtracking is `KvConfigError::Backtracking` under `pairs`. `reading: elasticsearch` takes lookbehind at the start of a pattern and lookahead at its end. The feature turns on `StrMatcherBuilder::backtracking` only to tell a rejected pattern from a broken one.
 - `format-http`, `format-ini`, `format-msgpack`, `format-otlp`, `format-protobuf`, `format-toml` and `format-yaml` read config files and binary records through a maintained crate. See [what each reads](formats-data-reference.md#config-and-binary-layers).
 
-Each `decode-*` feature is a codec of `decode::Decoder`, which hands on the bytes it decoded ([the decoding layers](parse.md#decoding-layers)). Cargo can't turn a feature on from a chain string, so a chain naming a format or decoder the build left out is rejected when you compile the parse plan. Turn on what your chains name, or `full`. `parse::Parsers` gives `ResolveError::Unknown`, since it holds what you registered and no more. `format::resolve_error(name)` gives `ResolveError::FeatureOff` naming the feature, such as `format-yaml` for `yaml`, so a registry of your own returns it for a name it doesn't hold. `format::missing_feature(name)` names the feature alone.
+Each `decode-*` feature is a codec of `decode::Decoder`, which hands on the bytes it decoded ([the decoding layers](parse.md#decoding-layers)). Cargo can't turn a feature on from a chain string, so a chain naming a format or decoder the build left out is rejected when you compile the parse plan. Turn on what your chains name, or `full`. [Some you also register](formats.md#the-parsers), such as `yaml` and `logfmt`. `parse::Parsers` gives `ResolveError::Unknown`, since it holds what you registered and no more. `format::resolve_error(name)` gives `ResolveError::FeatureOff` naming the feature, such as `format-yaml` for `yaml`, so a registry of your own returns it for a name it doesn't hold. `format::missing_feature(name)` names the feature alone.
 
 ## What a feature turns on
 
-A feature turns on the features and crates its entry in `crates/grippo/Cargo.toml` lists. The format and decoder features turn on `parse`, and `format-gelf`, `format-hec` and `format-beats` turn on `format-ndjson`. `formats-native` turns on every format grippo parses without a parser crate, `formats-common` the formats in its row, and `full` every format and decoder with `grok` and `backtracking`. `semver` turns on `field`, `scrub` turns on `strmatch`, `record` and `windows`, and `tokio` turns on `framing`. `crates/grippo/Cargo.toml` names the crate behind each. `memchr`, `serde`, `thiserror` and `xxhash-rust` are always built.
+The format and decoder features turn on `parse`, and `format-gelf`, `format-hec` and `format-beats` turn on `format-ndjson`. `formats-native` turns on every format grippo parses without a parser crate, `formats-common` the formats in its row, and `full` every format and decoder with `grok` and `backtracking`. `semver` turns on `field`, `scrub` turns on `strmatch`, `record` and `windows`, and `tokio` turns on `framing`. `crates/grippo/Cargo.toml` lists what each feature turns on, crates included. `memchr`, `serde`, `thiserror` and `xxhash-rust` are always built.
 
 See [how the parts fit together](architecture.md).

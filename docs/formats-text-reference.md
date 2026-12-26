@@ -10,13 +10,13 @@ Dissect, key=value, logfmt, query strings, Prometheus text and CSV, as grippo's 
 
 ## Key=value lines
 
-`kv` reads each pair where it sits and skips what isn't one. These settings change that:
+`kv` reads each pair where it sits and skips what isn't one, though an unclosed quote fails the line. These settings change that:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `extra_quotes` | - | More quote characters, each closed by itself: `'` beside `"` |
 | `reading` | `pairs` | `line` reads whole, `elasticsearch` as that processor does |
-| `whitespace` | `lenient` | `strict` starts a value straight after the separator |
+| `whitespace` | `lenient` | `strict`, under `line`: a value starts at the separator |
 | `escapes` | `basic` | Under `line`, the backslash escapes quoted text undoes |
 | `trim_cr` | `false` | Drops the `\r`s that end the record before it reads |
 | `pair_pattern` | - | A regex between pairs, in place of `pair` |
@@ -26,28 +26,30 @@ Dissect, key=value, logfmt, query strings, Prometheus text and CSV, as grippo's 
 | `strip_brackets` | `false` | Under `elasticsearch`, takes brackets and quotes off a value |
 
 - `KvConfig` also sets the quotes and the delimiters, one byte or several such as `::`, and `standalone` reads a bare key as `true`.
-- Under `reading: line`, a line that isn't pairs is `ParseError::Malformed` with nothing written. With `whitespace: strict`, `a= 1` gives `a` empty and `1` is the next key.
+- Under `reading: line`, a line that isn't pairs is `ParseError::Malformed` with nothing written. With `whitespace: strict` and `standalone: true`, `a= 1` gives `a` empty and `1` = `true`.
 - `escapes` is `basic` for `\n`, `\\` and `\"`, or `go` for what Go's `strconv.Quote` writes, as [logfmt](#logfmt) reads it. `go` under `pairs` fails `Kv::from_config` with `KvConfigError::EscapesReading`.
 - `trim_cr` suits a line split at `\n` that leaves the `\r`s: `user=svc result=ok\r` gives `result` = `ok`, and `a="x"\r` reads the quoted value. The whitespace pair takes every `\r` as a delimiter already, and plain text under `line` loses it as `str::trim` does.
 - `pair_pattern` takes a pattern such as `,\s*`. It needs `format-kv-patterns`.
-- `separator_pattern` runs a key to its first match, and a pair delimiter before that leaves the key no value.
+- `separator_pattern` runs a key to its first match, and a pair delimiter before that leaves the key no value. It needs `format-kv-patterns`.
 - `next_key` counts a delimiter only where a key and its separator follow it, the key bytes that can't start either delimiter. With pair `P` and separator `=` it reads as `P(?=[^p=]+=)`, `p` the first byte of `P`. So `, ` splits Dovecot's `user=a, b, rip=1` at the second comma only. The pair delimiter's matches must all be one length, and it needs `format-kv-patterns`.
 - `escape` set to `\` with `pair` `,` keeps RFC 4514's `CN=Smith\, John` whole. `\\,` is an escaped backslash and then a delimiter, which the lookbehind `(?<!\\),` gets wrong. It needs `format-kv-patterns`.
 
+Under `pairs`, delimiters match between quote bytes on the linear-time regex [tiers](strmatch.md#tiers), and one that is escaped or fails `next_key` is tried again a byte on, as a lookaround regex would. A record's searches may do 64 times its length in logical work, plus a constant per search for vectorised read-ahead, and past that it fails with `ParseError::Limit`. Lookaround or a backreference is `KvConfigError::Backtracking`, and a pattern that can match no bytes is `KvConfigError::EmptyMatch`. `grippo::parse::EditSink` trims, unbrackets, filters and prefixes the fields any parser writes.
+
 ## The key=value line reading
 
-Under the `kv` line reading:
+`reading: line` takes no `pair_pattern`, `separator_pattern`, `next_key` or `escape`: each is `KvConfigError::PatternReading`.
 
 - Keys quote as values do. A closing quote counts only before the next delimiter or spaces and tabs to the end, else the text reads plain, quotes kept: `a="open` gives `"open`.
 - Inside quotes the `escapes` set is undone. Any other backslash stays.
 - Plain text runs to the next delimiter, trimmed as `str::trim` trims. With `standalone` off a key runs to the next separator: `a b=1` gives `a b` = `1`.
 - `pair` unset is one space, which takes a run of spaces. One that starts with a space, such as ` | `, matches as written, and any other takes the spaces before it.
-- A bare key is `true` only where the line gives it no value, written once after the values: `Cc Cc:"bob"` gives `Cc` = `bob`.
+- A bare key is `true` only where the line gives it no value, written once after the values: with `standalone`, `Cc Cc="bob"` gives `Cc` = `bob`.
 - Input that isn't UTF-8 reads with U+FFFD for each broken sequence, every value copied.
 
 A `KvConfig` with `reading: KvReading::Line`, `extra_quotes: "'"` and `standalone: true` reads `a='x y' b=2 flag` as `a` = `x y`, `b` = `2`, `flag` = `true`.
 
-`Kv::pairs(line)` returns the pairs of a line in order as a key and a value, with the quotes and escapes undone, for a caller with no sink. It reads as `parse` does under the same settings, and a bare key under `standalone` has the value `true`.
+`Kv::pairs(line)` returns the keys and values `parse` writes under the same settings, in the order it writes them, for a caller with no sink. Quotes and escapes are undone, and a bare key under `standalone` has the value `true`.
 
 `Kv::write_into(fields, &mut out)` is the reader's inverse. It appends `name=value` pairs, joined by the pair delimiter, using the same `KvConfig`.
 
@@ -55,8 +57,6 @@ A `KvConfig` with `reading: KvReading::Line`, `extra_quotes: "'"` and `standalon
 - The record is read back before it is kept. A key that is empty or holds a delimiter, or a value the line reading can't quote (not UTF-8), gives `KvWriteError::Unreadable` with `out` as it was.
 - Its `field` is one that doesn't read back, the first the check reached, and an earlier field can differ too.
 - A bare key is never written: a flag goes out as `flag=true`.
-
-Delimiters match between quote bytes on the linear-time regex [tiers](strmatch.md#tiers), and one that is escaped or fails `next_key` is tried again a byte on, as a lookaround regex would. A record's searches may do 64 times its length in logical work, plus a constant per search for vectorised read-ahead, and past that it fails with `ParseError::Limit`. Lookaround or a backreference is `KvConfigError::Backtracking`, and a pattern that can match no bytes is `KvConfigError::EmptyMatch`. `grippo::parse::EditSink` trims, unbrackets, filters and prefixes the fields any parser writes.
 
 ## The Elasticsearch key=value reading
 
@@ -87,11 +87,11 @@ Delimiters match between quote bytes on the linear-time regex [tiers](strmatch.m
 
 A key is trimmed, kept or dropped, then prefixed, in the processor's order. It puts `trim_key` and `trim_value` in a regex character class, where `]`, `\` and `^` mean what they do there, and `FieldEdits` trims each character as itself.
 
-`KvConfig::strip_brackets` is the processor's: a value loses a leading `(`, `[`, `<`, `"` or `'` and a trailing `]`, `)`, `>`, `"` or `'`, each alone, before `trim_value` trims it. So `(x`, `x)` and `"x"` give `x`, `{x}` stays, and `a]` followed by a final line break loses the `]` and keeps the break, as Java's `$` has it. It reads under `elasticsearch` only, and any other reading rejects it with `KvConfigError::StripBracketsReading`. `FieldEdits::strip_brackets` is another rule on every other parser: one matching pair of `()`, `[]`, `{}` or `<>` after the trim. `target_field` and `ignore_missing` belong to the pipeline.
+`KvConfig::strip_brackets` is the processor's: a value loses a leading `(`, `[`, `<`, `"` or `'` and a trailing `]`, `)`, `>`, `"` or `'`, each alone, before `trim_value` trims it. So `(x`, `x)` and `"x"` give `x`, `{x}` stays, and `a]` followed by a final line break loses the `]` and keeps the break, as Java's `$` has it. It reads under `elasticsearch` only, and any other reading rejects it with `KvConfigError::StripBracketsReading`. `FieldEdits::strip_brackets` is another rule, which `EditSink` applies to any parser: one matching pair of `()`, `[]`, `{}` or `<>` after the trim. `target_field` and `ignore_missing` belong to the pipeline.
 
 ## logfmt
 
-`Kv::logfmt()` reads a line as logfmt, the `key=value` pairs Go's `slog` text handler and most logfmt libraries write. It is `KvConfig::logfmt()` under the line reading above, with `whitespace: strict`, because a logfmt writer puts nothing around the `=`:
+`Kv::logfmt()` reads a line as logfmt, the `key=value` pairs Go's `slog` text handler and logfmt libraries write. It is `KvConfig::logfmt()` under [the line reading](#the-keyvalue-line-reading), with `whitespace: strict`, because a logfmt writer puts nothing around the `=`:
 
 - `level=info msg="hello world"` gives `level` = `info` and `msg` = `hello world`.
 - Inside quotes the escapes Go's `strconv.Quote` writes are undone: `\a`, `\b`, `\f`, `\n`, `\r`, `\t`, `\v`, `\\`, `\"`, a byte as `\xNN` and a character as `\uNNNN` or `\UNNNNNNNN`. `\x` bytes that aren't UTF-8, and a `\u` or `\U` that names no character, read as U+FFFD. Any other backslash stays, and so does an escape short of its hex digits.
@@ -122,7 +122,7 @@ A key is trimmed, kept or dropped, then prefixed, in the processor's order. It p
 
 `PrometheusReader` reads a stream a line at a time and keeps what its directives said about the last family named, as `W3c` keeps `#Fields:`. A sample of that family, by its name or one of its type's suffixes (`_bucket`, `_sum`, `_count` for a histogram), also gets `type`. The help and unit stay on `reader.family()`, so a sample copies nothing.
 
-`reader.sample(line)` is `line` for a caller with no sink. It returns a `PrometheusSample`: the `name`, the `labels` in order, the `value` and `timestamp` as `f64`, and the family's `kind`. A directive updates `family()` and returns `None`, and an exemplar is read and left out.
+`reader.sample(line)` is `line` for a caller with no sink. It returns a `PrometheusSample`: the `name`, the `labels` in order, the `value` as `f64`, and where there are any, the `timestamp` and the family's `kind`. A directive updates `family()` and returns `None`, and an exemplar is read and left out.
 
 ## CSV options
 
@@ -193,4 +193,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - `read_all(input, |fields| ...)` reads a stream held whole in memory in one call: the same as `frame`, `finish` and `parse` of every record, with the header row read first. Nothing is handed on from a stream that doesn't frame, and the reader is ready for the next stream either way. Each record is written under the header's names, so `frame` ends a stream in `ParseError::Limit` once its rows would take more than 1 KiB of names for each byte of it, past the first MiB of names.
 - A column past the header gets its `columns` name, counted from the row's start, and a short row writes fewer fields.
 - A broken record, text after a closing quote or a quote still open at the end of the stream, still comes out as a record, and `parse` returns the one-record parser's `ParseError::Malformed` for it. A broken header row is `frame`'s or `finish`'s error. Under `lenient` neither is broken: both read as csv-core reads them.
-- An error ends the stream and drops what the reader held. After `finish` the next chunk starts a new stream, its first record the header again, and the records `finish` released still parse under the old names.
+- A `frame` or `finish` error ends the stream and drops what the reader held. After `finish` the next chunk starts a new stream, its first record the header again, and the records `finish` released still parse under the old names.

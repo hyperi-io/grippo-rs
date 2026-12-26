@@ -8,7 +8,7 @@ The module, its features and where it lives:
 | --- | --- | --- | --- |
 | `grippo::grok` | `grok`, and `backtracking` for lookaround | `crates/grippo/src/sub/grok/grok/` | `Tier::Field`, `Regex` or `Backtracking` |
 
-A pattern takes the fastest of four routes it qualifies for:
+A pattern takes one of four routes. You pick `grok!` in code, so Figure 1 leaves it out.
 
 | Route | Takes | Runs as |
 | --- | --- | --- |
@@ -123,7 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 A suffix on a name sets the field's name, its type and what the parser does to the value:
 
-- `%{NAME:field}` writes `field`, and `%{NAME:[a][b]}` writes `a.b`. A dot inside a bracket is part of the key: `%{NAME:[a.b][c]}` writes `["a.b"].c` (see [field names](parse-reference.md#field-names)). `%{NAME}` writes nothing.
+- `%{NAME:field}` writes `field`, and `%{NAME:[a][b]}` writes `a.b`. A dot inside a bracket is part of the key: `%{NAME:[a.b][c]}` writes `["a.b"].c` (see [field names](parse-reference.md#field-names)). `%{NAME}` writes only what `NAME`'s own definition captures.
 - `:int`, `:long` and `:integer` hint `Int`, `:float`, `:double` and `:number` `Float`, `:boolean` `Bool`. The `FieldSink` decides what to store.
 - `:lowercase` and `:uppercase` change an ASCII value's case, and `:nullif(-)` writes nothing when the value is `-`.
 - `%{:ts:date(%d/%b/%Y:%H:%M:%S %z)}` builds the matcher from a strptime format in jiff's dialect and hints `Timestamp`. `%{NAME:ts:date(...)}` keeps `NAME`'s matcher and takes the hint. `%{:ts:chrono(FORMAT)}` does the same for a chrono-dialect format, with the `time` feature (see [chrono's format strings](time-reference.md#chronos-format-strings)).
@@ -134,7 +134,7 @@ A suffix on a name sets the field's name, its type and what the parser does to t
 
 ## What lowers to native steps
 
-A pattern lowers to native steps when it holds these and nothing else:
+Native steps read patterns built from these:
 
 - literal text and `%{NAME}` references
 - raw classes (`[a-z]`, `.`, `\d`, `\s`, `\w`) with `+`, `*`, `?` or `{m,n}`
@@ -146,16 +146,16 @@ A list lowers when every pattern does, anchored or not. In a list where some don
 
 Lookaround and backreferences need the backtracking tier: add the pattern with `backtracking_pattern`.
 
-Two things keep a pattern on the regex, and `Grok::blocked()` names which:
+`Grok::blocked()` says why a pattern stays on the regex. Common causes:
 
 - Syntax outside that list, such as a repeated group that holds a capture.
 - An unanchored pattern that starts with a counted run of more than 16 characters. A leading unbounded run lowers when nothing but `^` or an open group comes before it, so `\b\d+` stays on the regex.
 
 `GrokBuilder::strict(true)` fails the build on one instead. The size [limits](grok-reference.md#limits-on-lowering) are in the reference.
 
-## Lists and dialects
+## Lists
 
-`Grok::builder("grok:firewall").pattern(a).pattern(b)` runs the patterns as one search. The match that starts earliest wins, and a tie goes to the pattern listed first. The parser's signature is the literals every match starts with, when there are 64 or fewer. A caller reads it from `Parser::signature()`, and a parser with a backtracking pattern checks it before that search. Put every pattern for one source in one `Grok` and not one parser each, so the line is searched once.
+`Grok::builder("grok:firewall").pattern(a).pattern(b)` makes one list of patterns. The match that starts earliest wins, and a tie goes to the pattern listed first. The parser's signature is the literals every match starts with, when every pattern has them and there are 64 or fewer. A caller reads it from `Parser::signature()`, and a parser with a backtracking pattern checks it before that search. Put every pattern for one source in one `Grok` and not one parser each.
 
 A list asks the cheapest engine that can answer. While recent lines mostly settle there, a list of up to 64 patterns starts with one of two first tries:
 

@@ -33,11 +33,11 @@ A syslog timestamp has no year, so set `TimeDefaults::year` or `now`, or the rea
 
 `time::parse_any(&formats, bytes, &defaults)` tries a list of formats in order, and the first that reads the text wins. Use it for a config that accepts ISO 8601, then epoch milliseconds, then a pattern. A text a format doesn't fit, or whose field is out of range, passes to the next, so `13/02/2026` fails `%m/%d/%Y` and reads as `%d/%m/%Y`. A text that fit and then met a rule stops the list with that error: `TimeError::Zone` for a zone name that is unknown or ambiguous, `TimeError::Dst` for a gap or fold under `DstRule::Reject` (a `Chrono` format ignores the rule and fails with `TimeError::Range`), and `TimeError::NoYear`. With none read, the error is the last format's.
 
-`time::parse_value(&format, &value, &defaults)` takes a `grippo::Value` from a record read. A string is read as `parse` reads its text, and a number as the digits it prints, so `1700000000` under `EpochUnit::Seconds` is an instant and under a date pattern is rejected. A bool, a null, a list or a map is `TimeError::Shape`.
+`time::parse_value(&format, &value, &defaults)` takes a `grippo::Value` from a record read. A string is read as `parse` reads its text, and a number as the digits it prints, so `1700000000` under `EpochUnit::Seconds` is an instant and under `IsoProfile::GROK` is rejected. A bool, a null, a list or a map is `TimeError::Shape`.
 
 ## Reading under a zone chain
 
-`time::TimeReader::new(formats, options)` holds a list of formats and a `ReadOptions` once, and is `Send + Sync`. A stamp whose text names no zone takes the record's, else the batch's, else the reader's `ReadOptions::zone`, else `ZoneFallback`: `Utc`, or `System` for the host's zone, read once by `new`. Epoch counts, TAI64N labels and FILETIMEs are UTC and skip the chain.
+`time::TimeReader::new(formats, options)` holds a list of formats and a `ReadOptions` once, and is `Send + Sync`. A stamp whose text names no zone takes the record's, else the batch's, else the reader's `ReadOptions::zone`, else `ZoneFallback`: `Utc`, or `System` for the host's zone, read once by `new`. Epoch counts (`DotNetTicks` aside), TAI64N labels and FILETIMEs are UTC and skip the chain.
 
 - `read(bytes, &record)` and `read_value(&value, &record)` read one record. `read_number(n, &record)` reads a `number::Number` you hold as `read_value` reads it, with no `Value` to build. `RecordContext::zone` is the text of a zone field, read through `ReadOptions::names` and only where the stamp's text names none. Empty is unset. Text that names no zone is `TimeError::Zone`, and never a step down the chain.
 - `batch(&BatchContext)` gives a `BatchReader` for one batch on one worker. `BatchContext` and `RecordContext` carry a `year` and a `date`. A time of day with no date takes the record's date, then the batch's. With neither, a Java pattern reads 1 January and strptime fails.
@@ -46,11 +46,11 @@ A syslog timestamp has no year, so set `TimeDefaults::year` or `now`, or the rea
 
 ## Defaults for what a timestamp leaves out
 
-`TimeDefaults` applies to the syslog, ISO, strptime and Java formats:
+`TimeDefaults` applies to the syslog, ISO, strptime and Java formats, and its `zone` to `Chrono` and `DotNetTicks`:
 
 - `zone`, for a text with no offset: UTC, a fixed offset, or with `time-tz` a zone such as `Europe/Berlin` that follows its daylight saving rules.
 - `year`, for a syslog timestamp or a strptime format with a month and no year.
-- `now`, used when `year` is unset, with `year_rule`. `YearRule::Nearest`, the default, takes the year that puts the month and day, or the day of the year, nearest `now`: a December line read in early January lands in the year before, and a November line read on 1 March is last year's. A March line read on 6 December is next year's, so a backfill sets `year` or `YearRule::ThisYear`. `YearRule::ThisYear` takes the year `now` is in.
+- `now`, used when `year` is unset, with `year_rule`. `YearRule::Nearest`, the default, takes the year that puts the month and day, or strptime's `%j`, nearest `now`: a December line read in early January lands in the year before, and a November line read on 1 March is last year's. A March line read on 6 December is next year's, so a backfill sets `year` or `YearRule::ThisYear`. `YearRule::ThisYear` takes the year `now` is in.
 - `year_rule` reads `now` in the zone that places the stamp, which is the one the text names, else `zone`. `Jan 01 00:30:00 +1100` read at 18:00 UTC on 31 December takes the new year, because it is already 1 January at +11:00. Elasticsearch takes the year in UTC, so it differs for the hours either side of new year where the zone and UTC disagree.
 
 ## Instants to text
@@ -70,7 +70,7 @@ An instant that comes as seconds and nanoseconds goes through `render_parts(secs
 
 A stamp from `parse` writes in its own offset with `stamp.zone_or(&zone)`, and a stamp with no offset in `zone`.
 
-`RenderFormat::strftime(dialect, format)` builds a format from text as `TimeFormat::strptime` does, and writes one instant so a directive jiff can't write fails then. It rejects `StrptimeDialect::Chrono`, which only reads. It is the only way to build a `StrftimeFormat`. jiff has no `%+`.
+`RenderFormat::strftime(dialect, format)` builds a format from text as `TimeFormat::strptime` does. Outside the Java dialects it writes one instant, so a directive jiff can't write fails then. It rejects `StrptimeDialect::Chrono`, which only reads. It is the only way to build a `StrftimeFormat`. jiff has no `%+`.
 
 ## Formats built at run time
 
