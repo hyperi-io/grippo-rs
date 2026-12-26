@@ -1029,8 +1029,20 @@ fn backtrack(pattern: &str, text: &str, opts: Options) -> Result<Option<Classifi
     Ok(Some(Classified {
         java_empty: opts.java_empty_matches,
         non_empty,
+        boundary_safe: non_empty && !drops_unicode(&text),
         ..Classified::new(plan, descriptor, Groups::of(info))
     }))
+}
+
+/// Whether a group of `text` may turn Unicode off, which lets a match split a character.
+#[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+fn drops_unicode(text: &str) -> bool {
+    text.split("(?").skip(1).any(|group| {
+        let flags = group.split([':', ')']).next().unwrap_or(group);
+        flags
+            .split_once('-')
+            .is_some_and(|(_, off)| off.contains('u'))
+    })
 }
 
 /// Whether fancy-regex 0.21's optimiser may rewrite the repeats of `e`: one

@@ -471,6 +471,29 @@ mod tests {
         }
     }
 
+    /// A match of whole characters needs no search for its place, and one of bytes does.
+    #[test]
+    fn a_str_match_is_one_on_character_boundaries() {
+        for (pattern, safe) in [
+            (r"\w+(?=:)", true),
+            (r"\w*(?=:)", false),
+            (r"(?i-u:[^a])(?=.)", false),
+            (r"(?-u:\xA9)(?=:)", false),
+        ] {
+            let Ok(m) = built(pattern, Dialect::Rust) else {
+                continue;
+            };
+            assert_eq!(m.boundary_safe, safe, "{pattern}");
+            for text in ["\u{e9}:", "ab:", ":", "\u{e9}"] {
+                assert_eq!(
+                    m.is_match_str(text),
+                    m.find_str(text).is_some(),
+                    "{pattern}"
+                );
+            }
+        }
+    }
+
     /// A byte that isn't UTF-8 reads as one the pattern can't match: a line end
     /// for a pattern with a dot, and `\x01` for the rest.
     #[test]
