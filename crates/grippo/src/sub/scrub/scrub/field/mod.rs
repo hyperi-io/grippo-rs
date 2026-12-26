@@ -3841,7 +3841,9 @@ impl<'a> Values<'a> {
         if !matches!(bytes.get(from), Some(b'[' | b'{')) {
             return None;
         }
-        self.line(from);
+        let line = self.line(from);
+        // A string stops at a line break, so a quote before a bracket ending its line opened none.
+        let quoted = enclosed.quoted() && !self.text[from + 1..line].trim_ascii_start().is_empty();
         let spread = !enclosed.quoted() && matches!(self.line_last, b',' | b'[' | b'{');
         let limit = if spread {
             bytes.len()
@@ -3857,7 +3859,7 @@ impl<'a> Values<'a> {
             let b = bytes[at];
             let before = run;
             run = if b == b'\\' { run + 1 } else { 0 };
-            if enclosed.quoted() {
+            if quoted {
                 match b {
                     b'\n' | b'\r' => break,
                     b'"' if before.is_multiple_of(2) => break,
@@ -4089,6 +4091,14 @@ impl<'a> Values<'a> {
     /// stays around the mask.
     fn colon(&mut self, from: usize, header: Header, enclosed: Enclosed) -> Read {
         let text = self.text;
+        // A list on the lines after the key.
+        if text[from..].starts_with("- ")
+            && let key = text[..from].trim_ascii_end().len()
+            && let Some(line) = text[key..from].find('\n')
+            && let Some(end) = self.indented_end(key, key + line, enclosed.quote)
+        {
+            return Read::whole(end, Cover::Mask);
+        }
         if matches!(text.as_bytes().get(from), Some(b'|' | b'>' | b'!' | b'&'))
             && let Some(read) = self.yaml(from, header, enclosed)
         {
@@ -5161,6 +5171,16 @@ fn pair_spans(
                 && opens_pair(&text[head.end..], matcher)
         {
             continue;
+        }
+        // After `=`, the indented line under a key holds its value, unless a name starts it.
+        let value = text[head.end..].trim_ascii_start();
+        if separator == Separator::Equals
+            && text[head.end..].starts_with(['\r', '\n'])
+            && text[..text.len() - value.len()].ends_with([' ', '\t'])
+            && !text[head.start..].starts_with('-')
+            && !(value.is_empty() || key_follows(value))
+        {
+            head.end = text.len() - value.len();
         }
         let open = key_open(text, &head);
         let enclosed = values.open.at(text.as_bytes(), open);

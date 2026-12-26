@@ -1380,6 +1380,53 @@ fn a_value_holding_brackets_quotes_or_escapes_is_masked_whole() {
     }
 }
 
+/// A value on the lines after its key masks where the key's quotes are unclear, after another
+/// credential, and as a list. A name on the next line starts a pair of its own.
+#[test]
+fn a_value_on_the_next_lines_masks() {
+    let mut wrong = Vec::new();
+    for (text, want) in [
+        (
+            "load failed: \"password: [\n  \"p4ss\"\n]\"",
+            "load failed: \"password: [M]\"",
+        ),
+        (
+            "user \"bob password=[\n\"p4ss\"\n] x",
+            "user \"bob password=[M] x",
+        ),
+        (
+            "say \"password: [\nuser=bob\" x\ny",
+            "say \"password: [M]\nuser=bob\" x\ny",
+        ),
+        (
+            "Cookie: a=b\npassword=\n  p4ss",
+            "Cookie: [M]\npassword=\n  [M]",
+        ),
+        ("password = \r\n\tp4ss next", "password = \r\n\t[M] next"),
+        ("password=\n  user=bob", "password=[M]\n  user=bob"),
+        ("password=\n\n  bob", "password=\n\n  [M]"),
+        (
+            "mysql --password=\n    the password",
+            "mysql --password=\n    the password",
+        ),
+        (
+            "Cookie: a=b\npassword:\n  - p4ss\n  - q7tt\nuser: bob",
+            "Cookie: [M]\npassword:\n  [M]\nuser: bob",
+        ),
+        (
+            "  password:\r\n    - p4ss\r\n  user: bob",
+            "  password:\r\n    [M]\r\n  user: bob",
+        ),
+        ("password: - p4ss\n  bob", "password: [M] p4ss\n  bob"),
+    ] {
+        let out = masked(text).replace(MASK, "[M]");
+        if out != want || masked(&want.replace("[M]", MASK)).replace(MASK, "[M]") != want {
+            wrong.push(format!("{text:?} {out:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A `[` or `{` ending its line opens a pretty-printed value, read to its
 /// close however long, and one that doesn't close masks to the end of the
 /// text. A non-credential key's list stays.
@@ -3507,7 +3554,8 @@ fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, sep: Sep
                 .iter()
                 .take_while(|&&b| matches!(b, b' ' | b'\t'))
                 .count();
-        may_be_quote(bytes.get(after)) && in_quoted_key(text, from, start, after)
+        matches!(bytes.get(after), Some(b'"' | b'\'' | b'\\' | 0x80..))
+            && in_quoted_key(text, from, start, after)
     })
 }
 
