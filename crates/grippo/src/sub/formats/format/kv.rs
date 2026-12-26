@@ -3091,10 +3091,15 @@ mod tests {
         };
         let (_, got) = pairs(
             &Kv::from_config(&config).unwrap(),
-            r#"a='x "y"' b="p q" c=it's"#,
+            r#"a='x "y"' b="p q" c=it's d='it\'s'"#,
         )
         .unwrap();
-        let want = [("a", r#"x "y""#), ("b", "p q"), ("c", "it's")];
+        let want = [
+            ("a", r#"x "y""#),
+            ("b", "p q"),
+            ("c", "it's"),
+            ("d", "it's"),
+        ];
         assert_eq!(
             got,
             want.iter()
@@ -4656,6 +4661,17 @@ mod patterns {
                 "CN",
                 r#"a"b\, c"#,
             ),
+            (
+                Kv::from_config(&KvConfig {
+                    pair_pattern: Some(r",\s*".to_owned()),
+                    quote: '\'',
+                    ..KvConfig::default()
+                })
+                .unwrap(),
+                r"a='it\'s', b=1",
+                "a",
+                "it's",
+            ),
         ];
         for (p, line, key, value) in rows {
             let got = read(&p, line).unwrap();
@@ -4865,6 +4881,22 @@ mod patterns {
         );
     }
 
+    /// Pieces of a quoted value as written and as read: only `\\` and an escaped quote are undone.
+    const QUOTED: [(&str, &str); 12] = [
+        ("a", "a"),
+        ("k=", "k="),
+        (" ", " "),
+        (",", ","),
+        (", ", ", "),
+        (r"\\", r"\"),
+        (r#"\""#, "\""),
+        (r"\b", r"\b"),
+        (r"\n", r"\n"),
+        (r"\,", r"\,"),
+        (r"\ ", r"\ "),
+        (r"\=", r"\="),
+    ];
+
     proptest::proptest! {
         /// Under each delimiter and rule, a line reads as it was built,
         /// whatever its quoted values hold: delimiters, separators, keys,
@@ -4873,7 +4905,11 @@ mod patterns {
         fn quoted_text_never_moves_a_delimiter(
             which in 0_usize..6,
             pairs in proptest::collection::vec(
-                ("[a-z]{1,4}", proptest::option::of("[a-z0-9]{1,5}"), r"[a-z0-9 ,=\\]{0,12}"),
+                (
+                    "[a-z]{1,4}",
+                    proptest::option::of("[a-z0-9]{1,5}"),
+                    proptest::collection::vec(proptest::sample::select(&QUOTED[..]), 0..12),
+                ),
                 1..6,
             ),
         ) {
@@ -4894,18 +4930,17 @@ mod patterns {
                 if n > 0 {
                     line.push_str(join);
                 }
-                // Doubled, a backslash in quotes reads back as one.
-                let written = quoted.replace('\\', r"\\");
                 line.push_str(key);
                 line.push('=');
                 if let Some(v) = plain {
                     line.push_str(v);
                 } else {
                     line.push('"');
-                    line.push_str(&written);
+                    line.extend(quoted.iter().map(|(written, _)| *written));
                     line.push('"');
                 }
-                want.push((key.clone(), plain.as_ref().unwrap_or(quoted).clone()));
+                let undone = || quoted.iter().map(|(_, read)| *read).collect();
+                want.push((key.clone(), plain.clone().unwrap_or_else(undone)));
             }
             proptest::prop_assert_eq!(read(&p, &line).unwrap(), want, "{}", line);
         }

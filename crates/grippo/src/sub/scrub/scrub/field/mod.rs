@@ -2008,14 +2008,14 @@ fn mask_bearer(out: &mut Masked<'_, '_>) {
         }
         let held = out.quote(gap_end);
         let mut token_end = bare_value_end(text, gap_end, held, is_space);
-        // Outside a string a `"` on the word's line may open the token, as in `Bearer "x"` and
-        // `Bearer Some("x")`. One that doesn't close leaves its end unclear.
+        // Outside a string a `"` on the word's line may open the token, as in `Bearer "x"`,
+        // `Bearer Some("x")` and `Bearer token="x"`. One that doesn't close leaves its end unclear.
         let read = &text[gap_end..token_end];
         let prefix = |c: char| c.is_ascii_alphabetic();
         let wrapper = read.strip_suffix(prefix).unwrap_or(read);
         if held == InQuote::Outside
             && text[token_end..].starts_with('"')
-            && (wrapper.is_empty() || wrapper.ends_with('('))
+            && (wrapper.is_empty() || wrapper.ends_with(['(', '=']))
             && !text[found..gap_end].contains(['\n', '\r'])
         {
             let end = quoted_value_end(text, token_end, false, &mut out.open.ahead).map_or_else(
