@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Only a refusal classed `Refused`, or a `Limit` for more field paths than a program holds, falls back. Text cel rejects too is rejected. A syntax error carries cel's messages and span, and any other rejection carries grippo's reason. A `matches()` pattern the lowering can't build is `Refused`. cel builds it only on a branch it takes, so `true || a.matches("(")` is true. A branch it takes fails as `EvalError::Function`, because cel gives only its message.
+Only a refusal classed `Refused`, or a `Limit` for more field paths than a program holds, falls back. Text neither engine compiles is a `RefusalError`. A syntax error carries cel's messages and span, and any other rejection carries grippo's reason. A `matches()` pattern the lowering can't build is `Refused`. With `allow_regex`, cel builds it only on a branch it takes, so `true || a.matches("(")` is true. A branch it takes fails as `EvalError::Function`, because cel gives only its message.
 
 `Program`, `ValueProgram` and `ProgramSet` all take it. Text that lowers still runs lowered. `engine()` on a `Program` or `ValueProgram` says which ran. A `ProgramSet` can mix engines, one filter lowered and the next on cel. A cel program displays as `cel(<text>)`. The default, `Fallback::Refuse`, stays lowered only.
 
@@ -54,13 +54,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Text that calls one runs only on cel, so `Fallback::Refuse` rejects it. Text that calls none still lowers. `f(x, y)` and `x.f(y)` both call it with `x` and `y`. `Program::custom_parts()` lists the functions a program calls and whether each replaced one of cel's. `replace_function` rejects a function such as `getFullYear`, as no `Value` holds a timestamp. An argument no `Value` holds, such as bytes, a duration or an optional, is `EvalError::TypeMismatch`.
+Text that calls one runs only on cel, so `Fallback::Refuse` rejects it. Text that calls none still lowers. `f(x, y)` and `x.f(y)` both call it with `x` and `y`. `Program::custom_parts()` lists which of your functions a program calls and whether each replaced one of cel's. `replace_function` rejects a function such as `getFullYear`, as no `Value` holds a timestamp. An argument no `Value` holds, such as bytes, a duration or an optional, is `EvalError::TypeMismatch`.
 
 A function is trusted code. It may be called more than once for a record, so it must have no side effects, and a panic in it reaches the caller. A list it returns has to hold a JSON array and a map a JSON object, or the call is a `Function` error.
 
-A function of your own costs what the cel engine costs. A test of how a string ends takes 2,554 instructions a record in a release build as your function and 501 lowered, so write what CEL can say in CEL.
+A function of your own costs what the cel engine costs. As your function, a test of how a string ends takes about five times the instructions of the lowered `endsWith`, so write what CEL can say in CEL.
 
-With the `check` feature on in your tests, `check::function("internal", internal, &examples).require()` holds your function to example calls, alone and in a filter. It then tries every other type, empty and 8 KB text and other argument counts. Each has to be an error unless an example has that type there, and none may panic or change its answer.
+With the `check` feature on in your tests, `check::function("internal", internal, &examples).require()` holds your function to example calls, alone and in a filter. It then tries every other type, empty and 8 KB text and other argument counts. Each call has to be an error unless an example has the same argument types, and none may panic or change its answer.
 
 If other projects would use your function too, [adding a primitive](adding-a-primitive.md) says whether it belongs in grippo.
 

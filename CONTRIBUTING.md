@@ -133,10 +133,10 @@ grippo is the parse, match and scrub engine, published as `grippo` on crates.io 
 | `crates/grippo/benches/`, `crates/grippo/examples/`, `scripts/` | the Criterion benches, the examples that run workloads for profile-guided builds and instruction counts, the optimised bench build |
 | `tests/fixtures/` | scrub test strings and parity fixtures |
 
-These are generated, and a test fails when one is stale or short a row:
+A test fails when one of these is stale or short a row:
 
 - `crates/grippo/src/sub/grok/grok/stock.rs`: `cargo run -p grippo --example grok_stock --features grok > stock.rs`, then copy it over. The generator builds against the file it replaces.
-- The table in `docs/replaces.md`, from `field::FIELDS`.
+- The table in `docs/replaces.md`, written by hand from `field::FIELDS`.
 - `crates/grippo/src/sub/core/score/marks.tsv`, from `docs/data/scores.tsv` by `python3 scripts/scores.py write`.
 - The tables in `crates/grippo/src/sub/core/fp/`, by the ignored count tests with `GRIPPO_FP_OUT` set to the table's name.
 - `crates/grippo/src/sub/core/cost/x86_64.tsv`, written by the costs bench when `GRIPPO_COSTS_OUT` is set. A test fails when a field or a stock parser has no row in it.
