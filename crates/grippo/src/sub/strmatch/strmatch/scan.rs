@@ -453,12 +453,23 @@ impl Walker {
         }
     }
 
-    /// Whether `text` holds a word of a walker from [`Self::words`].
-    pub(crate) fn any_in(&self, text: impl IntoIterator<Item = u8>) -> bool {
+    /// Whether the letters and digits of `text`, lower-cased, hold a word of a walker from
+    /// [`Self::words`]. `ascii` says the text is.
+    pub(crate) fn any_in(&self, text: &str, ascii: bool) -> bool {
         let mut sid = self.start;
-        text.into_iter().any(|b| {
+        let mut ends = |b| {
             sid = self.dfa.next_state(Anchored::No, sid, b);
             self.dfa.is_special(sid) && self.dfa.is_match(sid)
+        };
+        if ascii {
+            return text.bytes().any(|b| b.is_ascii_alphanumeric() && ends(b));
+        }
+        text.chars().any(|c| match u8::try_from(c) {
+            Ok(b) if b.is_ascii() => b.is_ascii_alphanumeric() && ends(b),
+            _ if !c.is_alphanumeric() => false,
+            _ => c
+                .to_lowercase()
+                .any(|c| c.encode_utf8(&mut [0; 4]).bytes().any(&mut ends)),
         })
     }
 

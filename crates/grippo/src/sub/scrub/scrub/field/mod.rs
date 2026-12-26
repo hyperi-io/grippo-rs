@@ -462,13 +462,8 @@ impl CredentialMatcher {
     /// `plain` says the caller knows `text` is [`is_plain`]. A name is ruled out
     /// unless the letters and digits of `text` hold a whole term, lower-cased.
     fn may_name_in(&self, text: &str, plain: bool) -> bool {
-        self.any_term.as_ref().is_none_or(|terms| {
-            if plain || text.is_ascii() {
-                terms.any_in(text.bytes().filter(u8::is_ascii_alphanumeric))
-            } else {
-                terms.any_in(folded_letters(text).bytes())
-            }
-        })
+        let any_term = self.any_term.as_ref();
+        any_term.is_none_or(|terms| terms.any_in(text, plain || text.is_ascii()))
     }
 
     /// [`CredentialMatcher::may_name_in`] for the text layer, which reads a
@@ -2321,12 +2316,12 @@ pub(super) fn stray_quote_end(
     if !text.get(from).is_some_and(u8::is_ascii_alphanumeric) {
         return end;
     }
+    let before = text[line.min(start)..start].trim_ascii_end();
+    if before.last() == Some(&quote) {
+        return end;
+    }
     let held_in = open.at(text, end).string;
-    let opened = text[line.min(start)..start]
-        .trim_ascii_end()
-        .last()
-        .is_some_and(|&b| b == quote);
-    if held_in == Some(quote) || opened {
+    if held_in == Some(quote) {
         return end;
     }
     let word = text[from..]
@@ -2896,14 +2891,6 @@ fn in_quoted_key(text: &str, from: usize, start: usize, after: usize) -> bool {
         return false;
     }
     string_start(text, from, start, close, quote, close - after).is_some()
-}
-
-/// `text`'s letters and digits of any script, lower-cased.
-fn folded_letters(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
 }
 
 /// Whether `bytes` holds a `%5B` or `%5D`, which [`with_brackets`] reads as a bracket.
@@ -4637,6 +4624,36 @@ impl InQuote {
 }
 
 impl Enclosed {
+    /// A bit for each thing that may be open: `(`, `[`, a `"` string, the `\"` one in it, whether each
+    /// is JSON, and whether the outermost string is a `"` or a `'` one.
+    const PAREN: u8 = 1;
+    const BRACKET: u8 = 2;
+    const QUOTED: u8 = 4;
+    const INNER: u8 = 8;
+    const JSON: u8 = 16;
+    const INNER_JSON: u8 = 32;
+    const DOUBLE: u8 = 64;
+    const SINGLE: u8 = 128;
+
+    /// What the bits of `open` say is.
+    const fn of(open: u8) -> Self {
+        Self {
+            paren: open & Self::PAREN != 0,
+            bracket: open & Self::BRACKET != 0,
+            quote: match open & (Self::QUOTED | Self::INNER) {
+                0 => InQuote::Outside,
+                Self::QUOTED => InQuote::Plain,
+                _ => InQuote::Escaped,
+            },
+            json: [open & Self::JSON != 0, open & Self::INNER_JSON != 0],
+            string: match open & (Self::DOUBLE | Self::SINGLE) {
+                0 => None,
+                Self::DOUBLE => Some(b'"'),
+                _ => Some(b'\''),
+            },
+        }
+    }
+
     /// Whether the pair sits in a double-quoted string.
     pub(super) const fn quoted(self) -> bool {
         !matches!(self.quote, InQuote::Outside)
@@ -4664,10 +4681,14 @@ fn in_json(before: &[u8], listed: impl FnOnce() -> bool) -> bool {
     }
 }
 
-/// The bytes that open or close anything.
-static OPENERS: ByteClass = ByteClass::new(
-    1 << b'"' | 1 << b'\'' | 1 << b'\n' | 1 << b'(' | 1 << b')' | 1 << b'[' | 1 << b']',
-);
+/// The bytes that open anything.
+const OPENS: u128 = 1 << b'"' | 1 << b'\'' | 1 << b'(' | 1 << b'[';
+/// The bytes that open or close anything, where nothing is open, in a `"` string and elsewhere.
+static OPENERS: [ByteClass; 3] = {
+    let any = OPENS | 1 << b'\n' | 1 << b')' | 1 << b']';
+    let quoted = ByteClass::new(any & !(1 << b'\''));
+    [ByteClass::new(OPENS), quoted, ByteClass::new(any)]
+};
 
 /// What is open at each place in one text, read once from left to right
 /// however many places are asked about, in any order.
@@ -4681,9 +4702,10 @@ static OPENERS: ByteClass = ByteClass::new(
 pub(super) struct Open {
     /// How far the text has been read.
     at: usize,
-    now: Enclosed,
+    /// What is open there, as [`Enclosed::of`] reads it.
+    now: u8,
     /// Each change of what is open, and the place it holds from.
-    changes: Vec<(usize, Enclosed)>,
+    changes: Vec<(usize, u8)>,
     /// Open `(` and `[`, outside a double-quoted string and inside one.
     depth: [[usize; 2]; 2],
     /// Whether a `{` opened a name on the line, and in the string open there, so one after a `,` is one.
@@ -4693,6 +4715,8 @@ pub(super) struct Open {
     /// The run last read of an outermost string, then of a `\"` one, its end included.
     runs: [Range<usize>; 2],
     ahead: Ahead,
+    /// Where the text [`Open::keep`] names sits.
+    kept: Option<(usize, usize)>,
 }
 
 impl Open {
@@ -4706,15 +4730,32 @@ impl Open {
         };
     }
 
+    /// Lets each layer that reads `text` go on from the last. Only for a text borrowed until
+    /// [`Open::restart`], so no other sits in its place.
+    pub(super) fn keep(&mut self, text: &[u8]) {
+        self.kept = Some((text.as_ptr().addr(), text.len()));
+    }
+
+    /// Starts on `text`, or goes on when it's the one kept.
+    pub(super) fn on(&mut self, text: &[u8]) {
+        if self.kept != Some((text.as_ptr().addr(), text.len())) {
+            self.restart();
+        }
+    }
+
     /// Reads on to `to`, or past the `next` change alone, and whether it met one.
-    ///
-    /// The state stays in a local as it's read: a copy of it read back from `self` just after its
-    /// fields are written stalls the CPU, once a quote.
     fn read(&mut self, text: &[u8], to: usize, next: bool) -> bool {
+        use Enclosed as E;
         let (mut now, held) = (self.now, self.changes.len());
         while self.at < to && !(next && self.changes.len() > held) {
             let was = now;
-            let i = self.at + OPENERS.until(&text[self.at..to]);
+            let (quoted, bracket) = (was & E::QUOTED != 0, was & E::BRACKET != 0);
+            let openers = if was & E::DOUBLE != 0 {
+                &OPENERS[1]
+            } else {
+                &OPENERS[usize::from(was != 0 || self.above > 0 || self.names[0]) * 2]
+            };
+            let i = self.at + openers.until(&text[self.at..to]);
             self.at = to.min(i + 1);
             if i == to {
                 break;
@@ -4722,12 +4763,19 @@ impl Open {
             let (b, before) = (text[i], &text[..i]);
             let run = backslash_run(before);
             let escaped = run % 2 == 1;
-            let glued = b == b'\'' && before.last().is_some_and(u8::is_ascii_alphanumeric);
-            let mut string = match was.string {
-                None if matches!(b, b'"' | b'\'') && !glued => Some(b),
-                Some(quote) if !escaped && (b == quote || b == b'\n') => None,
-                string => string,
+            let mut string = was & (E::DOUBLE | E::SINGLE);
+            let (opens, closes) = match b {
+                b'"' => (E::DOUBLE, E::DOUBLE),
+                b'\'' if before.last().is_some_and(u8::is_ascii_alphanumeric) => (0, E::SINGLE),
+                b'\'' => (E::SINGLE, E::SINGLE),
+                b'\n' => (0, E::DOUBLE | E::SINGLE),
+                _ => (0, 0),
             };
+            if string == 0 {
+                string = opens;
+            } else if !escaped {
+                string &= !closes;
+            }
             match b {
                 b'\n' => {
                     self.above += self.depth[0][1];
@@ -4738,48 +4786,45 @@ impl Open {
                         );
                     (now, self.depth) = Default::default();
                 }
-                b'"' if was.quoted() && closes_inner_string(run) => {
+                b'"' if quoted && closes_inner_string(run) => {
                     let before = before[..i - run].trim_ascii_end();
                     self.names[1] |= before.ends_with(b"{");
-                    now.json[1] = !was.inner() && in_json(before, || was.bracket || self.names[1]);
-                    now.quote = if was.inner() {
-                        InQuote::Plain
-                    } else {
-                        InQuote::Escaped
-                    };
+                    now &= !(E::INNER | E::INNER_JSON);
+                    if was & E::INNER == 0 {
+                        let json = in_json(before, || bracket || self.names[1]);
+                        now |= E::INNER | if json { E::INNER_JSON } else { 0 };
+                    }
                 }
                 b'\'' => {}
                 _ if escaped => {}
                 b'"' => {
-                    let object = || before.trim_ascii_end().ends_with(b"{");
+                    let before = before.trim_ascii_end();
+                    let object = before.ends_with(b"{");
                     let word = |&b: &u8| b.is_ascii_alphabetic() || b == b'\\';
                     // A `"` a word left open before a JSON object is no string's.
-                    let again = was.quoted()
-                        && !was.json[0]
-                        && text.get(i + 1).is_some_and(word)
-                        && object();
+                    let again =
+                        object && quoted && was & E::JSON == 0 && text.get(i + 1).is_some_and(word);
                     if again {
-                        string = Some(b);
+                        string = E::DOUBLE;
                     }
-                    let opens = !was.quoted() || again;
-                    self.names = [self.names[0] || opens && object(), false];
+                    let opens = !quoted || again;
+                    self.names = [self.names[0] || opens && object, false];
                     // Past a `,` a name has a `:` after it, where a CSV cell has none.
                     let named = |n| text[i + n + 2..].trim_ascii_start().starts_with(b":");
                     let named = |rest| memchr::memchr(b'"', rest).is_some_and(named);
                     let listed =
-                        || was.bracket || self.above > 0 || self.names[0] && named(&text[i + 1..]);
-                    now.json = [opens && in_json(before, listed), false];
-                    now.quote = if opens {
-                        InQuote::Plain
-                    } else {
-                        InQuote::Outside
+                        || bracket || self.above > 0 || self.names[0] && named(&text[i + 1..]);
+                    now = match opens {
+                        true if in_json(before, listed) => E::QUOTED | E::JSON,
+                        true => E::QUOTED,
+                        false => 0,
                     };
                     self.depth[1] = [0; 2];
                 }
                 _ => {
                     let kind = usize::from(matches!(b, b'[' | b']'));
-                    let depth = &mut self.depth[usize::from(was.quoted())][kind];
-                    if b == b']' && !was.quoted() && *depth == 0 {
+                    let depth = &mut self.depth[usize::from(quoted)][kind];
+                    if b == b']' && !quoted && *depth == 0 {
                         self.above = self.above.saturating_sub(1);
                     }
                     *depth = match b {
@@ -4788,17 +4833,17 @@ impl Open {
                     };
                 }
             }
-            let depth = self.depth[usize::from(now.quoted())];
-            (now.paren, now.bracket) = (depth[0] > 0, depth[1] > 0);
-            now.string = string;
+            let depth = self.depth[usize::from(now & E::QUOTED != 0)];
+            now &= !(E::PAREN | E::BRACKET | E::DOUBLE | E::SINGLE);
+            now |= string | u8::from(depth[0] > 0) | u8::from(depth[1] > 0) << 1;
             if now != was {
                 if self.changes.capacity() == 0 {
                     self.changes.reserve(32);
                 }
                 self.changes.push((self.at, now));
                 // Past the close of a JSON string with nothing else to read in it, all is as before it.
-                if now.json[0] && !was.quoted() {
-                    let close = self.at + OPENERS.until(&text[self.at..to]);
+                if now & E::JSON != 0 && now & E::DOUBLE != 0 && !quoted {
+                    let close = self.at + OPENERS[1].until(&text[self.at..to]);
                     if close < to && text[close] == b'"' && text[close - 1] != b'\\' {
                         self.at = close + 1;
                         self.changes.push((self.at, was));
@@ -4819,8 +4864,11 @@ impl Open {
     /// What is open at `at`.
     pub(super) fn at(&mut self, text: &[u8], at: usize) -> Enclosed {
         self.read(text, at, false);
+        if at == self.at {
+            return Enclosed::of(self.now);
+        }
         let last = self.after(at).checked_sub(1);
-        last.map_or_else(Enclosed::default, |i| self.changes[i].1)
+        Enclosed::of(last.map_or(0, |i| self.changes[i].1))
     }
 
     /// The next byte past `at` that opens or closes an outermost string, or a
@@ -4833,7 +4881,7 @@ impl Open {
             let mut next = self.after(at);
             let end = loop {
                 match self.changes.get(next).copied() {
-                    Some((_, now)) if held(now) == here => next += 1,
+                    Some((_, now)) if held(Enclosed::of(now)) == here => next += 1,
                     Some((from, _)) => break from - 1,
                     None if self.read(text, text.len(), true) => {}
                     None => break text.len(),
@@ -5160,7 +5208,7 @@ fn pair_spans(
             head.name.0 = head.name.0.max(head.start);
             found = key_names(text, &head, copied, separator, matcher, spellings);
         }
-        previous = Some(head);
+        previous = super::is_role_word(&text[head.start..head.key_end]).then_some(head);
         let (name_start, name_end) = head.name;
         // A pair keeps its value from pairing with the `name=` after it. A credential's
         // `name=` still pairs with the `value=` after it, so a later value always masks.
@@ -5488,6 +5536,7 @@ pub fn mask_text_with<'a>(
     spellings: &mut Spellings,
 ) -> (Cow<'a, str>, usize) {
     let (mut n, mask) = (Written::default(), Mask::plain(mask));
+    spellings.open.restart();
     let is_break = |c| matches!(c, '\n' | '\r' | '\t');
     let shadow = memchr::memchr2(0x1b, b'\\', text.as_bytes())
         // A line break in the mask would end the mask's own token.
@@ -5511,7 +5560,7 @@ pub fn mask_text_with<'a>(
 /// As [`mask_text_with`], each credential replaced by the token `mask`
 /// writes for it, and each token written counted and placed in `n`, whose
 /// spans name the tokens already in `text` and, on return, those in the text
-/// returned.
+/// returned. `spellings.open` has read `text` or nothing.
 pub(super) fn mask_text_written<'a>(
     text: &'a str,
     matcher: &CredentialMatcher,
@@ -5520,7 +5569,6 @@ pub(super) fn mask_text_written<'a>(
     n: &mut Written,
 ) -> Cow<'a, str> {
     let (mut open, by) = (std::mem::take(&mut spellings.open), (mask, matcher));
-    open.restart();
     let text = pass(text.into(), by, n, &mut open, |out| {
         mask_url_passwords(out, true);
     });

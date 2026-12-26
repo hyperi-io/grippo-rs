@@ -2065,11 +2065,13 @@ impl Scrubber {
         // left alone go back at the end.
         let source = text;
         let (open, hits) = (&mut scratch.spellings.open, &mut scratch.hits);
+        open.restart();
         let shadow = (scratch.coded)
             .then(|| field::blanked(text, open, |rest| self.starts_token(rest, hits)))
             .flatten();
         let (shadow, codes) = shadow.unzip();
         let text = shadow.as_deref().unwrap_or(text);
+        scratch.spellings.open.keep(text);
         let mut unit = Unit::new(unit, text);
         // The tokens each layer writes, which the PII layer reads as one
         // character each.
@@ -2088,6 +2090,7 @@ impl Scrubber {
                 .map(String::into_bytes),
             Err(_) => self.scrub_unread(current, key, scratch, report, &mut written, &mut unit),
         };
+        scratch.spellings.open.restart();
         let mut out = layers.or(secret);
         if !written.held.is_empty() || !written.spent.is_empty() {
             let current = out.as_deref().unwrap_or(text);
@@ -2351,6 +2354,7 @@ impl Scrubber {
             |sample| field::Mask::keyed(sample, &keyed),
         );
         let mut pass = written.clone();
+        spellings.open.on(text.as_bytes());
         let masked = field::mask_text_written(text, &self.credentials, mask, spellings, &mut pass);
         let Cow::Owned(masked) = masked else {
             return None;
@@ -3186,10 +3190,11 @@ impl Scrubber {
         };
         // A keyword starts in ASCII text where it starts in the fold.
         let located = ascii && !matches!(pick, Pick::Only(_));
-        scratch.spellings.open.restart();
+        scratch.spellings.open.on(text);
+        // A command rule reads `text`, where a copy in `read` has other blanks.
+        let copied = !std::ptr::eq(read, text);
         for &i in &scratch.run {
-            // A command rule reads `text`, where `read` has other blanks.
-            if !ascii {
+            if copied {
                 scratch.spellings.open.restart();
             }
             let hits = (located && c.rules[i].reads_hits()).then(|| {

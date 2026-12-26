@@ -34,6 +34,7 @@ use super::field::CredentialMatcher;
 use super::pii::{self, Pii};
 use super::written::Held;
 use crate::sub::core::hex::{self, GUID, guid};
+use crate::sub::kernel::kernel::ByteClass;
 
 /// One kind of log value a check would wrongly take for PII or a secret.
 /// Config names it as [`LogFp::name`] does.
@@ -318,6 +319,9 @@ impl<'u> Unit<'u> {
 /// as in `API key`, `Telegram API hash` or `client:key_hash`.
 const KEY_NAMES: usize = 4;
 
+/// The ASCII bytes [`pii::is_name_char`] takes.
+static NAME_BYTES: ByteClass = ByteClass::alnum_and(b"_-.");
+
 /// The longest key [`names_credential`] reads. A longer one holds a
 /// credential's name, so no exemption reads it, and the read stays linear.
 const KEY_LIMIT: usize = 256;
@@ -336,6 +340,11 @@ pub(super) fn names_credential(text: &str, credentials: &CredentialMatcher) -> b
     let mut names: Vec<(&str, bool)> = Vec::new();
     let (mut start, mut last, mut i) = (None, 0, 0);
     loop {
+        let run = NAME_BYTES.run_near(&text.as_bytes()[i..]);
+        if run > 0 {
+            start.get_or_insert(i);
+            i += run;
+        }
         let (len, in_name) = text[i..]
             .chars()
             .next()

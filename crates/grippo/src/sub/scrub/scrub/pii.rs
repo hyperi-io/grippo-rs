@@ -851,7 +851,9 @@ fn window_start(text: &str, at: usize, tokens: Tokens<'_>) -> usize {
 /// A character of a name in text, as a structured key's: a letter or digit,
 /// `_`, `-`, `.`, a combining mark or a character that prints nothing.
 pub(super) fn is_name_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-' | '.') || is_mark(c) || is_ignorable(c)
+    c.is_alphanumeric()
+        || matches!(c, '_' | '-' | '.')
+        || !c.is_ascii() && (is_mark(c) || is_ignorable(c))
 }
 
 /// `true` when a `%XX` or a `\uXXXX` escape ends at `at`.

@@ -15,7 +15,7 @@
 //! established no name or nesting, so a colon after a token is no proof it is
 //! a name.
 
-use std::fmt::Write as _;
+use std::fmt::NumBuffer;
 
 use serde::de::IgnoredAny;
 
@@ -65,7 +65,7 @@ pub(super) fn mask(unread: Unread, bytes: &[u8], mask: &str) -> (Vec<u8>, usize)
 /// between them kept. `None` when that isn't JSON or masks nothing.
 fn mask_json(json: &[u8], mask: &str) -> Option<String> {
     let mut out = String::with_capacity(json.len());
-    let (mut at, mut names) = (0, 0);
+    let (mut at, mut names, mut digits) = (0, 0_usize, NumBuffer::new());
     while let Some(&b) = json.get(at) {
         if kept(b) {
             out.push(char::from(b));
@@ -82,8 +82,8 @@ fn mask_json(json: &[u8], mask: &str) -> Option<String> {
         out.push('"');
         out.push_str(mask);
         if name && names > 1 {
-            // Writing to a String can't fail.
-            let _ = write!(out, "_{names}");
+            out.push('_');
+            out.push_str(names.format_into(&mut digits));
         }
         out.push('"');
     }
