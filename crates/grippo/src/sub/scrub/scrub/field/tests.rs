@@ -1439,8 +1439,64 @@ fn a_value_on_the_next_lines_masks() {
             "password:\n  [M]\n# new\nuser: bob",
         ),
         (
-            "password:\n- password=[\np4ss\n]\n- password=[a,\nq7tt]\nuser: bob",
-            "password:\n[M]\nuser: bob",
+            "password: !!seq\n- p4ss\nuser: bob",
+            "password: [M]\nuser: bob",
+        ),
+        (
+            "password: &a\r\n-\tp4ss\r\nuser: bob",
+            "password: [M]\r\nuser: bob",
+        ),
+        (
+            "password: !!map\n  a: b\n  c: p4ss\nuser: bob",
+            "password: [M]\nuser: bob",
+        ),
+        (
+            "password:\n- p4ss\n- a: b\n- token: \"q\n7tt\"",
+            "password:\n[M]\n- a: b\n- token: \"[M]\"",
+        ),
+        (
+            "password:\n- p4ss\n- token\n: \"q 7\"",
+            "password:\n[M]\n- token\n: \"[M]\"",
+        ),
+        (
+            "password:\n- p4ss\n# token: \"q\n7tt\"\n- x",
+            "password:\n[M]\n# token: \"[M]\"\n- x",
+        ),
+        (
+            "password=\n  [token]=[\np4ss\n]",
+            "password=[M]\n  [token]=[M]",
+        ),
+        (
+            "password:\n- token: \"a\np4ss\"\nuser: bob",
+            "password:\n[M] token: \"[M]\"\nuser: bob",
+        ),
+        (
+            "password:\n- password=[a\np4ss\n]\nuser: bob",
+            "password:\n[M] password=[M]\nuser: bob",
+        ),
+        (
+            "password:\n- password=[[a],\np4ss]\nuser: bob",
+            "password:\n[M] password=[M]\nuser: bob",
+        ),
+        (
+            "password:\n- a=[\nx\n], token=[\np4ss\n]\nuser: bob",
+            "password:\n[M] a=[\nx\n], token=[M]\nuser: bob",
+        ),
+        (
+            "password:\n-\n  password: \"first\nq7tt\"\nuser: bob",
+            "password:\n[M]\n  password: \"[M]\"\nuser: bob",
+        ),
+        (
+            "Password:\n- allowed [a-z,\n\nStatus: ok\nmore text\n",
+            "Password:\n[M]\n\nStatus: ok\nmore text\n",
+        ),
+        (
+            "password:\n- p4ss # see [\nStatus: ok\nmore: text\n",
+            "password:\n[M]\nStatus: ok\nmore: text\n",
+        ),
+        (
+            "say \"password:\n- a=[\nx\" ok\nuser: bob",
+            "say \"password:\n[M] a=[\nx\" ok\nuser: bob",
         ),
         (
             "password: |\n  p4ss\n- user: bob",
