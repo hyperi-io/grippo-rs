@@ -8,8 +8,6 @@ Scrub masks these, which show in 0.5.11:
 
 - A credential in quotes after an auth scheme, under any key, as in `X-Upstream: Basic "dXNlcjpwYXNz"`.
 - A value on the lines after its key: `password=` ending its line with the value indented on the next, a YAML list indented under `password:`, and a `[` or `{` ending its line after a stray quote, as in `user "bob password=[`.
-- `{"name":"DB_PASSWORD","value":"x"}` in plain text, or with the value first.
-- `- name: DB_PASSWORD` with `value: x` on the next line, as YAML writes it.
 - Each line of [a here-string](windows.md#typographic-quotes-and-powershell-text) given to `ConvertTo-SecureString`. 0.5.11 masked its first.
 
 ## To 0.5.11
