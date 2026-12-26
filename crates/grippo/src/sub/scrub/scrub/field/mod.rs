@@ -2993,19 +2993,38 @@ fn bracketed(
 }
 
 /// The end of a cookie header's pairs at `from`: the end of the line, the
-/// close `limit` of a string holding the header, or a `\"` that closes a
-/// string inside a JSON string, before its `\`.
+/// close `limit` of a string holding the header, a `\"` that closes a
+/// string inside a JSON string, before its `\`, or a [`written_break`].
 ///
 /// A `"` or `\"` after a pair's `=` and any spaces or tabs opens a quoted
 /// value, read to its close, or to the end of the line or `limit` when it
-/// doesn't close first. `held` is the string the header is in.
-fn cookie_end(text: &str, from: usize, limit: usize, held: InQuote, ahead: &mut Ahead) -> usize {
+/// doesn't close first. `enclosed` is what the header is in.
+fn cookie_end(
+    text: &str,
+    from: usize,
+    limit: usize,
+    enclosed: Enclosed,
+    ahead: &mut Ahead,
+) -> usize {
+    static STOPS: ByteClass = ByteClass::new(1 << b'"' | 1 << b'\n' | 1 << b'\r' | 1 << b'\\');
     let bytes = &text.as_bytes()[..limit];
+    let held = enclosed.quote;
     let mut at = from;
-    while let Some(found) = memchr::memchr3(b'"', b'\n', b'\r', &bytes[at..]) {
-        let quote = at + found;
-        if bytes[quote] != b'"' {
-            return quote;
+    loop {
+        let quote = at + STOPS.until(&bytes[at..]);
+        match bytes.get(quote) {
+            None => return limit,
+            Some(b'"') => {}
+            Some(b'\\') => {
+                at = quote + bytes[quote..].iter().take_while(|&&b| b == b'\\').count();
+                if matches!(bytes.get(at), Some(b'n' | b'r' | b't'))
+                    && let Some(broke) = written_break(text, from, at, enclosed)
+                {
+                    return broke;
+                }
+                continue;
+            }
+            Some(_) => return quote,
         }
         let run = backslash_run(&bytes[from..quote]);
         let after_equals = bytes[from..quote - run]
@@ -3026,7 +3045,20 @@ fn cookie_end(text: &str, from: usize, limit: usize, held: InQuote, ahead: &mut 
             None => return line_break(text, quote, limit),
         }
     }
-    limit
+}
+
+/// Where a bare value from `from`, in a string, is cut at the `n`, `r` or `t` at `at`: the start
+/// of its escape, when the next pair follows it. Base64 padding is no pair.
+fn written_break(text: &str, from: usize, at: usize, enclosed: Enclosed) -> Option<usize> {
+    let run = backslash_run(&text.as_bytes()[from..at]);
+    let twice = enclosed.inner() && escaped_when_decoded(run);
+    if !enclosed.quoted() || (run.is_multiple_of(2) && !twice) {
+        return None;
+    }
+    let next = &text[at + 1..];
+    let after = next.trim_start_matches(is_key_char);
+    (!matches!(after.as_bytes(), [b'='] | [b'=', b'"' | b'\\', ..]) && key_follows(next))
+        .then(|| at - 1 - usize::from(run.is_multiple_of(2)))
 }
 
 /// Where the value starts when `separator` follows the key at `start..key_end`.
@@ -3442,7 +3474,7 @@ fn last_closable(text: &str, quote: u8) -> Option<usize> {
 fn digit_groups_end(
     text: &str,
     from: usize,
-    stop: impl Fn(&str) -> bool,
+    mut stop: impl FnMut(&str) -> bool,
     takes: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     let bytes = text.as_bytes();
@@ -3507,18 +3539,27 @@ fn key_follows_ampersand(rest: &str) -> bool {
 /// [`escaped_close`] says, and its `\` stays outside the value. A `,` before
 /// white space ends a value its brackets keep open, as in `pin: x[1, 2]`. A
 /// value a `[` or `{` opens is read whole by [`Values::container`] instead.
-fn unquoted_colon_end(text: &str, from: usize, enclosed: Enclosed) -> Option<usize> {
+/// The reading stops where `cut` says to, asked of each place in turn.
+fn unquoted_colon_end(
+    text: &str,
+    from: usize,
+    enclosed: Enclosed,
+    mut cut: impl FnMut(usize) -> bool,
+) -> Option<usize> {
     let ends = |c: char| ends_colon_value(c) || enclosed.closes(c);
     let closes_string = |c: char| c == '"' && enclosed.quoted();
     let mut nesting = Nesting::default();
     let mut run_end = text[from..]
         .char_indices()
-        .find(|&(i, c)| match nesting.read(c, &['\'']) {
-            Within::Escaped => escaped_close(text, from + i, enclosed),
-            _ if escaped_in_string(text, from + i, enclosed) => false,
-            _ if is_space(c) || closes_string(c) => true,
-            Within::Bare => matches!(c, ',' | '}') || enclosed.closes(c),
-            Within::Nested => false,
+        .find(|&(i, c)| {
+            cut(from + i)
+                || match nesting.read(c, &['\'']) {
+                    Within::Escaped => escaped_close(text, from + i, enclosed),
+                    _ if escaped_in_string(text, from + i, enclosed) => false,
+                    _ if is_space(c) || closes_string(c) => true,
+                    Within::Bare => matches!(c, ',' | '}') || enclosed.closes(c),
+                    Within::Nested => false,
+                }
         })
         .map_or(text.len(), |(i, _)| from + i);
     if text[run_end..].starts_with(is_space)
@@ -3531,7 +3572,10 @@ fn unquoted_colon_end(text: &str, from: usize, enclosed: Enclosed) -> Option<usi
     let escape = |end: usize| end - usize::from(escaped_close(text, end, enclosed));
     let group_ends = |rest: &str| rest.starts_with(|c| ends_colon_value(c) || closes_string(c));
     (run_end > from)
-        .then(|| digit_groups_end(text, run_end, group_ends, clean_end))
+        .then(|| {
+            let stops = |rest: &str| cut(text.len() - rest.len()) || group_ends(rest);
+            digit_groups_end(text, run_end, stops, clean_end)
+        })
         .flatten()
         .map(escape)
         .filter(|&end| end > from)
@@ -3545,8 +3589,14 @@ fn unquoted_colon_end(text: &str, from: usize, enclosed: Enclosed) -> Option<usi
 /// `Server=db;Password=x;Database=app` and `password=x&user=y`, so
 /// `password=ab&cd` is one value. A character a backslash escapes ends
 /// nothing, but for a `\"` that [`escaped_close`] says closes a `\"` string
-/// around the pair, which ends the value before its `\`.
-fn unquoted_equals_end(text: &str, from: usize, enclosed: Enclosed) -> usize {
+/// around the pair, which ends the value before its `\`. The reading stops
+/// where `cut` says to, asked of each place in turn.
+fn unquoted_equals_end(
+    text: &str,
+    from: usize,
+    enclosed: Enclosed,
+    mut cut: impl FnMut(usize) -> bool,
+) -> usize {
     let quotes: &[char] = if enclosed.quoted() {
         &['\'']
     } else {
@@ -3556,25 +3606,29 @@ fn unquoted_equals_end(text: &str, from: usize, enclosed: Enclosed) -> usize {
     let mut escaped = false;
     let run_end = text[from..]
         .char_indices()
-        .find(|&(i, c)| match nesting.read(c, quotes) {
-            Within::Escaped => {
-                escaped = escaped_close(text, from + i, enclosed);
-                escaped
-            }
-            _ if escaped_in_string(text, from + i, enclosed) => false,
-            _ if is_space(c) || (c == '"' && enclosed.quoted()) => true,
-            Within::Bare => {
-                enclosed.closes(c)
-                    || match c {
-                        ',' | ';' => key_follows(&text[from + i + 1..]),
-                        '&' => key_follows_ampersand(&text[from + i + 1..]),
-                        _ => false,
+        .find(|&(i, c)| {
+            cut(from + i)
+                || match nesting.read(c, quotes) {
+                    Within::Escaped => {
+                        escaped = escaped_close(text, from + i, enclosed);
+                        escaped
                     }
-            }
-            Within::Nested => false,
+                    _ if escaped_in_string(text, from + i, enclosed) => false,
+                    _ if is_space(c) || (c == '"' && enclosed.quoted()) => true,
+                    Within::Bare => {
+                        enclosed.closes(c)
+                            || match c {
+                                ',' | ';' => key_follows(&text[from + i + 1..]),
+                                '&' => key_follows_ampersand(&text[from + i + 1..]),
+                                _ => false,
+                            }
+                    }
+                    Within::Nested => false,
+                }
         })
         .map_or(text.len(), |(i, _)| from + i - usize::from(escaped));
-    digit_groups_end(text, run_end, ends_equals_value, |_| true).unwrap_or(run_end)
+    let stops = |rest: &str| cut(text.len() - rest.len()) || ends_equals_value(rest);
+    digit_groups_end(text, run_end, stops, |_| true).unwrap_or(run_end)
 }
 
 /// What replaces a span of text.
@@ -3786,7 +3840,9 @@ impl<'a> Values<'a> {
 
     /// [`unquoted_equals_end`] within `limit` and the bound.
     fn equals_end(&self, from: usize, limit: usize, enclosed: Enclosed) -> usize {
-        unquoted_equals_end(&self.text[..limit.min(self.bound)], from, enclosed)
+        unquoted_equals_end(&self.text[..limit.min(self.bound)], from, enclosed, |_| {
+            false
+        })
     }
 
     /// Where the value at `at` ends when the quote there closes the string the
@@ -3977,7 +4033,7 @@ impl<'a> Values<'a> {
                 return None;
             }
             match separator {
-                Separator::Colon => unquoted_colon_end(text, from, enclosed),
+                Separator::Colon => unquoted_colon_end(text, from, enclosed, |_| false),
                 Separator::Equals => Some(self.equals_end(from, text.len(), enclosed)),
             }
         };
@@ -4062,7 +4118,7 @@ impl<'a> Values<'a> {
                         ..Enclosed::default()
                     };
                     match separator {
-                        Separator::Colon => unquoted_colon_end(text, from, enclosed),
+                        Separator::Colon => unquoted_colon_end(text, from, enclosed, |_| false),
                         Separator::Equals if pair_close.is_some() => {
                             Some(self.equals_end(from, text.len(), enclosed))
                         }
@@ -4270,25 +4326,49 @@ impl<'a> Values<'a> {
             .close(from)
             .filter(|_| reach.is_none())
             .unwrap_or(self.text.len());
-        let end = match separator {
-            Separator::Colon => unquoted_colon_end(&self.text[..limit], from, enclosed),
-            Separator::Equals => Some(self.equals_end(from, limit, enclosed)),
+        let (text, bytes) = (self.text, self.text.as_bytes());
+        let cookie = reach.is_none() && header == Header::Cookie && separator == Separator::Colon;
+        // The walk goes no further than where the value is cut, or the next keys read on from the
+        // cut again: at a written line break in a string, and outside one at a cookie's end.
+        let (mut broke, mut cut) = (None, None);
+        let ahead = &mut self.open.ahead;
+        let mut stop = |at: usize| {
+            if reach.is_none() && enclosed.quoted() {
+                if matches!(bytes.get(at), Some(b'n' | b'r' | b't')) {
+                    broke = written_break(text, from, at, enclosed);
+                }
+                return broke.is_some();
+            }
+            if cookie && cut.is_none() && bytes.get(at) == Some(&b'=') {
+                cut = Some(cookie_end(text, from, limit, enclosed, ahead));
+            }
+            cut.is_some_and(|cut| cut > from && at >= cut)
         };
-        // What follows may end the value short of this walk, and the next keys walk it again.
-        self.open
-            .ahead
-            .read(end.map_or(0, |end| end.saturating_sub(from)));
+        let end = match separator {
+            Separator::Colon => unquoted_colon_end(&text[..limit], from, enclosed, &mut stop),
+            Separator::Equals => Some(unquoted_equals_end(
+                &text[..limit.min(self.bound)],
+                from,
+                enclosed,
+                &mut stop,
+            )),
+        };
+        if let Some(at) = broke {
+            return Read {
+                end: Some(at),
+                cover: Cover::Mask,
+                reach: at,
+            };
+        }
         let mut end = end.max(wrapped);
         // A cookie header's first word is a `name=value` pair.
-        let cookies = reach.is_none()
-            && header == Header::Cookie
-            && separator == Separator::Colon
-            && end.is_some_and(|end| self.text[from..end].contains('='));
+        let cookies =
+            cookie && (cut.is_some() || end.is_some_and(|end| text[from..end].contains('=')));
         if reach.is_none() {
             if cookies {
                 let ahead = &mut self.open.ahead;
-                let cookie = cookie_end(self.text, from, limit, enclosed.quote, ahead);
-                end = if cookie > from { Some(cookie) } else { end };
+                let cut = cut.unwrap_or_else(|| cookie_end(text, from, limit, enclosed, ahead));
+                end = if cut > from { Some(cut) } else { end };
             } else if let Some(scheme_end) = end.filter(|&scheme_end| scheme_end > from)
                 && (header == Header::Authorization || is_auth_scheme(&self.text[from..scheme_end]))
             {
@@ -4314,25 +4394,11 @@ impl<'a> Values<'a> {
     /// Where `from..end`, a bare value in a string, meets a `\n`, `\r` or `\t`
     /// with the next pair after it, else `end`. Base64 padding is no pair.
     fn written_line_end(&self, from: usize, end: usize, enclosed: Enclosed) -> usize {
-        let text = self.text;
-        let bytes = text.as_bytes();
-        // Where the escape whose letter is at `at` starts, when a pair follows it.
-        let escape = |at: usize| {
-            let run = backslash_run(&bytes[from..at]);
-            let twice = enclosed.inner() && escaped_when_decoded(run);
-            if run.is_multiple_of(2) && !twice {
-                return None;
-            }
-            let next = &text[at + 1..];
-            let after = next.trim_start_matches(is_key_char);
-            (!matches!(after.as_bytes(), [b'='] | [b'=', b'"' | b'\\', ..]) && key_follows(next))
-                .then(|| at - 1 - usize::from(run.is_multiple_of(2)))
-        };
         if !enclosed.quoted() {
             return end;
         }
-        memchr::memchr3_iter(b'n', b'r', b't', &bytes[from..end])
-            .find_map(|i| escape(from + i))
+        memchr::memchr3_iter(b'n', b'r', b't', &self.text.as_bytes()[from..end])
+            .find_map(|i| written_break(self.text, from, from + i, enclosed))
             .unwrap_or(end)
     }
 

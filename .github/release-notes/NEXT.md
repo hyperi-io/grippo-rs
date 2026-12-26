@@ -7,7 +7,7 @@ Each figure is instructions against 0.5.11, on the same input.
 
 - Scrubbing JSON as text takes 12% to 14% fewer.
 - Masking 256 KB of CSV, TOML, XML or URL text with `mask_text` takes 43% to 55% fewer. A single line saves 1% to 37%.
-- A long text that repeats key names or quotes no longer takes scrub four times as long when it doubles. In 0.5.11 a crafted 256 KB text could take 4 seconds.
+- A quoted field holding hundreds of credentials with written `\n` between them, such as a dumped environment, is read once. In 0.5.11 one of 128 KB took over 4 seconds.
 - The secret rules take 9% to 21% fewer on CSV, TOML, INI, syslog and key=value logs.
 - In Python and Rust, a matcher with a lookaround or a backreference no longer checks a whole string first, if grippo can prove it never matches empty text.
 - Properties and `.env` files with a repeated key are read once. They were read twice.

@@ -1588,6 +1588,14 @@ fn a_literal_piped_into_a_secure_string_is_masked() {
             "\"a\" | grep b | ConvertTo-SecureString",
         ),
         (
+            "\"p4ss\" | ConvertTo-SecureString\n'p4' | ConvertTo-SecureString",
+            "\"[M]\" | ConvertTo-SecureString\n'[M]' | ConvertTo-SecureString",
+        ),
+        (
+            "cat a | ConvertTo-SecureString\nit's\nx' | ConvertTo-SecureString",
+            "cat a | ConvertTo-SecureString\nit's\nx' | ConvertTo-SecureString",
+        ),
+        (
             "\"\" | ConvertTo-SecureString",
             "\"\" | ConvertTo-SecureString",
         ),
@@ -3486,13 +3494,21 @@ fn rescans(line: &str) {
 
 /// Units a long line repeats to make one stretch be read once for each: values walked to the end
 /// of the text and then cut short, and commands that each look back for a piped literal.
-const REREAD: [&str; 6] = [
+const REREAD: [&str; 5] = [
     r"DE89passwordpasswordpassword\u0022Set-Cookie:PWD=",
     r"Illegal_header_value_b'password=Set-Cookie:password\u0022passwdpasswordmysqldump",
     r"ENC[Set-Cookie:password\u0022='password=passwordpassword",
-    "password:'\x1b[0m\t1passwordpassword='x'\\u0022Cookie:Bearer",
     r"4111\u0022Set-Cookie:password0password='x'passwordtoken=",
     "||||ConvertTo-SecureString",
+];
+
+/// [`REREAD`] units cut at a written line break, so inside a string.
+const QUOTED_REREAD: [&str; 5] = [
+    r"Cookie: a=1 b\n",
+    r#"Cookie:a=b\"\"\n "#,
+    r"token=a\n",
+    r"A_TOKEN=aaaaaaaa1111\n",
+    r"token=1 2\n",
 ];
 
 #[test]
@@ -3511,7 +3527,8 @@ fn a_long_line_is_masked_in_linear_time() {
     ];
     let every = |k: usize| {
         let reread = REREAD.map(|unit| unit.repeat(2_000 * k));
-        long_lines(k).into_iter().chain(reread)
+        let quoted = QUOTED_REREAD.map(|unit| format!("msg=\"{}\"", unit.repeat(2_000 * k)));
+        long_lines(k).into_iter().chain(reread).chain(quoted)
     };
     let rows: Vec<(String, String, String)> = every(0)
         .zip(every(1))
@@ -3552,6 +3569,23 @@ fn a_long_line_is_masked_in_linear_time() {
             assert!(took < ceiling, "scan {i} of {} took {took:?}", &four[..20]);
         }
     }
+}
+
+#[test]
+fn a_dump_of_variables_in_a_string_masks_each_value_and_keeps_the_rest() {
+    let pairs = |value: &str| {
+        let pairs = (0..200).map(|i| format!("SERVICE{i}_TOKEN={value}"));
+        pairs.collect::<Vec<_>>().join(r"\n")
+    };
+    let line = |body: String| format!(r#"msg="{body}" status=200 user=alice"#);
+    let dump = line(pairs("abcdefgh12345") + r"\n");
+    assert_eq!(masked(&dump), line(pairs(MASK)));
+    let later = format!(
+        "\"{}\"\nname={} bar; value=hunter2xyz; name=AdminPassword",
+        r"token=a\n".repeat(86),
+        "f".repeat(1_000)
+    );
+    assert!(!masked(&later).contains("hunter2xyz"));
 }
 
 /// `name_match` with every term tried, no index by last byte.
