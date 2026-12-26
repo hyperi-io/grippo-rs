@@ -67,7 +67,7 @@ The five signed URL parameters: `sig`, `signature`, `x-amz-signature`, `x-amz-se
 
 Scrub promises nothing past [those 7 lines](#what-scrub-promises). A password in a list of arguments that no flag names stays, as in `["mysql", "-pSecret"]`, so join the list first. So does one piped into a command, as in `echo Secret | ConvertTo-SecureString`. A quoted one straight before that `|` is masked. In free text, `pass`, `auth` and `token` before a colon are ordinary words when another word stands before them, so `Did not pass: quality` stays. A secret written mid-sentence as `user pass: x` stays too. `API token:`, `access token:` and `auth token:` are names, and their values are masked. A credential name straight after another on one line is read as its value, so in `x-api-key: password: Secret` the `Secret` stays. `scrub_text` reads a `\n` written in raw JSON as part of the line. On the line after an empty `X-Api-Key:`, a name in quotes or with a digit in it, such as `db1_password:`, is read as a value too.
 
-Scrub a text before you cut it. What decides a value may come after it: the `@` that ends a password in a URL, an email's domain, or a name after its value, as in `value=x name=DB_PASSWORD`. There's no limit on how far. Where you must cut first, scrub the text with 4,096 bytes past the cut kept. A value then shows only when what decides it is further past the cut than that.
+Scrub a text before you cut it. What decides a value may come after it: the `@` that ends a password in a URL, an email's domain, or a name after its value, as in `value=x name=DB_PASSWORD`. There's no limit on how far, so scrub the whole text and cut the result.
 
 In Python, `scrub_fields` and a parser you write read a nested dict's keys as JSON writes them, so a number `Enum` key is its number and not its name. `scrub_value` reads a mapping that isn't a `dict` as its `str()`, so pass `dict(m)`.
 
@@ -598,7 +598,7 @@ A key ending in `name`, `key`, `field` or `header` names a pair's value. A key e
 - A list item `[name, value]` reads its value under the name too, so `[["api_hash", h]]` masks.
 - With no name, a kind member such as `type` or `kind` naming a credential names every value, so `{"type": "password", "value": ...}` masks.
 
-In text, only `name`, `key`, `field` or `header` with `value` or `val` straight before or after it is read, as in `{"name":"DB_PASSWORD","value":"x"}`. With no quotes and a colon it's read only with the name on the line before, as YAML writes `- name: DB_PASSWORD` over `value: x`. A map on the lines under `value:` isn't read.
+These are read in structured input only, so `[{"Name":"DB_PASSWORD","Value":"x"}]` masks as a JSON field and passes through `scrub_text`.
 
 In a list, an item reads the item after it under its name as `scrub_argument_with` reads a flag, so `["mysql", "--db", "password", s]` masks `s`. A bare word names the next item only in a list holding a flag such as `--db` or a switch with its value such as `--token=abc`, so a list of field names such as `["password", "username", "email"]` names none. A list of two is a name and its value where it's an item of a list, the record itself or the whole of a string, and `{"list": ["password", s]}` leaves `s`.
 
@@ -795,7 +795,7 @@ The log doesn't say which shell ran a command, so no shell's quoting is followed
 
 - A closed `"` or `'` stays around the mask: `password="x"` becomes `password="[MASK]"`. A custom mask is escaped for the quotes it sits in.
 - A credential pair's value that is exactly a boolean literal holds one bit and stays. The literals are `true`, `false`, `yes`, `no`, `on`, `off`, `0` and `1`, in any case, quoted or bare, so `TrustServerCertificate=no` and `password=yes` are left. A structured field under a credential name is still masked.
-- `password=` ending its line takes an indented value on the next one, unless a name starts it, as in `user=bob`. A list on lines indented under `password:` masks whole.
+- `password=` ending its line takes an indented value on the next one, unless a name and `=` start it, as in `user=bob`, so a value ending in one `=` stays. A YAML list under `password:` masks whole, at the key's indent or past it. Where a string of JSON holds that list, `scrub_json` masks it whole and `scrub_text` masks its first dash alone.
 - Free text masks every `PWD=` value, sudo's working directory in `TTY=pts/0 ; PWD=/app ; USER=root` included.
 - A terminal code cut short, such as `ESC[31` without its `m`, takes the next letter as its end, so a secret straight after one may stay, as in `ESC[31password=hunter2`.
 - A private key cut before its END line masks with a log line's own start before each line, unless that start is over 80 characters or holds a backslash, as `[C:\app] ` does. After such a start, a last line under 64 characters masks where it ends in `=` or the text ends there, a line end after it included. One under 12 can stay without a `=`.
@@ -840,7 +840,7 @@ Headers and schemes:
 ## Pairs and quotes in free text
 
 - On a cmdlet that also takes `-PassThru`, a bare `-Pass Foo` masks `Foo` as a password. It over-masks and never leaks, by design.
-- A `name=` or `"name":` naming a credential masks the `value` right after it. PowerShell module logging writes `ParameterBinding(Connect-Thing): name="AdminPassword"; value="x"` and a config file writes `<add key="DbPassword" value="x"/>`. The keys are `name`, `key`, `field` or `header`, then `value` or `val`, with white space and at most one `;`, `,` or `&` between them.
+- A `name=` naming a credential masks the `value=` right after it. PowerShell module logging writes `ParameterBinding(Connect-Thing): name="AdminPassword"; value="x"` and a config file writes `<add key="DbPassword" value="x"/>`. The keys are `name`, `key`, `field` or `header`, then `value` or `val`, with blanks and at most one `;`, `,` or `&` between them.
 - A value in a `"` or `'` string, a flag's or a pair's, ends at that string's close, with or without a space before the next `,` or `}`. In a `\"` string a `\\\"` leaves a flag's or a wrapper's end unclear, so it masks to that string's close.
 - A letter, digit, `$`, `_` or `@` straight after the quote that ends a value, as in `'--password 'x''`, `password="a"x` and `Authorization: b"x"`, leaves its end unclear. The value masks to the end of its line or of the string around it, unless the next pair starts there, as in `password="x"user="bob"`. A cookie's value has no such exception, as it holds pairs of its own.
 - Where the end is unclear and the line ends in another credential's name, as in `password="a"x token=[`, the mask goes on to the first blank line. A value with a clear end takes no line after it.

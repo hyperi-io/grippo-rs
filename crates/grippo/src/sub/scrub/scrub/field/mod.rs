@@ -2015,8 +2015,8 @@ fn mask_bearer(out: &mut Masked<'_, '_>) {
         let held = out.quote(gap_end);
         let mut token_end = bare_value_end(text, gap_end, held, is_space);
         // Outside a string a `"` on the word's line may open the token, as in `Bearer "x"`,
-        // `Bearer Some("x")` and `Bearer token="x"`. One that doesn't close leaves its end unclear,
-        // and so do three in a row.
+        // `Bearer Some("x")` and `Bearer token="x"`, and three in a row close at the next three.
+        // One that doesn't close leaves its end unclear.
         let read = &text[gap_end..token_end];
         let prefix = |c: char| c.is_ascii_alphabetic();
         let wrapper = read.strip_suffix(prefix).unwrap_or(read);
@@ -2025,12 +2025,12 @@ fn mask_bearer(out: &mut Masked<'_, '_>) {
             && (wrapper.is_empty() || wrapper.ends_with(['(', '=']))
             && !text[found..gap_end].contains(['\n', '\r'])
         {
-            let close = quoted_value_end(text, token_end, false, &mut out.open.ahead)
-                .filter(|_| !text[token_end..].starts_with("\"\"\""));
-            let end = close.map_or_else(
-                || line_break(text, token_end, text.len()),
-                |close| scan_until(text, close, is_space),
-            );
+            let line_end = line_break(text, token_end, text.len());
+            let close = match text[token_end..line_end].strip_prefix("\"\"\"") {
+                Some(rest) => rest.find("\"\"\"").map(|at| token_end + 6 + at),
+                None => quoted_value_end(text, token_end, false, &mut out.open.ahead),
+            };
+            let end = close.map_or(line_end, |close| scan_until(text, close, is_space));
             if text[token_end..end].contains(char::is_alphanumeric) {
                 token_end = end;
             }
@@ -3762,13 +3762,11 @@ impl<'a> Values<'a> {
         }
     }
 
-    /// The value after a separator at the start of `to`, where it ends before the end of it.
-    fn read_before(&mut self, to: Range<usize>, by: Separator, enclosed: Enclosed) -> Option<Read> {
-        self.bound = self.text.floor_char_boundary(to.end);
-        let read = match by {
-            Separator::Colon => self.colon(to.start, Header::Plain, enclosed),
-            Separator::Equals => self.equals(to.start, Header::Plain, enclosed),
-        };
+    /// The end of the value after an equals sign at `from`, where it ends
+    /// before `bound`.
+    fn equals_before(&mut self, from: usize, bound: usize, enclosed: Enclosed) -> Option<Read> {
+        self.bound = self.text.floor_char_boundary(bound);
+        let read = self.equals(from, Header::Plain, enclosed);
         let bound = std::mem::replace(&mut self.bound, self.text.len());
         (bound == self.text.len() || read.end.is_none_or(|end| end < bound)).then_some(read)
     }
@@ -3834,8 +3832,9 @@ impl<'a> Values<'a> {
     /// pretty-printed list does. A value that doesn't close runs to the close
     /// of the string holding it, else to the end of its line. Outside a string,
     /// a value whose first line ends in `,`, `[` or `{` is read with no limit,
-    /// and one that doesn't close runs to the end of the text. `None` when no
-    /// `[` or `{` opens the value.
+    /// and one that doesn't close runs to the end of the text. A value whose
+    /// first line is its bracket alone has no limit after a stray quote either.
+    /// `None` when no `[` or `{` opens the value.
     fn container(&mut self, from: usize, enclosed: Enclosed) -> Option<usize> {
         let bytes = self.text.as_bytes();
         if !matches!(bytes.get(from), Some(b'[' | b'{')) {
@@ -3844,7 +3843,7 @@ impl<'a> Values<'a> {
         let line = self.line(from);
         // A string stops at a line break, so a quote before a bracket ending its line opened none.
         let quoted = enclosed.quoted() && !self.text[from + 1..line].trim_ascii_start().is_empty();
-        let spread = !enclosed.quoted() && matches!(self.line_last, b',' | b'[' | b'{');
+        let spread = !quoted && matches!(self.line_last, b',' | b'[' | b'{');
         let limit = if spread {
             bytes.len()
         } else {
@@ -3896,7 +3895,7 @@ impl<'a> Values<'a> {
             }
             at += 1;
         }
-        if spread {
+        if spread && !enclosed.quoted() {
             return Some(self.text_end());
         }
         Some(self.close(from).unwrap_or_else(|| self.line(from)))
@@ -4191,10 +4190,10 @@ impl<'a> Values<'a> {
     }
 
     /// The end of the lines after the one holding `from`, which ends at
-    /// `line_end`, indented past its key, blank lines between them included.
-    /// A sequence entry's `- ` stands before the key. The lines stop at the
-    /// close of the string `quote` says the pair sits in. `None` when no line
-    /// follows indented.
+    /// `line_end`, indented past its key, blank lines between them included,
+    /// or the entries of a sequence at its indent. A sequence entry's `- `
+    /// stands before the key. The lines stop at the close of the string `quote`
+    /// says the pair sits in. `None` when no such line follows.
     fn indented_end(&mut self, from: usize, line_end: usize, quote: InQuote) -> Option<usize> {
         let bytes = self.text.as_bytes();
         let indent = |line: &[u8]| line.iter().take_while(|&&b| b == b' ').count();
@@ -4212,7 +4211,8 @@ impl<'a> Values<'a> {
             self.open.ahead.read(next_end - at);
             let line = &bytes[next..next_end];
             if !line.trim_ascii().is_empty() {
-                if indent(line) <= key_indent {
+                let entry = usize::from(line[indent(line)..].starts_with(b"- "));
+                if indent(line) + entry <= key_indent {
                     break;
                 }
                 if let Some(close) = close_in(bytes, next..next_end, quote) {
@@ -4995,19 +4995,12 @@ fn has_role(text: &str, head: &Head, role: Role) -> bool {
     super::is_role_word(key) && super::role_of(key) == role
 }
 
-/// Whether the keys at `heads` are each set apart by an `=` or in quotes.
-fn marked(text: &str, heads: [&Head; 2], separator: Separator) -> bool {
-    separator == Separator::Equals || heads.iter().all(|key| key_open(text, key) < key.start)
-}
-
-/// Whether `gap`, between a name's value and the next key, holds only white space and at most one
-/// `;`, `,` or `&`. Keys not [`marked`] need a line break in it, which a JSON string's escape reads
-/// as two blanks.
-fn pairs_across(gap: &str, marked: bool) -> bool {
-    let rest = gap.trim_start_matches(is_space);
-    let rest = rest.strip_prefix([';', ',', '&']).unwrap_or(rest);
-    (marked || gap.contains('\n') || gap.starts_with("  "))
-        && rest.trim_start_matches(is_space).is_empty()
+/// Whether `gap`, between a name's value and the next key, holds only blanks
+/// and at most one `;`, `,` or `&`.
+fn pairs_across(gap: &str) -> bool {
+    let gap = gap.trim_start_matches(is_blank);
+    let gap = gap.strip_prefix([';', ',', '&']).unwrap_or(gap);
+    gap.trim_start_matches(is_blank).is_empty()
 }
 
 /// A value as read, without the `\"` or the one pair of quotes around it.
@@ -5100,20 +5093,16 @@ fn paired<'t>(
     separator: Separator,
     values: &mut Values<'_>,
 ) -> Option<Cow<'t, str>> {
-    let name = before
-        .filter(|name| has_role(text, head, Role::Value) && has_role(text, name, Role::Name))?;
-    let marked = marked(text, [&name, head], separator);
-    // An unmarked `value:` with a line under it holds a map of its own.
-    let after = &text[head.key_end..head.end];
-    if !marked && (after.contains('\n') || after.ends_with("   ")) {
-        return None;
-    }
+    let name = before.filter(|name| {
+        separator == Separator::Equals
+            && has_role(text, head, Role::Value)
+            && has_role(text, name, Role::Name)
+    })?;
     let enclosed = values.open.at(text.as_bytes(), key_open(text, &name));
-    let gap = |end| text.get(end..key_open(text, head));
     let end = values
-        .read_before(name.end..head.end, separator, enclosed)?
+        .equals_before(name.end, head.end, enclosed)?
         .end
-        .filter(|&end| gap(end).is_some_and(|gap| pairs_across(gap, marked)))?;
+        .filter(|&end| end <= head.start && pairs_across(&text[end..head.start]))?;
     Some(without_quotes(&text[name.end..end]))
 }
 
@@ -5127,18 +5116,17 @@ fn paired_after<'t>(
     values: &mut Values<'_>,
 ) -> Option<(Span, Cow<'t, str>)> {
     let value = before.filter(|value| {
-        has_role(text, head, Role::Name)
+        separator == Separator::Equals
+            && has_role(text, head, Role::Name)
             && has_role(text, value, Role::Value)
-            && marked(text, [value, head], separator)
     })?;
     let enclosed = values.open.at(text.as_bytes(), key_open(text, &value));
-    let read = values.read_before(value.end..head.end, separator, enclosed)?;
-    let gap = |end| text.get(end..key_open(text, head));
+    let read = values.equals_before(value.end, head.end, enclosed)?;
     let end = read
         .end
-        .filter(|&end| gap(end).is_some_and(|gap| pairs_across(gap, true)))?;
+        .filter(|&end| end <= head.start && pairs_across(&text[end..head.start]))?;
     let name_end = values
-        .read_before(head.end..head.end + QUOTED_KEY_MAX, separator, enclosed)?
+        .equals_before(head.end, head.end + QUOTED_KEY_MAX, enclosed)?
         .end?;
     let span = Span {
         start: value.end,

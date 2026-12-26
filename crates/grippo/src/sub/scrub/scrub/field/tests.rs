@@ -1418,6 +1418,18 @@ fn a_value_on_the_next_lines_masks() {
             "  password:\r\n    [M]\r\n  user: bob",
         ),
         ("password: - p4ss\n  bob", "password: [M] p4ss\n  bob"),
+        (
+            "password:\n- p4ss\n- q7tt\nuser: bob",
+            "password:\n[M]\nuser: bob",
+        ),
+        (
+            "- password:\n  - p4ss\n- user: bob",
+            "- password:\n  [M]\n- user: bob",
+        ),
+        (
+            &format!("say \"password: [\n  \"p4ss\"\n{}] x", " ".repeat(4_096)),
+            "say \"password: [M] x",
+        ),
     ] {
         let out = masked(text).replace(MASK, "[M]");
         if out != want || masked(&want.replace("[M]", MASK)).replace(MASK, "[M]") != want {
@@ -4538,34 +4550,6 @@ fn a_name_and_value_written_with_colons_are_no_pair() {
     }
 }
 
-/// YAML's name and value on two lines pair, as written and in a JSON string. The entries after them
-/// stay.
-#[test]
-fn a_yaml_pair_masks_over_its_lines() {
-    let mut wrong = Vec::new();
-    for text in [
-        "env:\n- name: DB_PASSWORD\n  value: hunter2a\n- name: MODE\n  value: KEEPME",
-        "  - name: \"DB_PASSWORD\"\n    value: \"hunter2a\"\n  - name: MODE\n    value: KEEPME",
-        "- name: DB_PASSWORD\r\n  value: hunter2a\r\nmode: KEEPME",
-        "- key: api_token\n  value: 'hunter2a'\nmode: KEEPME",
-        "{\n  \"name\": \"DB_PASSWORD\",\n  \"value\": \"hunter2a\",\n  \"mode\": \"KEEPME\"\n}",
-        "name=DB_PASSWORD\nvalue=hunter2a\nmode=KEEPME",
-        "- name: MODE\n  value: KEEPME\n- name: X\n  valueFrom:\n    key: password",
-        "- value: KEEPME\n- name: DB_PASSWORD\n  value: hunter2a",
-        "name: password, value: KEEPME",
-        "- key: password\n  value:\n    KEEPME: x",
-    ] {
-        let json = serde_json::json!({ "m": text }).to_string();
-        for text in [text, &json] {
-            let out = masked(text);
-            if out.contains("hunter2") || !out.contains("KEEPME") || masked(&out) != out {
-                wrong.push(format!("{text:?} {out:?}"));
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
 /// Pieces of plain pairs, their gaps and what sits between them.
 const PAIR_PIECES: [&str; 32] = [
     "name",
@@ -5498,8 +5482,13 @@ fn a_value_that_goes_on_past_a_quote_masks_on() {
         (r#"Bearer ["x"] next"#, r#"Bearer {M}"x"] next"#),
         (
             r#"Authorization: Bearer """a x1 b""" next"#,
-            "Authorization: {M}",
+            "Authorization: {M} next",
         ),
+        (
+            "Bearer \"\"\"x\"\"\" password:\n  plum",
+            "Bearer {M} password:\n  {M}",
+        ),
+        (r#"Bearer """a b c"#, "Bearer {M}"),
         (
             r#"a password="x b password="hunter2"#,
             r#"a password="{M}""#,
@@ -6254,18 +6243,6 @@ fn a_value_already_paired_keeps_its_own_name() {
 #[test]
 fn a_value_after_a_credential_name_masks_whatever_paired_before() {
     for (text, want) in [
-        (
-            r#"env {"name": "DB_PASSWORD", "value": "hunter2"} set"#,
-            format!(r#"env {{"name": "DB_PASSWORD", "value": "{MASK}"}} set"#),
-        ),
-        (
-            r#"{"value":"hunter2","name":"DB_PASSWORD"}"#,
-            format!(r#"{{"value":"{MASK}","name":"DB_PASSWORD"}}"#),
-        ),
-        (
-            r#"{"name":"DB_USER","value":"alice"}"#,
-            r#"{"name":"DB_USER","value":"alice"}"#.to_owned(),
-        ),
         (
             r#"value="x"; name="password"; value="y""#,
             format!(r#"value="{MASK}"; name="password"; value="{MASK}""#),
