@@ -195,9 +195,29 @@ impl Backtrack {
         self.read(hay).is_match().unwrap_or(false)
     }
 
+    /// [`Self::read`] of a `str`.
+    pub(super) fn read_str<'h>(&self, hay: &'h str) -> Reader<'_, 'h> {
+        Reader::text(self.regex(hay.as_bytes()), hay.as_bytes())
+    }
+
+    /// [`Self::find`] in a `str`.
+    #[inline(never)]
+    fn find_str(&self, hay: &str) -> Result<Option<Match>, BacktrackLimitError> {
+        self.read_str(hay).find(0)
+    }
+
     /// [`Self::read`], for every match from `from` on, by Java's rule for empty ones when `java`.
-    pub(super) fn read_all<'h>(&self, hay: &'h [u8], from: usize, java: bool) -> Run<'_, 'h> {
-        Run::new(self.regex(hay), hay, from, java)
+    /// `text` is `hay` where it came as a `str`.
+    pub(super) fn read_all<'h>(
+        &self,
+        hay: &'h [u8],
+        text: Option<&'h str>,
+        from: usize,
+        java: bool,
+    ) -> Run<'_, 'h> {
+        let checked = || Reader::run(self.regex(hay), hay);
+        let reader = text.map_or_else(checked, |text| self.read_str(text));
+        Run::new(reader, from, java)
     }
 
     fn regex(&self, hay: &[u8]) -> &fancy_regex::Regex {
@@ -314,6 +334,15 @@ impl Plan {
         }
     }
 
+    /// [`Self::try_is_match`] in a `str`.
+    pub(super) fn try_is_match_str(&self, hay: &str) -> Result<bool, BacktrackLimitError> {
+        match self {
+            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+            Self::Backtrack(r) => r.read_str(hay).is_match(),
+            _ => self.try_is_match(hay.as_bytes()),
+        }
+    }
+
     /// [`Self::find`], `Err` where the backtracking tier gave up.
     pub(super) fn try_find(&self, hay: &[u8]) -> Result<Option<Match>, BacktrackLimitError> {
         match self {
@@ -321,6 +350,15 @@ impl Plan {
             Self::Backtrack(r) => r.find(hay, 0),
             Self::LineEnd(le) if le.terminators.final_in(hay).is_none() => le.inner.try_find(hay),
             _ => Ok(self.find(hay)),
+        }
+    }
+
+    /// [`Self::try_find`] in a `str`.
+    pub(super) fn try_find_str(&self, hay: &str) -> Result<Option<Match>, BacktrackLimitError> {
+        match self {
+            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+            Self::Backtrack(r) => r.find_str(hay),
+            _ => self.try_find(hay.as_bytes()),
         }
     }
 

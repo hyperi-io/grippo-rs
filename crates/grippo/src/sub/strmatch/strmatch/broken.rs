@@ -40,6 +40,16 @@ const NEAR: usize = 256;
 thread_local! {
     /// Searches this thread's readers have run.
     pub(crate) static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Bytes this thread's readers have checked for UTF-8.
+    static CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `hay` is UTF-8.
+#[inline]
+fn is_text(hay: &[u8]) -> bool {
+    #[cfg(test)]
+    CHECKED.set(CHECKED.get() + hay.len());
+    quoted::text(hay).is_some()
 }
 
 /// `at`, or the end of the character it splits.
@@ -152,10 +162,10 @@ pub(crate) struct Run<'r, 'h> {
 }
 
 impl<'r, 'h> Run<'r, 'h> {
-    /// A run from `at` on, which checks `hay` once.
-    pub(crate) fn new(regex: &'r Regex, hay: &'h [u8], at: usize, java: bool) -> Self {
+    /// A run of `reader`'s searches from `at` on.
+    pub(crate) const fn new(reader: Reader<'r, 'h>, at: usize, java: bool) -> Self {
         Self {
-            reader: Reader::run(regex, hay),
+            reader,
             at,
             last: None,
             java,
@@ -203,12 +213,23 @@ impl<'r, 'h> Reader<'r, 'h> {
 
     /// A reader for a run of searches, which checks `hay` once.
     pub(crate) fn run(regex: &'r Regex, hay: &'h [u8]) -> Self {
-        let marked = || Text::marked(hay, 0..hay.len());
-        let text = quoted::text(hay).map_or_else(marked, |_| Text::plain(hay));
+        let text = if is_text(hay) {
+            Text::plain(hay)
+        } else {
+            Text::marked(hay, 0..hay.len())
+        };
+        Self {
+            text: Some(text),
+            ..Self::new(regex, hay)
+        }
+    }
+
+    /// A reader for any number of searches of a `hay` that came as a `str`, which checks nothing.
+    pub(crate) const fn text(regex: &'r Regex, hay: &'h [u8]) -> Self {
         Self {
             regex,
             hay,
-            text: Some(text),
+            text: Some(Text::plain(hay)),
             joined: true,
         }
     }
@@ -217,7 +238,8 @@ impl<'r, 'h> Reader<'r, 'h> {
     // costs 5 to 9% more.
     #[inline]
     pub(crate) fn is_match(&self) -> Result<bool, BacktrackLimitError> {
-        if quoted::text(self.hay).is_none() {
+        let text = self.text.as_ref();
+        if !text.map_or_else(|| is_text(self.hay), |text| text.broken.is_empty()) {
             return Ok(self.find(0)?.is_some());
         }
         let found = self.regex.is_match(self.hay);
@@ -236,7 +258,7 @@ impl<'r, 'h> Reader<'r, 'h> {
     /// its absent repeater panics there.
     fn overruns(&self) -> bool {
         let tail = &self.hay[self.hay.len().saturating_sub(3)..];
-        !tail.is_ascii() && self.regex.as_str().contains("(?~") && quoted::text(self.hay).is_none()
+        !tail.is_ascii() && self.regex.as_str().contains("(?~") && !is_text(self.hay)
     }
 
     /// Whether the pattern may hold `\G`, whose place is where the last search ended.
@@ -313,7 +335,7 @@ impl<'r, 'h> Reader<'r, 'h> {
         let end = found.map_or(self.hay.len(), |m| m.start.max(m.end) + NEAR);
         let end = edge(self.hay, end.min(self.hay.len()));
         let near = self.hay.get(edge(self.hay, at.saturating_sub(NEAR))..end);
-        near.is_some_and(|near| quoted::text(near).is_some())
+        near.is_some_and(is_text)
     }
 
     /// Where a copy for a search from `at` starts: for a lookbehind, which may read back any
@@ -425,6 +447,51 @@ mod tests {
             all.push(m.try_find_from(hay, from).ok().flatten().and_then(spans));
         }
         all
+    }
+
+    /// A `str` is UTF-8 already, so a search of one reads no further than its match needs.
+    #[test]
+    fn a_search_of_a_str_checks_none_of_it() {
+        let text = format!("k: a bb {}", "caf\u{e9} \u{20ac}9 ".repeat(5000));
+        for pattern in [r"\w+(?=:)", r"(\w)\1", r"(?<=k: )(a)"] {
+            let m = built(pattern, Dialect::Pcre).unwrap();
+            let rep = m.replacement("$1", ReplaceSyntax::Rust);
+            let mut caps = m.create_captures();
+            super::CHECKED.set(0);
+            assert!(m.is_match_str(&text) && m.try_is_match_str(&text).unwrap());
+            assert!(m.find_str(&text).is_some() && m.captures_str(&text).is_some());
+            assert!(m.captures_into_str(&text, &mut caps));
+            assert!(m.try_captures_at_str(&text, 0).unwrap().is_some());
+            assert!(m.find_iter_str(&text).count() + m.captures_iter_str(&text).count() > 1);
+            assert!(m.replace_all_str(&text, &rep).len() <= text.len());
+            assert!(m.split_str(&text).count() > 1);
+            assert_eq!(super::CHECKED.get(), 0, "{pattern}");
+            assert!(m.is_match(text.as_bytes()));
+            assert_eq!(super::CHECKED.get(), text.len(), "{pattern}");
+        }
+    }
+
+    /// A match of whole characters needs no search for its place, and one of bytes does.
+    #[test]
+    fn a_str_match_is_one_on_character_boundaries() {
+        for (pattern, safe) in [
+            (r"\w+(?=:)", true),
+            (r"\w*(?=:)", false),
+            (r"(?i-u:[^a])(?=.)", false),
+            (r"(?-u:\xA9)(?=:)", false),
+        ] {
+            let Ok(m) = built(pattern, Dialect::Rust) else {
+                continue;
+            };
+            assert_eq!(m.boundary_safe, safe, "{pattern}");
+            for text in ["\u{e9}:", "ab:", ":", "\u{e9}"] {
+                assert_eq!(
+                    m.is_match_str(text),
+                    m.find_str(text).is_some(),
+                    "{pattern}"
+                );
+            }
+        }
     }
 
     /// A byte that isn't UTF-8 reads as one the pattern can't match: a line end

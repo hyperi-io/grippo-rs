@@ -1308,9 +1308,7 @@ impl Kv {
                 i += n;
             }
             let start = i;
-            while i < input.len() && !d.key_ends(input, i) {
-                i += 1;
-            }
+            i = d.key_end(input, i);
             let n = d.separator_at(input, i);
             if n == 0 {
                 if self.standalone
@@ -1339,9 +1337,7 @@ impl Kv {
                 FieldValue::borrowed(inner, Hint::Text)
             } else {
                 let v0 = i;
-                while i < input.len() && !d.value_ends(input, i) {
-                    i += 1;
-                }
+                i = d.value_end(input, i);
                 FieldValue::borrowed(&input[v0..i], Hint::Text)
             };
             if let Some(name) = keys.key(key)
@@ -2084,14 +2080,27 @@ trait Scan {
     fn pair_at(&self, h: &[u8], i: usize) -> usize;
     /// The separator's length at `i`, 0 when there's none.
     fn separator_at(&self, h: &[u8], i: usize) -> usize;
-    /// A key ends at `i`, an index below `h.len()`.
-    fn key_ends(&self, h: &[u8], i: usize) -> bool {
-        self.pair_at(h, i) > 0 || self.separator_at(h, i) > 0
+    /// Where a key read from `i` ends: a delimiter or the end of `h`.
+    fn key_end(&self, h: &[u8], i: usize) -> usize {
+        let ends = |&i: &usize| self.pair_at(h, i) > 0 || self.separator_at(h, i) > 0;
+        (i..h.len()).find(ends).unwrap_or(h.len())
     }
     /// An unquoted value ends at `i`, an index below `h.len()`.
     fn value_ends(&self, h: &[u8], i: usize) -> bool {
         self.pair_at(h, i) > 0
     }
+    /// Where an unquoted value read from `i` ends: a pair delimiter or the end of `h`.
+    fn value_end(&self, h: &[u8], i: usize) -> usize {
+        let ends = |&i: &usize| self.value_ends(h, i);
+        (i..h.len()).find(ends).unwrap_or(h.len())
+    }
+}
+
+/// Where the first byte of `h` from `i` on that `table` holds is, or the end of `h`.
+#[inline]
+fn until(table: &[bool; 256], h: &[u8], i: usize) -> usize {
+    let found = h[i..].iter().position(|&b| table[usize::from(b)]);
+    found.map_or(h.len(), |n| i + n)
 }
 
 /// One-byte delimiters, as tables so each byte costs one lookup. No pair
@@ -2129,12 +2138,16 @@ impl Scan for Byte {
         usize::from(h.get(i) == Some(&self.separator))
     }
 
-    fn key_ends(&self, h: &[u8], i: usize) -> bool {
-        self.key_end[usize::from(h[i])]
+    fn key_end(&self, h: &[u8], i: usize) -> usize {
+        until(&self.key_end, h, i)
     }
 
     fn value_ends(&self, h: &[u8], i: usize) -> bool {
         self.pair[usize::from(h[i])]
+    }
+
+    fn value_end(&self, h: &[u8], i: usize) -> usize {
+        until(&self.pair, h, i)
     }
 }
 
@@ -2184,8 +2197,12 @@ impl Scan for Text {
         at(&self.separator, h, i)
     }
 
-    fn key_ends(&self, h: &[u8], i: usize) -> bool {
-        self.key_first[usize::from(h[i])] && (self.pair_at(h, i) > 0 || self.separator_at(h, i) > 0)
+    fn key_end(&self, h: &[u8], i: usize) -> usize {
+        let ends = |&i: &usize| {
+            self.key_first[usize::from(h[i])]
+                && (self.pair_at(h, i) > 0 || self.separator_at(h, i) > 0)
+        };
+        (i..h.len()).find(ends).unwrap_or(h.len())
     }
 }
 
