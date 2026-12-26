@@ -98,9 +98,31 @@ fn bearer_needs_a_word_boundary_space_and_token() {
         ("bearer ", "bearer "),
         ("bearerabc", "bearerabc"),
         ("no token here", "no token here"),
+        // A `"` that opens the token.
+        ("Bearer \"x1\"", "Bearer M"),
+        ("sent BEARER  \"x1\" to api", "sent BEARER  M to api"),
+        ("sent bearer\t\"a b\", u=1", "sent bearer\tM u=1"),
+        ("Bearer b\"x1\" ok", "Bearer M ok"),
+        ("Bearer Some(\"x1\") ok", "Bearer M ok"),
+        ("Bearer Some(b\"x1\") ok", "Bearer M ok"),
+        ("Bearer \"'x1'\" ok", "Bearer M ok"),
+        ("-H 'X: Bearer \"x1\"' ok", "-H 'X: Bearer M ok"),
+        ("Bearer \"x1 to api\nok", "Bearer M\nok"),
+        ("the bearer \"Ann Lee\" may", "the bearer M may"),
+        // One that closes the string holding the word, or opens no token.
+        (r#"{"type":"Bearer"}"#, r#"{"type":"Bearer"}"#),
+        (r#""Bearer" "Digest""#, r#""Bearer" "Digest""#),
+        (r#"t="Bearer" expires=1"#, r#"t="Bearer" expires=1"#),
+        (r#"t="a Bearer " n="y""#, r#"t="a Bearer " n="y""#),
+        (r#"["Bearer ", "x"]"#, r#"["Bearer ", "x"]"#),
+        (r#"scheme \"Bearer\" x"#, r#"scheme \"Bearer\" x"#),
+        ("Bearer, \"x1\"", "Bearer, \"x1\""),
+        ("Bearer\n\"x1\"", "Bearer\n\"x1\""),
+        ("Bearer \"\" ok", "Bearer \"\" ok"),
     ] {
         let (got, n) = one_pass(text, mask_bearer);
         assert_eq!(got, want);
+        assert_eq!(one_pass(want, mask_bearer).0, want);
         assert_eq!(matches!(got, Cow::Borrowed(_)), n.count == 0, "{text}");
     }
 }
@@ -5343,9 +5365,14 @@ fn a_value_that_goes_on_past_a_quote_masks_on() {
         (r#""X-Api-Key: "hunter2" ok""#, r#""X-Api-Key: "{M}" ok""#),
         // Text straight after a quote.
         (r#""password=b"hunter2"""#, r#""password={M}"#),
+        (r#"Authorization: b"hunter2" next"#, "Authorization: {M}"),
         (
             r#"Authorization: Bearer b"hunter2" next"#,
-            "Authorization: {M}",
+            "Authorization: {M} next",
+        ),
+        (
+            r#"WWW-Authenticate: Bearer realm="x""#,
+            r#"WWW-Authenticate: Bearer {M}"x""#,
         ),
         (
             r#"a password="x b password="hunter2"#,
