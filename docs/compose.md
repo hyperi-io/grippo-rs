@@ -75,7 +75,7 @@ When the parts can't make a parser, `build` returns a `ComposeError`:
 - `Shape` means a part that can't mean anything:
   - a hint other than `Text` with no name, or a hint other than the four
   - an empty set, a run of at most 0, or a run with its counts crossed
-  - `until("")`, `one_of` with no literals, or a named part or a whole parser that matches nothing
+  - `until("")`, `one_of` with no literals, or an empty named part or parser
   - a name on an anchor, or `at_least` or `at_most` on a part that isn't a run
 
 A part that builds but can't run as native steps reports `Tier::Regex`, and `explain()` says why. A long counted run first in an unanchored part is one: put `start()` before it. Check that `tier()` is `Field` after a change, and read `explain()` when it isn't.

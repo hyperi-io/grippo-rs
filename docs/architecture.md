@@ -56,7 +56,7 @@ config:
 ---
 flowchart TB
   accTitle: L3 Components -- grippo
-  accDescr: A caller passes bytes to grippo. The parse driver hands a record to a format parser or a grok parser, and both read values with the field scanners. Grok takes its signatures from strmatch, and scrub its keyword pass. strmatch's last tier, grok's fallback and scrub's rules run on the regex engine, a crate outside grippo. Fields go to the caller's sink.
+  accDescr: A caller passes bytes to grippo. The parse driver hands a record to a format parser or a grok parser, and both read values with the field scanners. Grok takes its signatures from strmatch, and scrub its keyword pass. strmatch's regex tier, grok's fallback and scrub's rules run on the regex engine, a crate outside grippo. Fields go to the caller's sink.
   app("<b>Caller</b>")
   subgraph grippo["grippo"]
     direction LR
@@ -170,7 +170,7 @@ flowchart LR
   grok("<b>Grok</b><br/><span>exact fallback</span>")
   scrub("<b>Scrub</b><br/><span>rules and PII checks</span>")
   regex("<b>Regex engine</b><br/><span>regex-automata</span>")
-  strmatch -->|"last tier"| regex
+  strmatch -->|"patterns"| regex
   grok -->|"fallback"| regex
   scrub -->|"rules"| regex
   class regex ext
@@ -262,7 +262,7 @@ config:
 ---
 flowchart LR
   accTitle: L4 Detail -- Module dependencies
-  accDescr: The format and decode modules build on parse, and grok builds on parse and on field, which also holds time. Scrub, expr and ua build on strmatch. Parse and strmatch both build on signature, and strmatch's last tier runs the regex engine. Each box names the feature that gates it.
+  accDescr: The format and decode modules build on parse, and grok builds on parse and on field, which also holds time. Scrub, expr and ua build on strmatch. Parse and strmatch both build on signature, and strmatch's regex tier runs on the regex engine. Each box names the feature that gates it.
   format("<b>format, decode</b><br/><span>parse, decode-*</span>")
   grok("<b>grok</b><br/><span>grok</span>")
   scrub("<b>scrub</b><br/><span>scrub</span>")
@@ -281,7 +281,7 @@ flowchart LR
   ua --> strmatch
   parse -->|"signatures"| signature
   strmatch -->|"signatures"| signature
-  strmatch -->|"last tier"| regex
+  strmatch -->|"patterns"| regex
   class regex ext
   class format,grok,scrub,expr,ua,parse,field,strmatch,signature part
   %% merrow:begin
@@ -310,7 +310,7 @@ grippo publishes as one crate, `grippo`, with `grippo-macros` beside it for the 
 
 | Module | Holds | Built by |
 | --- | --- | --- |
-| `check` | Checks for a field or a CEL function you write | `check` |
+| `check` | Checks for a field or a CEL function you write | `check`, and `expr-cel` for a function |
 | `core` | Tier, cost table, field paths, `Hint`, `Miss`, `Classify` | always |
 | `expr` | CEL lowered to grippo's checks | `expr` |
 | `field` | Field scanners and timestamps | `field`, `format-cri` or `format-syslog` |
@@ -332,7 +332,7 @@ grippo publishes as one crate, `grippo`, with `grippo-macros` beside it for the 
 | `ua` | User agents, operating systems and devices | `ua` |
 | `xml` | XML to JSON records, many paths in one pass | `xml` |
 
-In every build `text` escapes line breaks, splits and joins code names, and reads white space and `${NAME}` references. `charset`, `convert`, `domain`, `html`, `uri` and `windows` each add a part.
+In every build `text` escapes line breaks, splits and joins code names, collapses white space and expands `${NAME}` references. `charset`, `convert`, `domain`, `html`, `uri` and `windows` each add a part.
 
 </details>
 
@@ -390,7 +390,7 @@ Every dependency except `memchr`, `serde`, `thiserror` and `xxhash-rust` is an o
 
 </details>
 
-`sonic-rs` reads records and finds where a broken NDJSON record breaks on x86_64 and aarch64, and `serde_json` does elsewhere. The `tokio` row covers `tokio-util`, `bytes`, `futures-core` and `futures-sink`. `zstd` is the C libzstd. `crates/grippo/Cargo.toml` names the feature behind each crate and has the versions. None can be swapped by config.
+On x86_64 and aarch64 `sonic-rs` looks up record fields, splits JSON arrays and finds where a broken NDJSON record breaks. Elsewhere grippo's path reader does the lookups and `serde_json` the rest. The `tokio` row covers `tokio-util`, `bytes`, `futures-core` and `futures-sink`. `zstd` is the C libzstd. `crates/grippo/Cargo.toml` names the feature behind each crate. None can be swapped by config.
 
 ## Deployment variants
 
@@ -418,7 +418,7 @@ For privacy, a scrub report counts by rule and never holds a value. For performa
 - Input is bytes, and output goes to a sink the caller holds, so the log parsers build no map per record and a format that doesn't need UTF-8 doesn't check for it. INI is an exception, because it reads its sections into maps first.
 - A build can refuse a pattern by its [tier](strmatch.md#tiers). `GrokBuilder::strict` refuses a grok pattern that can't run on native steps, and `StrMatcherBuilder::min_tier` with `OnBelowMin::Reject` refuses a pattern below a tier. The default policy allows it.
 - `cost::of` gives a primitive's nanoseconds, fixed and per byte, on a hit and on a miss. The table was measured on one x86_64 desktop, so on any other target `cost::of` gives `None`. Data moves the figures, so costs compare in 2x bands.
-- `score::all` lists each job a field scanner or a small reader in the build does, with its score out of 10 for how common, how much faster and how small it is. [scores.tsv](data/scores.tsv) holds the counts behind the marks and how to add a job.
+- `score::all` lists each scored job the build does, with its score out of 10 for how common, how much faster and how small it is. [scores.tsv](data/scores.tsv) holds the counts behind the marks and how to add a job.
 - Scrub is off by default, because most parsing builds don't need it.
 
 ## Diagram map

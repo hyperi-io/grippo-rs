@@ -1,6 +1,6 @@
 # Adding a primitive
 
-You wrote a `Field` or a CEL function for your own data, and you wonder if it belongs in grippo. It does if many projects do the job, it's at least as fast as what they use today, and it's small. If it doesn't, it stays your plug-in and nothing changes for you.
+You wrote a `Field` or a CEL function for your own data, and you wonder if it belongs in grippo. It can if many projects do the job, it's at least as fast as what they use today, and it's small. If it can't, it stays your plug-in and nothing changes for you.
 
 Every step works by hand. The folded `Agent` parts are for a coding agent.
 
@@ -8,16 +8,16 @@ Every step works by hand. The folded `Agent` parts are for a coding agent.
 
 Run it as a plug-in in your own project, on your own data, until you trust it. [Your own fields](grok-reference.md#your-own-fields) and [your own functions](cel-fallback.md#your-own-functions) show how. That is the trial period, so grippo has no preview stage: a part that goes in is stable from its first release.
 
-Check it from one of your own tests. [`check::field`](grok-reference.md#check-your-own-field) holds a field to its regex, on your lines and worse ones it makes from them. `check::function` holds a CEL function to its examples. Both sit behind the `check` feature, and `check::function` needs `expr-cel` too. From Python, [`grippo.check`](python.md) checks a grok definition, and a field's scan is written in Rust only.
+Check it from one of your own tests. [`check::field`](grok-reference.md#check-your-own-field) holds a field to its regex, on your lines and worse ones it makes from them. `check::function` tries a CEL function on your example calls. It can't know the right answers, so assert those yourself. Both sit behind the `check` feature, and `check::function` needs `expr-cel` too. From Python, [`grippo.check`](python.md) checks a grok definition, and a field's scan is written in Rust only.
 
 Then open an issue with three lines: the job, who needs it, and who will look after it. Wait for a yes before you do the rest.
 
-A grok definition or a list of rules moves into grippo as it is. A Rust `Field` does once it passes grippo's lints, so copy `[workspace.lints]` from grippo's `Cargo.toml` into yours as `[lints]` before you write it. A Python function doesn't move: someone has to write it again in Rust.
+A grok definition or a list of rules moves into grippo as it is. A Rust `Field` does once it passes grippo's lints, so copy the `[workspace.lints.*]` tables from grippo's `Cargo.toml` into yours as `[lints.*]` before you write it. A Python function doesn't move: someone has to write it again in Rust.
 
 <details><summary>Agent</summary>
 
 - DO: `cargo add --dev grippo --features check` (`check,expr-cel` for a function), then call `check::field(&PART, &lines).require()` or `check::function("part", part, &examples).require()` from a `#[test]`. Give it one real line for each form the part reads.
-- DO: search before you write. `grippo::field::FIELDS` lists the fields, `Library::default().names()` the grok names, and [scores.tsv](data/scores.tsv) every job.
+- DO: search before you write. `grippo::field::FIELDS` lists the fields but `SEMVER`, `Library::default().names()` the grok names, and [scores.tsv](data/scores.tsv) every job.
 - TRAP: a plug-in only its own tests call -> show the project that uses it, or say there is none
 - CHECK: the test passes, and `Grok::custom_parts()` or `Program::custom_parts()` names the part
 - DO: draft the issue and stop. Your person posts it.
@@ -26,7 +26,7 @@ A grok definition or a list of rules moves into grippo as it is. A Rust `Field` 
 
 ## Count who needs it
 
-Common is a count of public projects, never an opinion. We read 1,000 packages each from crates.io, PyPI and npm, and counted what those that match text do with it.
+Common is a count of public projects. We sampled 1,000 packages each from crates.io, PyPI and npm, and counted what those that match text do with it.
 
 1. Find your job in [regex-jobs.tsv](data/regex-jobs.tsv). It has one row a language.
 2. Add up `either` over the three rows, the projects that do the job.
@@ -40,7 +40,7 @@ Don't use a row whose `status` is `not measured` or `unread`. If there's no row 
 <details><summary>Agent</summary>
 
 - DO: `awk -F'\t' '$2 == "IP address" {e += $9; m += $6} END {print e, m, 100 * e / m}' docs/data/regex-jobs.tsv`, with your job's name
-- DO: for a job with no row, add its name to `JOBS` in `scripts/regex_jobs.py` with a rule for it, then run the script with `--unread F`. Read each drawn pattern, put `y` or `n` in its `verdict` column, add the rows to `docs/data/regex-jobs-verdicts.tsv` and run the script again. A rule right less than 80% of the time gives no mark.
+- DO: for a job with no row, add its name to `JOBS` and its rule to `RULES` in `scripts/regex_jobs.py`, then run the script with `--unread F`. Read each drawn pattern, put `y` or `n` in `verdict` (an `unnamed` row takes the jobs it does or `none`), add the rows to `docs/data/regex-jobs-verdicts.tsv` and run the script without `--unread`. A rule right less than 80% of the time gives no mark.
 - TRAP: counting a project because it imports the package -> open the call and read what it does
 - DO: ask your person before the first run, because it downloads 3,000 packages
 
@@ -52,7 +52,7 @@ Set it against the fastest thing people use today: the standard library, the usu
 
 Divide the rival's instructions by yours. With several cases, take the geometric mean of the ratios: multiply them, then take the square root for two, the cube root for three and so on. If it runs from both Rust and Python, use the lower of the two.
 
-In your own crate, copy the worked bench, [part.rs](../crates/grippo/benches/common/part.rs) and [main.rs](../crates/grippo-bench/benches/part/main.rs). The second file's header says what else to add.
+For a field in your own crate, copy the worked bench, [part.rs](../crates/grippo/benches/common/part.rs) and [main.rs](../crates/grippo-bench/benches/part/main.rs). The second file's header says what else to add.
 
 No instruction counter? Time it on an idle machine and say how. A maintainer takes the count that decides.
 
@@ -88,12 +88,13 @@ let floors = [FLOOR.common, FLOOR.faster, FLOOR.small];
 println!("floors: {floors:?}, pass mark: {PASS}");
 ```
 
-`grippo::score::all()` lists each job your build does with its score, and so does Python's `grippo.score`. The code above prints each mark's floor and the pass mark. The first row that fits is your answer:
+`grippo::score::all()` lists each scored job your build does with its score, and so does Python's `grippo.score.all()`. The code above prints each mark's floor and the pass mark. The first row that fits is your answer:
 
 | Your score | The answer |
 | --- | --- |
-| Any mark under its floor, or the overall under the pass mark | It stays a plug-in |
+| Any mark under its floor | It stays a plug-in |
 | A mark nobody can count | It stays a plug-in until someone can |
+| The overall under the pass mark | It stays a plug-in |
 | A mark on its floor, or the overall on the pass mark | Near the line, so the project owner decides |
 | Everything above that | It goes in, if nothing below stops it |
 
@@ -112,8 +113,8 @@ We also take no part in an area that has had a confirmed wrong answer open for m
 
 <details><summary>Agent</summary>
 
-- DO: add the job's row to `docs/data/scores.tsv`, fill `projects`, `rust` and `python` from the steps before, and name the files in `source`. `python3 scripts/scores.py write` counts the lines and works out the marks.
-- TRAP: moving code to a shared file to shrink the count -> `shared` counts it, and a test fails when it drifts
+- DO: add the job's row to `docs/data/scores.tsv`, fill `readers`, `survey`, `counted`, `projects`, `rust` and `python` from the steps before, and name the files in `source`. `python3 scripts/scores.py write` counts the lines and works out the marks.
+- TRAP: moving code to another file to shrink the count -> name that file and its items in `source`
 - TRAP: writing a mark in a comment, a doc or the pull request's title -> point at `grippo::score::of`
 - CHECK: `python3 scripts/scores.py check` prints nothing
 - DO: stop when the score is near the line or a mark can't be counted, and give your person the figures
@@ -154,8 +155,8 @@ Ask someone who didn't write it to argue against it. Give them the code, the fig
 Prove that this part should not go into grippo. Answer each question with a
 file and line, a command you ran or a link. "Looks fine" is not an answer.
 
-1. Open three of the projects the count names. Do they do this job, or one
-   that looks like it?
+1. Read what the count rests on, its patterns or named projects. Do they
+   do this job, or one that looks like it?
 2. What would a developer use today? Is there a faster rival the bench left
    out, or one set up to be slow?
 3. Do both sides of the bench give the same answers? Which real input would
@@ -177,9 +178,9 @@ file and line, a command you ran or a link. "Looks fine" is not an answer.
 
 ## Send it
 
-Follow [CONTRIBUTING.md](../CONTRIBUTING.md). The pull request needs the count, the bench output, the tests and the second opinion. For a field, the code change is your file, its `mod` line and one line in the `FIELDS` list. The tests then fail until it has a row in [replaces.md](replaces.md), [scores.tsv](data/scores.tsv), the false-positive tables and the cost table. You write the first two, `JUDGED` in `src/sub/field/field/fp_tests.rs` and `SAMPLES` in `benches/costs.rs`, and we rebuild the rest. For a CEL function, the issue settles where it goes. We rebuild the generated files and rerun the full data set and the bench.
+Follow [CONTRIBUTING.md](../CONTRIBUTING.md). The pull request needs the count, the bench output, the tests and the second opinion. For a field, the code change is your file, its `mod` line and one line at the end of the `FIELDS` list. The tests then fail until it has a row in [replaces.md](replaces.md), [scores.tsv](data/scores.tsv), the false-positive tables and the cost table. You write the first two, `JUDGED` in `crates/grippo/src/sub/field/field/fp_tests.rs` and `SAMPLES` in `crates/grippo/benches/costs.rs`, and we rebuild the rest. For a CEL function, the issue settles where it goes. We rebuild the generated files and rerun the full data set and the bench.
 
-**If it's a yes**, your part ships as stable. It stays through every patch release, which is why only a clear pass goes in. You're its named owner, so its bugs come to you first.
+**If it's a yes**, your part ships as stable. It stays through every patch release. You're its named owner, so its bugs come to you first.
 
 If you go quiet, an issue asks for a new owner for six weeks. If nobody takes it, the part is marked for removal. It stays for one more minor release, and using it gives a warning.
 
@@ -199,4 +200,4 @@ We built or counted each of these, then left it out:
 
 - Few projects read sizes such as 10MB, and they disagree: a bare `K` is 1,024 to some and 1,000 to others. Whichever we picked would be wrong for someone.
 - Plenty of projects read version numbers, but in Rust the usual package was already faster, so the [`semver` feature](grok-reference.md#versions) uses that package. Most Python projects also need Python's own ordering, which is a different job.
-- The count couldn't tell money amounts from other numbers, so there's no mark for common.
+- The count couldn't pick out money amounts reliably, so there's no mark for common.

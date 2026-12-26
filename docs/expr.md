@@ -25,7 +25,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 A filter gives the result cel gives when each root field of the record is a variable holding that field's JSON value. A number follows grippo's rule: an int when it fits `i64`, then a uint, then a double.
 
-`eval` gives `Outcome::True`, `Outcome::False` or `Outcome::Error(kind)`. `matches` is true only on `True`. An error is what cel would raise, and what it means for a filter is the caller's call. These are the kinds:
+`eval` gives `Outcome::True`, `Outcome::False` or `Outcome::Error(kind)`. `matches` is true only on `True`. An error is what cel would raise, and what it means for a filter is the caller's call. These are the kinds a lowered filter gives, and [the fallback adds more](cel-fallback.md#errors):
 
 | Error | Raised when |
 | --- | --- |
@@ -110,7 +110,7 @@ A filter on a Windows command line misses `-Pass"word"` for `contains("-Password
 
 - A raw line is the record `{"message": line}`, or another name through `Line::named`. `msg == "x"` on it is `MissingRoot` and `message.x == "y"` is `MissingField`, the errors cel raises on that record.
 - `&Fields` after a chain such as `syslog > cef` reads each full name split at its dots, so `cef.src` is the field the chain wrote as `cef.src` and `cef` is an object. A filter there gives what it gives on the JSON record those fields stand for, errors included. A key holding a dot, `cef["a.b"]`, matches only a field name that quotes it so, as a parser writes it.
-- A record read through `record::LayerPlan` reads each layer's paths from where the layer sits. After `ndjson > field("doc"):xml`, `doc.Event.ID` is an element of the document held in `doc`. The layer opens once a record, when a path first reaches it ([record.md](record-layers.md#layers)).
+- A record read through `record::LayerPlan` reads each layer's paths from where the layer sits. After `ndjson > field("doc"):xml`, `doc.Event.ID` is an element of the document held in `doc`. The layer opens once a record, when a path first reaches it ([layers](record-layers.md#layers)).
 - A value keeps the type its source gives it. A field a parser wrote as text, and anything from a text-only format such as syslog or XML, is a string. `cef.severity == "5"` is true and `cef.severity == 5` is false, as cel gives on a JSON string. A field with an `Int`, `Float` or `Bool` hint is that type.
 
 ## Threads and display
