@@ -29,14 +29,15 @@
 //! document that fails anywhere writes nothing.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::cell::Cell;
 
+use hashbrown::HashSet;
 use memchr::{memchr, memchr_iter};
 
 use super::NameBudget;
 use crate::sub::core::escape::{quote_end, undo_by};
 use crate::sub::core::hex;
+use crate::sub::core::lease::{Lease, recycle};
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Scope};
@@ -174,44 +175,57 @@ impl Parser for Ini {
 /// Takes a file's keys and values, in its order.
 type Each<'e, 'a> = &'e mut dyn FnMut(Cow<'a, str>, Cow<'a, [u8]>);
 
+/// A key, its value, and whether no later pair has the same key.
+type Pair<'a> = (Cow<'a, str>, Cow<'a, [u8]>, bool);
+
+thread_local! {
+    /// The allocation [`last_of_each`] holds a file's pairs in, empty between calls.
+    static PAIRS: Cell<Vec<Pair<'static>>> = const { Cell::new(Vec::new()) };
+}
+
 /// The most keys [`last_of_each`] compares without a table.
 const FEW: usize = 64;
 
-/// Writes what `read` finds in `text`, a repeated key where it stands last. Few files repeat one,
-/// so the pairs are written as they come and taken back when a key's hash says one may have.
+/// Writes what `read` finds in `text`, a repeated key where it stands last.
+#[expect(
+    clippy::iter_with_drain,
+    reason = "the allocation goes back to the thread"
+)]
 fn last_of_each<'a>(
     text: &'a str,
     read: fn(&'a str, Each<'_, 'a>) -> Result<(), ParseError>,
     out: &mut dyn FieldSink<'a>,
 ) -> Result<(), ParseError> {
-    let hint = Hint::Text;
-    let (mark, mut again) = (out.mark(), false);
-    let (mut hashes, mut keys) = ([0; FEW], 0);
-    let direct = read(text, &mut |key, bytes| {
-        let mut hash = DefaultHasher::new();
-        key.hash(&mut hash);
-        again |= keys == FEW || hashes[..keys].contains(&hash.finish());
-        if !again {
-            hashes[keys] = hash.finish();
-            keys += 1;
-            out.field(&key_part(key), FieldValue { bytes, hint });
-        }
-    });
-    if direct.is_err() || again {
-        out.rollback(mark);
-    }
-    direct?;
-    if again {
-        let mut pairs = Vec::new();
-        read(text, &mut |key, bytes| pairs.push((key, bytes)))?;
-        let mut seen = HashSet::with_capacity(pairs.len());
-        pairs.reverse();
-        pairs.retain(|(key, _)| seen.insert(key.clone()));
-        for (key, bytes) in pairs.into_iter().rev() {
+    let mut lease = Lease::take(&PAIRS);
+    let mut pairs: Vec<Pair<'a>> = recycle(std::mem::take(&mut *lease));
+    let done = read(text, &mut |key, bytes| pairs.push((key, bytes, true)));
+    if done.is_ok() {
+        mark_last(&mut pairs);
+        let hint = Hint::Text;
+        for (key, bytes, _) in pairs.drain(..).filter(|pair| pair.2) {
             out.field(&key_part(key), FieldValue { bytes, hint });
         }
     }
-    Ok(())
+    *lease = recycle(pairs);
+    done
+}
+
+/// Marks each pair whose key a later one has as not the last.
+fn mark_last(pairs: &mut [Pair<'_>]) {
+    if pairs.len() > FEW {
+        let hasher = ahash::RandomState::new();
+        let mut later = HashSet::with_capacity_and_hasher(pairs.len(), hasher);
+        for (key, _, last) in pairs.iter_mut().rev() {
+            *last = later.insert(&**key);
+        }
+        return;
+    }
+    for at in 1..pairs.len() {
+        let (before, after) = pairs.split_at_mut(at);
+        for (_, _, last) in before.iter_mut().filter(|pair| pair.0 == after[0].0) {
+            *last = false;
+        }
+    }
 }
 
 /// Whether the section names `text` has each key written under come to no more than it allows.

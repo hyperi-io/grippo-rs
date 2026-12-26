@@ -1029,6 +1029,7 @@ fn backtrack(pattern: &str, text: &str, opts: Options) -> Result<Option<Classifi
     Ok(Some(Classified {
         java_empty: opts.java_empty_matches,
         non_empty,
+        boundary_safe: non_empty,
         ..Classified::new(plan, descriptor, Groups::of(info))
     }))
 }

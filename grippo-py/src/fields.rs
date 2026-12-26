@@ -10,12 +10,11 @@
 //! Python string indices.
 
 use std::borrow::Cow;
-use std::iter::Peekable;
 use std::sync::OnceLock;
 
 use grippo::LiteralSet as RustLiteralSet;
 use grippo::field::{Edge, FIELDS, Field as GrokField, SEMVER, Scan, checked, field, validator};
-use grippo::strmatch::{Hold, Match, StrMatcher as RustMatcher};
+use grippo::strmatch::{BacktrackLimitError, Hold, Match, StrMatcher as RustMatcher};
 use pyo3::exceptions::PyValueError;
 use pyo3::types::{
     PyAnyMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyModule, PyModuleMethods,
@@ -180,7 +179,7 @@ impl Field {
             detached_over(text.py(), bytes.len(), || {
                 let hay = resolve(valid, bytes)?;
                 let mut spans = Vec::new();
-                let mut found = None;
+                let mut next = Ok(None);
                 let mut at = 0;
                 while at < hay.len() {
                     match self.raw_end(&hay, at)? {
@@ -196,11 +195,13 @@ impl Field {
                             at += hay[at..].chars().next().map_or(1, char::len_utf8);
                             // The next place a match of the regex covers, found in one linear
                             // pass, rather than a scan at every byte of a run none covers.
-                            if let Some(found) = found.get_or_insert_with(|| self.found(&hay)) {
-                                while found.next_if(|m| m.start < at && m.end <= at).is_some() {}
-                                match found.peek() {
-                                    Some(next) => at = at.max(next.start),
-                                    None => break,
+                            // Past the regex's limit every position is left to the hand scan.
+                            if let (Ok(last), Ok(regex)) = (&next, self.compiled()) {
+                                next = covering(regex, &hay, *last, at);
+                                match &next {
+                                    Ok(Some(m)) => at = at.max(m.start),
+                                    Ok(None) => break,
+                                    Err(_) => {}
                                 }
                             }
                         }
@@ -267,13 +268,23 @@ impl Field {
             .raw_end(hay, at)?
             .filter(|&end| self.accepts(hay, at, end)))
     }
+}
 
-    /// The matches of the field's regex, or `None` where it does not compile or passes its
-    /// limit, which leaves every position to the hand scan.
-    fn found<'h>(&'h self, hay: &'h str) -> Option<Peekable<impl Iterator<Item = Match> + 'h>> {
-        let found = self.compiled().ok()?.try_find_iter_str(hay).ok()?;
-        Some(found.peekable())
+/// The first of `regex`'s matches after `last` that ends past `at` or starts there. Each search is
+/// one call, which costs a line less than an iterator does.
+fn covering(
+    regex: &RustMatcher,
+    hay: &str,
+    last: Option<Match>,
+    at: usize,
+) -> Result<Option<Match>, BacktrackLimitError> {
+    let (mut found, mut from) = (last, last.map_or(at, |m| m.end));
+    while found.is_none_or(|m| m.start < at && m.end <= at) {
+        found = regex.try_find_from(hay.as_bytes(), from)?;
+        let Some(m) = found else { break };
+        from = hay.ceil_char_boundary(m.end.max(m.start + 1));
     }
+    Ok(found)
 }
 
 /// Candidates a short text may give a boundary set with the GIL held: about the cost of a 4 KiB scan.

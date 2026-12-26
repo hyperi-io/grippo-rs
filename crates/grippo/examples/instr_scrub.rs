@@ -24,6 +24,10 @@
 //! - `text-winpath`: `scrub_text_with` on the same line ending in a Windows path.
 //! - `text-json-escaped`: `scrub_text_with` on a JSON log line of about 256 B whose
 //!   message holds quoted words, so the text holds `\"`.
+//! - `text-json-body`, `text-json-16k`: `scrub_text_with` on a JSON body of 20 items with a
+//!   password after them, and on a list of 22 of those bodies.
+//! - `text-json-line-4k`, `json-held-4k`: a list of 6 of those bodies after a plain log line's
+//!   time and level, and as the message of a JSON log line, scrubbed as the `json*` arms are.
 //! - `text-coloured`: `scrub_text_with` on a log line of about 256 B as a tracing
 //!   subscriber writes it to a terminal, its time, level, target and field names in colour.
 //! - `text-grep-colour`: `scrub_text_with` on a line as `grep --color=always -H`
@@ -56,6 +60,11 @@
 //!   number of 8 to 19 digits, the epochs, dates and ids a `LogFP` member reads.
 //! - `text-keyword`, `text-keyword-dense`: `scrub_text_with` on lines holding
 //!   bundled-rule keywords and no secret, one phrase a line or 256 bytes of them.
+//! - `corpus-*`: texts of about 16 KiB of one kind of corpus record. `csv-mask`, `toml-mask` and `query-mask`
+//!   go through `mask_text`, `csv-secrets` and `kv-secrets` through the field and secret layers,
+//!   `access-au` through the PII checks with Australia's, `ini-find` through `find_with`, and
+//!   `json-record` and `json-unread` through `scrub_json_with`, as one list and as a record a
+//!   line, which fails closed.
 //! - `net-{use,user,json,clean}-{command,regex047,regexmain,none}-{warm,cold}`:
 //!   `scrub_text_with` with the opt-in `net use` and `net user` rules added, as
 //!   the documented command rules, 0.4.7's regexes or main's `net use` regex,
@@ -116,7 +125,9 @@ use answers::Answers;
 use grippo::parse::{FieldSink, FieldValue, Fields, Hint};
 #[cfg(feature = "xml")]
 use grippo::scrub::XmlBytes;
-use grippo::scrub::{BUNDLED, JsonBytes, RuleConfig, RuleSpec, Scrubber};
+use grippo::scrub::field::{CredentialMatcher, mask_text};
+use grippo::scrub::{BUNDLED, JsonBytes, Layers, RuleConfig, RuleSpec, ScrubRules, Scrubber};
+use grippo_testkit::corpus::Join;
 use instr::{Arm, Iteration};
 use regex::bytes::{NoExpand, Regex, RegexBuilder, RegexSetBuilder};
 use serde::Deserialize;
@@ -144,6 +155,10 @@ const ANSWERS: &[(&str, u64)] = &[
     ("text-many-tokens", 0x19aa_86f7_5b91_c071),
     ("text-winpath", 0x3508_1c61_8d5e_71c9),
     ("text-json-escaped", 0xfd17_ba32_b660_1b57),
+    ("text-json-body", 0xf84a_bdf3_2782_38e0),
+    ("text-json-16k", 0x168d_9f73_4223_2986),
+    ("text-json-line-4k", 0xeed9_89ff_6782_699d),
+    ("json-held-4k", 0x1ff6_8e1d_f785_1a86),
     ("text-coloured", 0xd330_91f1_2dfc_e473),
     ("text-grep-colour", 0x1df8_d1b8_e897_7e6c),
     ("text-url", 0x2554_3e9b_d164_4eed),
@@ -160,6 +175,15 @@ const ANSWERS: &[(&str, u64)] = &[
     ("value-tail", 0x9eff_0e38_8b5a_207c),
     ("value-windows", 0x0a3c_58fb_7232_74b6),
     ("value-windows-all", 0xeb8b_c054_a927_a948),
+    ("corpus-csv-mask", 0x302b_c51a_2c05_ebb7),
+    ("corpus-toml-mask", 0x41f4_881d_4adf_826a),
+    ("corpus-query-mask", 0xedab_12c0_a2c9_4255),
+    ("corpus-csv-secrets", 0x302b_c51a_2c05_ebb7),
+    ("corpus-kv-secrets", 0x25a3_8033_c0bb_1424),
+    ("corpus-access-au", 0x5bb0_c357_3df4_1216),
+    ("corpus-ini-find", 0xb9b2_3f3a_46fd_0825),
+    ("corpus-json-record", 0xf844_5609_32e0_5111),
+    ("corpus-json-unread", 0x0243_9a15_b246_49ed),
     ("net-use-command", 0x67d0_3e7e_bbc8_32b8),
     ("net-user-command", 0xf660_6977_c4b3_76e5),
     ("net-json-command", 0xfaf5_13a5_b10e_53b5),
@@ -191,6 +215,9 @@ fn hold<T>(name: &str, inputs: impl IntoIterator<Item = T>, mut left: impl FnMut
 /// The text arms whose lines each hold a secret.
 const MASKED: &[&str] = &[
     "text-many-tokens",
+    "text-json-body",
+    "text-json-16k",
+    "text-json-line-4k",
     "text-url-password",
     "net-use-command",
     "net-json-command",
@@ -275,6 +302,22 @@ fn line(n: usize, tail: &str) -> String {
     text
 }
 
+/// A JSON body of 20 items with a password after them, a space after each `:` and `,`.
+fn json_body() -> String {
+    let items: Vec<String> = (0..20)
+        .map(|n| format!(r#"{{"sku": "s{n}", "qty": {n}}}"#))
+        .collect();
+    format!(
+        r#"{{"id": 81234, "user": {{"name": "ann", "email": "ann@example.com"}}, "items": [{}], "password": "hunter2-long-enough"}}"#,
+        items.join(", ")
+    )
+}
+
+/// A JSON list of `n` [`json_body`]s.
+fn json_list(n: usize) -> String {
+    format!("[{}]", vec![json_body(); n].join(","))
+}
+
 /// A log line of about 256 bytes as tracing-subscriber's ANSI format writes it.
 fn coloured_line(n: usize) -> String {
     let field = |key: &str, value: String| format!("\x1b[3m{key}\x1b[0m\x1b[2m=\x1b[0m{value} ");
@@ -310,6 +353,114 @@ fn url_lines(tail: fn(usize) -> String) -> Vec<String> {
 
 /// The corpus source of typeset prose.
 const PROSE: &str = "standardebooks-pride-and-prejudice";
+
+/// What a `corpus-*` arm calls on each of its texts, and the bytes it answers.
+type Call = Box<dyn FnMut(&[u8]) -> Vec<u8>>;
+
+/// A scrubber of the bundled rules running `layers`, with the checks of `regions` beside them.
+fn layered(layers: Layers, regions: &[&str]) -> Scrubber {
+    let rules = ScrubRules::builder().layers(layers);
+    let rules = rules.regions(regions.iter().copied());
+    let rules = rules.build(&RuleConfig::bundled().unwrap()).unwrap();
+    rules.policy().build().unwrap()
+}
+
+/// `scrub_text_with` under `scrubber`.
+fn text_call(scrubber: Scrubber) -> Call {
+    let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    Box::new(move |text| {
+        report.clear();
+        let left = scrubber.scrub_text_with(text, &mut scratch, &mut report);
+        left.unwrap_or_else(|| text.to_vec())
+    })
+}
+
+/// `mask_text` with the default terms.
+fn mask_call() -> Call {
+    let terms = CredentialMatcher::default_terms();
+    Box::new(|text| {
+        let text = std::str::from_utf8(text).unwrap();
+        mask_text(text, terms, "[MASK]").into_owned().into_bytes()
+    })
+}
+
+/// `find_with`, each find's rule and place.
+fn find_call() -> Call {
+    let scrubber = Scrubber::bundled().unwrap();
+    let mut scratch = scrubber.scratch();
+    Box::new(move |text| {
+        let found = scrubber.find_with(text, &mut scratch);
+        let found = found.iter().map(|f| format!("{} {:?}\n", f.rule, f.secret));
+        found.collect::<String>().into_bytes()
+    })
+}
+
+/// `scrub_json_with` under the bundled rules.
+fn json_call() -> Call {
+    let scrubber = Scrubber::bundled().unwrap();
+    let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    Box::new(move |json| {
+        report.clear();
+        let left = scrubber.scrub_json_with(json, &mut scratch, &mut report);
+        left.unwrap_or_else(|| json.to_vec())
+    })
+}
+
+/// Eight texts of about 16 KiB, each of `tag`'s records in turn, joined by `join`.
+fn corpus_texts(tag: &str, join: Join<'_>) -> Vec<Vec<u8>> {
+    let mut records = (grippo_testkit::corpus::mixed(tag, None).iter())
+        .filter(|record| record.len() <= 16 * 1024 && std::str::from_utf8(record).is_ok())
+        .cycle();
+    let text = |_| {
+        let mut text = join.open.to_vec();
+        while text.len() < 16 * 1024 {
+            let sep = if text.len() > join.open.len() {
+                join.sep
+            } else {
+                b""
+            };
+            text.extend_from_slice(sep);
+            text.extend_from_slice(records.next().expect("the corpus holds one"));
+        }
+        text.extend_from_slice(join.close);
+        text
+    };
+    (0..8).map(text).collect()
+}
+
+/// An arm of what `call` makes over [`corpus_texts`] in turn.
+fn corpus_arm(
+    name: &'static str,
+    tag: &'static str,
+    join: Join<'static>,
+    call: fn() -> Call,
+) -> Arm {
+    Arm::new(name, move || {
+        let texts = corpus_texts(tag, join);
+        let mut first = call();
+        hold(name, &texts, |text| first(text));
+        let mut call = call();
+        Box::new(move |i: usize| call(&texts[i % texts.len()]).len() as u64)
+    })
+}
+
+/// The kinds of record whose texts cost each layer its own way.
+fn corpus_arms() -> [Arm; 9] {
+    const LINES: Join<'_> = Join::LINES;
+    let secrets = || text_call(layered(Layers::FIELD.with(Layers::SECRET), &[]));
+    let au = || text_call(layered(Layers::PII, &["au"]));
+    [
+        corpus_arm("corpus-csv-mask", "csv", LINES, mask_call),
+        corpus_arm("corpus-toml-mask", "toml-valid", LINES, mask_call),
+        corpus_arm("corpus-query-mask", "query-strings", LINES, mask_call),
+        corpus_arm("corpus-csv-secrets", "csv", LINES, secrets),
+        corpus_arm("corpus-kv-secrets", "kv", LINES, secrets),
+        corpus_arm("corpus-access-au", "access", LINES, au),
+        corpus_arm("corpus-ini-find", "ini", LINES, find_call),
+        corpus_arm("corpus-json-record", "ndjson", Join::ARRAY, json_call),
+        corpus_arm("corpus-json-unread", "ndjson", LINES, json_call),
+    ]
+}
 
 /// Each corpus line holding a curly quote or apostrophe.
 fn typographic_lines() -> Vec<String> {
@@ -661,10 +812,9 @@ fn fields(tail: &str) -> Fields<'static> {
     out
 }
 
-fn json_arm(name: &'static str, size: usize, secret: bool) -> Arm {
+fn json_arm(name: &'static str, line: fn() -> Vec<u8>) -> Arm {
     Arm::new(name, move || {
-        let tail = if secret { token() } else { String::new() };
-        let source = json_line(size, &tail);
+        let source = line();
         {
             let checker = Scrubber::bundled().unwrap();
             let (mut scratch, mut report) = (checker.scratch(), checker.report());
@@ -691,9 +841,13 @@ fn json_arm(name: &'static str, size: usize, secret: bool) -> Arm {
 #[allow(clippy::too_many_lines, reason = "one table of arms")]
 fn arms() -> Vec<Arm> {
     let mut out = vec![
-        json_arm("json200-clean", 200, false),
-        json_arm("json1k-clean", 1024, false),
-        json_arm("json200-secret", 200, true),
+        json_arm("json200-clean", || json_line(200, "")),
+        json_arm("json1k-clean", || json_line(1024, "")),
+        json_arm("json200-secret", || json_line(200, &token())),
+        json_arm("json-held-4k", || {
+            let line = serde_json::json!({"level": "INFO", "message": json_list(6)});
+            serde_json::to_vec(&line).unwrap()
+        }),
         text_arm("text-plain", || (0..300).map(|n| line(n, "")).collect()),
         text_arm("text-keyword", || {
             (0..300)
@@ -745,6 +899,15 @@ fn arms() -> Vec<Arm> {
                     String::from_utf8(json_line(256, &tail)).unwrap()
                 })
                 .collect()
+        }),
+        text_arm("text-json-body", || vec![json_body()]),
+        text_arm("text-json-16k", || vec![json_list(22)]),
+        text_arm("text-json-line-4k", || {
+            let time = "2026-12-01T10:00:00.123Z";
+            vec![format!(
+                "{time} INFO dfe_receiver::sink: body {}",
+                json_list(6)
+            )]
         }),
         text_arm("text-coloured", || (0..300).map(coloured_line).collect()),
         text_arm("text-grep-colour", || (0..300).map(grep_line).collect()),
@@ -846,6 +1009,7 @@ fn arms() -> Vec<Arm> {
         agent_arm("value-windows-all", "windows_events.jsonl", &[]),
         copy_arm("value-windows-clone", "windows_events.jsonl"),
     ]);
+    out.extend(corpus_arms());
     out.extend(net_arms());
     out
 }

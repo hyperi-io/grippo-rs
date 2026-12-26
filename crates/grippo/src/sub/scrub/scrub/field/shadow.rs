@@ -161,7 +161,7 @@ type Codes = Vec<(Range<usize>, Range<usize>)>;
 /// word and what `starts` says is a token's start becomes blanks, as any other code
 /// does, which moves the cursor, and each `\n`, `\r` or `\t` escape in JSON. A letter, digit or blank written `\u00XX` becomes itself, and a `\u0022` or
 /// `\u0027` its quote behind five backslashes, which reads as `\"` does. `None`
-/// when `text` holds none of them.
+/// when `text` holds none of them. `open` is left on the text the layers read.
 pub(in crate::sub::scrub::scrub) fn blanked(
     text: &[u8],
     open: &mut Open,
@@ -189,6 +189,7 @@ pub(in crate::sub::scrub::scrub) fn blanked(
     if codes.is_empty() {
         return None;
     }
+    open.restart();
     shadow.extend_from_slice(&text[copied..]);
     Some((shadow, codes))
 }

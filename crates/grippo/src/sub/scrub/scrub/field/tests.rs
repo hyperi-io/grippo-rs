@@ -680,6 +680,30 @@ proptest::proptest! {
     }
 }
 
+const JSON_PIECES: [&str; 16] = [
+    "\"", "\"", "\"", "\"a\": ", "\"b\", ", "{\"", "\\\"", "\\\\", "'", "[", "]", "(", ")", "{",
+    "\n", "x, ",
+];
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(5_000))]
+
+    /// What is open at a place is the same whether the text is read a byte at a time or in one go,
+    /// which takes a JSON string's two quotes together.
+    #[test]
+    fn what_is_open_is_the_same_read_in_one_go(
+        parts in proptest::collection::vec(proptest::sample::select(JSON_PIECES.to_vec()), 0..40)
+    ) {
+        let text = parts.concat();
+        let (mut each, mut whole) = (Open::default(), Open::default());
+        whole.at(text.as_bytes(), text.len());
+        for at in 0..=text.len() {
+            let each = each.at(text.as_bytes(), at);
+            proptest::prop_assert_eq!(each, whole.at(text.as_bytes(), at), "{:?} at {}", text, at);
+        }
+    }
+}
+
 /// Separators that split a name into words, which a term spells across.
 const SPLITS: [&str; 6] = ["", "", "_", "-", ".", " "];
 
@@ -1356,6 +1380,96 @@ fn a_value_holding_brackets_quotes_or_escapes_is_masked_whole() {
     }
 }
 
+/// Past the first word on the lines after a key, each pair reads by its own key.
+#[test]
+fn a_pair_on_the_lines_after_a_key_reads_by_its_own_key() {
+    for (text, want) in [
+        (
+            "password:\n- p4ss\n- q7tt\nuser: bob",
+            "password:\n[M] p4ss\n- q7tt\nuser: bob",
+        ),
+        (
+            "password:\n  - p4ss\n  - q7tt\nuser: bob",
+            "password:\n  [M] p4ss\n  - q7tt\nuser: bob",
+        ),
+        (
+            "password: !!seq\n- p4ss\nuser: bob",
+            "password: [M]\n- p4ss\nuser: bob",
+        ),
+        (
+            "password:\n- token: \"a\np4ss\"\nuser: bob",
+            "password:\n[M] token: \"[M]\"\nuser: bob",
+        ),
+        (
+            "password:\n- password=[a\np4ss\n]\nuser: bob",
+            "password:\n[M] password=[M]\nuser: bob",
+        ),
+        (
+            "password:\n- password=[[a],\np4ss]\nuser: bob",
+            "password:\n[M] password=[M]\nuser: bob",
+        ),
+        (
+            "password:\n- a=[\nx\n], token=[\np4ss\n]\nuser: bob",
+            "password:\n[M] a=[\nx\n], token=[M]\nuser: bob",
+        ),
+        (
+            "password:\n-\n  password: \"first\nq7tt\"\nuser: bob",
+            "password:\n[M]\n  password: \"[M]\"\nuser: bob",
+        ),
+        (
+            "Password:\n- allowed [a-z,\n\nStatus: ok\nmore text\n",
+            "Password:\n[M] allowed [a-z,\n\nStatus: ok\nmore text\n",
+        ),
+        (
+            "password:\n- p4ss # see [\nStatus: ok\nmore: text\n",
+            "password:\n[M] p4ss # see [\nStatus: ok\nmore: text\n",
+        ),
+        (
+            "say \"password:\n- a=[\nx\" ok\nuser: bob",
+            "say \"password:\n[M] a=[\nx\" ok\nuser: bob",
+        ),
+        ("password=\n  p4ss next", "password=[M]\n  p4ss next"),
+        (
+            "password=\n  [token]=[\np4ss\n]",
+            "password=[M]\n  [token]=[M]",
+        ),
+        (
+            "password=\n  [\nx_auth=Digest a], s3cr3t",
+            "password=[M]\n  [\nx_auth=[M]",
+        ),
+        (
+            "password=\n  \"\nx_auth=Digest a\", s3cr3t",
+            "password=[M]\n  \"\nx_auth=[M]\", s3cr3t",
+        ),
+        (
+            "password=\n  ::x: Basic dXNlcjpwYXNz",
+            "password=[M]\n  ::x: Basic [M]",
+        ),
+        (
+            "password=\n  %20: Basic dXNlcjpwYXNz",
+            "password=[M]\n  %20: Basic [M]",
+        ),
+        (
+            "user \"bob password=[\n\"p4ss\"\n] x",
+            "user \"bob password=[M]\n\"p4ss\"\n] x",
+        ),
+        (
+            "say \"password: [\nuser=bob\" x\ny",
+            "say \"password: [M]\nuser=bob\" x\ny",
+        ),
+        (
+            "load failed: \"password: [\n  \"p4ss\"\n]\"",
+            "load failed: \"password: [M]\n  \"p4ss\"\n]\"",
+        ),
+        (
+            "password: |\n  p4ss\n- user: bob",
+            "password: [M]\n- user: bob",
+        ),
+    ] {
+        assert_eq!(masked(text).replace(MASK, "[M]"), want, "{text:?}");
+    }
+}
+
 /// A `[` or `{` ending its line opens a pretty-printed value, read to its
 /// close however long, and one that doesn't close masks to the end of the
 /// text. A non-credential key's list stays.
@@ -1472,6 +1586,14 @@ fn a_literal_piped_into_a_secure_string_is_masked() {
         (
             "\"a\" | grep b | ConvertTo-SecureString",
             "\"a\" | grep b | ConvertTo-SecureString",
+        ),
+        (
+            "\"p4ss\" | ConvertTo-SecureString\n'p4' | ConvertTo-SecureString",
+            "\"[M]\" | ConvertTo-SecureString\n'[M]' | ConvertTo-SecureString",
+        ),
+        (
+            "cat a | ConvertTo-SecureString\nit's\nx' | ConvertTo-SecureString",
+            "cat a | ConvertTo-SecureString\nit's\nx' | ConvertTo-SecureString",
         ),
         (
             "\"\" | ConvertTo-SecureString",
@@ -2983,6 +3105,23 @@ Get-Date"#,
             r"ConvertTo-SecureString [REDACTED]`
   [REDACTED] -AsPlainText",
         ),
+        // A here-string runs to the line its closing quote starts.
+        (
+            "ConvertTo-SecureString @\"\nhunter2\n \"@ (x`\n\"@ -AsPlainText\nGet-Date",
+            "ConvertTo-SecureString [REDACTED]\n\"@ -AsPlainText\nGet-Date",
+        ),
+        (
+            "# 5\" disk\nConvertTo-SecureString -String @' \t\r\na\"b\r\n'@ -Force\r\nGet-Date",
+            "# 5\" disk\nConvertTo-SecureString -String [REDACTED]\n'@ -Force\r\nGet-Date",
+        ),
+        (
+            "\"ConvertTo-SecureString @\"\nhunter2\n\"@ -AsPlainText\" ok",
+            "\"ConvertTo-SecureString [REDACTED]\n\"@ -AsPlainText\" ok",
+        ),
+        (
+            "ConvertTo-SecureString @'\nhunter2\n\"@ -AsPlainText\nhunter3",
+            "ConvertTo-SecureString [REDACTED]",
+        ),
         // With no value before the string's close there's nothing to mask.
         (
             r#"{"m":"say \"ConvertTo-SecureString \" x"}"#,
@@ -3088,6 +3227,9 @@ fn long_lines(k: usize) -> Vec<String> {
         "password: \"".repeat(10_000 * k),
         "token=".repeat(20_000 * k),
         "bearer ".repeat(15_000 * k),
+        "Bearer \"x\" Bearer \"\"\"x\"\"\" ".repeat(5_000 * k),
+        "password:\n- x\n".to_string() + &" \x0b\n".repeat(30_000 * k),
+        "password:\n- x\n".to_string() + &" \u{a0}\n".repeat(30_000 * k),
         "bearer.".repeat(15_000 * k),
         format!("msg=\"password={}\"", "n".repeat(100_000 * k)),
         format!("msg=\"password=x{}\"", "\\\\".repeat(50_000 * k)),
@@ -3149,6 +3291,10 @@ fn long_lines(k: usize) -> Vec<String> {
         "{\"m\":\"ConvertTo-SecureString ".to_string() + &"\\\",\\\"".repeat(20_000 * k) + "\"}",
         "ConvertTo-SecureString \"a ".repeat(4_000 * k),
         "ConvertTo-SecureString 'a'' ".repeat(4_000 * k),
+        "ConvertTo-SecureString @\"\n".repeat(4_000 * k),
+        "ConvertTo-SecureString @'\n\"@ ".repeat(4_000 * k),
+        "ConvertTo-SecureString @\"\n\"@\n".repeat(4_000 * k),
+        "\"ConvertTo-SecureString @'\n\" ".repeat(4_000 * k),
         "ConvertTo-SecureString \",\"\",".repeat(4_000 * k),
         "--password \"a\"\" ".repeat(5_000 * k),
         "--password=\",\"\",".repeat(5_000 * k),
@@ -3207,10 +3353,8 @@ fn long_lines(k: usize) -> Vec<String> {
         " (\\\"", "( \\\"", "( ", "(\\\" ", "( =", " ( ", "(, ", "(= ", "( ,", "( (", "(( ", "(; ",
         "( `", "( a", "( ;", "a( ", "(  ", "(` ", "(a ",
     ];
-    lines.extend(opened.map(|open| {
-        let key = "\"password\":";
-        key.to_owned() + &format!("{open}{key}").repeat(4_000 * k)
-    }));
+    let key = "\"password\":";
+    lines.extend(opened.map(|open| key.to_owned() + &format!("{open}{key}").repeat(4_000 * k)));
     lines.push("password: ".to_owned() + &"(`\"password: ".repeat(4_000 * k));
     // Values that each read the same start of a line, blank lines, blanks or tag.
     let block = "password: | # ".repeat(5_000 * k);
@@ -3348,6 +3492,25 @@ fn rescans(line: &str) {
     }
 }
 
+/// Units a long line repeats to make one stretch be read once for each: values walked to the end
+/// of the text and then cut short, and commands that each look back for a piped literal.
+const REREAD: [&str; 5] = [
+    r"DE89passwordpasswordpassword\u0022Set-Cookie:PWD=",
+    r"Illegal_header_value_b'password=Set-Cookie:password\u0022passwdpasswordmysqldump",
+    r"ENC[Set-Cookie:password\u0022='password=passwordpassword",
+    r"4111\u0022Set-Cookie:password0password='x'passwordtoken=",
+    "||||ConvertTo-SecureString",
+];
+
+/// [`REREAD`] units cut at a written line break, so inside a string.
+const QUOTED_REREAD: [&str; 5] = [
+    r"Cookie: a=1 b\n",
+    r#"Cookie:a=b\"\"\n "#,
+    r"token=a\n",
+    r"A_TOKEN=aaaaaaaa1111\n",
+    r"token=1 2\n",
+];
+
 #[test]
 fn a_long_line_is_masked_in_linear_time() {
     // Each scan counted on its own, so a linear one can't hide a quadratic one.
@@ -3362,10 +3525,14 @@ fn a_long_line_is_masked_in_linear_time() {
             let _ = masked(line);
         },
     ];
-    let rows: Vec<(String, String, String)> = long_lines(0)
-        .into_iter()
-        .zip(long_lines(1))
-        .zip(long_lines(4))
+    let every = |k: usize| {
+        let reread = REREAD.map(|unit| unit.repeat(2_000 * k));
+        let quoted = QUOTED_REREAD.map(|unit| format!("msg=\"{}\"", unit.repeat(2_000 * k)));
+        long_lines(k).into_iter().chain(reread).chain(quoted)
+    };
+    let rows: Vec<(String, String, String)> = every(0)
+        .zip(every(1))
+        .zip(every(4))
         .map(|((empty, once), four)| (empty, once, four))
         .collect();
     // A quadratic scan still passes the time ceiling below on these lengths,
@@ -3402,6 +3569,23 @@ fn a_long_line_is_masked_in_linear_time() {
             assert!(took < ceiling, "scan {i} of {} took {took:?}", &four[..20]);
         }
     }
+}
+
+#[test]
+fn a_dump_of_variables_in_a_string_masks_each_value_and_keeps_the_rest() {
+    let pairs = |value: &str| {
+        let pairs = (0..200).map(|i| format!("SERVICE{i}_TOKEN={value}"));
+        pairs.collect::<Vec<_>>().join(r"\n")
+    };
+    let line = |body: String| format!(r#"msg="{body}" status=200 user=alice"#);
+    let dump = line(pairs("abcdefgh12345") + r"\n");
+    assert_eq!(masked(&dump), line(pairs(MASK)));
+    let later = format!(
+        "\"{}\"\nname={} bar; value=hunter2xyz; name=AdminPassword",
+        r"token=a\n".repeat(86),
+        "f".repeat(1_000)
+    );
+    assert!(!masked(&later).contains("hunter2xyz"));
 }
 
 /// `name_match` with every term tried, no index by last byte.
@@ -3483,7 +3667,8 @@ fn in_key_string(text: &str, from: usize, start: usize, key_end: usize, sep: Sep
                 .iter()
                 .take_while(|&&b| matches!(b, b' ' | b'\t'))
                 .count();
-        may_be_quote(bytes.get(after)) && in_quoted_key(text, from, start, after)
+        matches!(bytes.get(after), Some(b'"' | b'\'' | b'\\' | 0x80..))
+            && in_quoted_key(text, from, start, after)
     })
 }
 
@@ -5376,6 +5561,15 @@ fn a_value_that_goes_on_past_a_quote_masks_on() {
         ),
         (r#"Bearer ["x"] next"#, r#"Bearer {M}"x"] next"#),
         (
+            r#"Authorization: Bearer """a x1 b""" next"#,
+            "Authorization: {M} next",
+        ),
+        (
+            "Bearer \"\"\"x\"\"\" password:\n  plum",
+            "Bearer {M} password:\n  {M}",
+        ),
+        (r#"Bearer """a b c"#, "Bearer {M}"),
+        (
             r#"a password="x b password="hunter2"#,
             r#"a password="{M}""#,
         ),
@@ -5618,6 +5812,22 @@ fn outcomes_escaped_quotes_cookie_blanks_and_capitalised_words_read_exactly() {
             format!("X-Api: Basic {MASK}"),
         ),
         (
+            "Plan: Basic \"Enterprise\"".into(),
+            "Plan: Basic \"Enterprise\"".into(),
+        ),
+        (
+            "X-Api: Basic \"Enterprise1\", a: 'x'".into(),
+            format!("X-Api: Basic \"{MASK}\", a: 'x'"),
+        ),
+        (
+            "X-Api: Digest 'Enterprise1=' x".into(),
+            format!("X-Api: Digest '{MASK}' x"),
+        ),
+        (
+            r#"{"h":"X-Api: Basic \"Enterprise1\"","x":1}"#.into(),
+            format!(r#"{{"h":"X-Api: Basic \"{MASK}\"","x":1}}"#),
+        ),
+        (
             "X-Api: Bearer Enterprise1".into(),
             format!("X-Api: Bearer {MASK}"),
         ),
@@ -5645,6 +5855,8 @@ fn outcomes_escaped_quotes_cookie_blanks_and_capitalised_words_read_exactly() {
     for (name, value, kept) in [
         ("plan", "Basic Enterprise", true),
         ("upstream", "Basic Enterprise1", false),
+        ("upstream", "Basic \"Enterprise1\"", false),
+        ("plan", "Basic \"Enterprise\"", true),
     ] {
         let out = s.scrub_field_with(&[name], value.as_bytes(), &mut scratch, &mut report);
         if out.is_none() != kept {

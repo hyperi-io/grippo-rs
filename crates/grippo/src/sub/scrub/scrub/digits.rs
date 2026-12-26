@@ -276,16 +276,25 @@ pub(super) fn numbers(
 
 /// Where the first run of digits that starts at `at` or after it does.
 fn next_run(text: &str, mut at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
     loop {
-        at += NO_DIGIT.run(&text.as_bytes()[at..]);
+        at += NO_DIGIT.run(&bytes[at..]);
+        // Most runs are of ASCII digits, after a byte no escape holds.
+        if let [.., before, c] = bytes.get(..=at)?
+            && c.is_ascii_digit()
+            && before.is_ascii()
+            && *before != b'u'
+            && !before.is_ascii_hexdigit()
+        {
+            return Some(at);
+        }
         let c = text[at..].chars().next()?;
         let before = text[..at].chars().next_back();
         // The digits of an escape, as the `08` of `\uff08`, are no number's.
         let within = before.is_some_and(|c| c == 'u' || c.is_ascii_hexdigit());
-        if within && let Some(n) = (1..=4).find(|n| after_code(text.as_bytes(), at + n)) {
+        if within && let Some(n) = (1..=4).find(|n| after_code(bytes, at + n)) {
             at += n;
-        } else if is_digit(c) && (!before.is_some_and(is_digit) || after_code(text.as_bytes(), at))
-        {
+        } else if is_digit(c) && (!before.is_some_and(is_digit) || after_code(bytes, at)) {
             return Some(at);
         } else {
             at += c.len_utf8();

@@ -7952,7 +7952,7 @@ mod chains {
         let want: Vec<_> = reference.find_iter(hay).map(theirs).collect();
         assert_eq!(got, want, "find_iter {label}");
         let mut each = Vec::new();
-        m.each_match(hay, |g| {
+        m.each_match(hay, None, |g| {
             each.push(span(g));
             true
         });
@@ -9127,7 +9127,7 @@ mod walk {
                 }
                 let m = StrMatcher::new(&words.join("|")).unwrap();
                 let mut each = Vec::new();
-                m.each_match(&hay, |g| {
+                m.each_match(&hay, None, |g| {
                     each.push((g.start, g.end));
                     true
                 });

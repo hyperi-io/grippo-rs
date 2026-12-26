@@ -67,6 +67,8 @@ The five signed URL parameters: `sig`, `signature`, `x-amz-signature`, `x-amz-se
 
 Scrub promises nothing past [those 7 lines](#what-scrub-promises). A password in a list of arguments that no flag names stays, as in `["mysql", "-pSecret"]`, so join the list first. So does one piped into a command, as in `echo Secret | ConvertTo-SecureString`. A quoted one straight before that `|` is masked. In free text, `pass`, `auth` and `token` before a colon are ordinary words when another word stands before them, so `Did not pass: quality` stays. A secret written mid-sentence as `user pass: x` stays too. `API token:`, `access token:` and `auth token:` are names, and their values are masked. A credential name straight after another on one line is read as its value, so in `x-api-key: password: Secret` the `Secret` stays. `scrub_text` reads a `\n` written in raw JSON as part of the line. On the line after an empty `X-Api-Key:`, a name in quotes or with a digit in it, such as `db1_password:`, is read as a value too.
 
+Scrub a text before you cut it. What decides a value may come after it: the `@` that ends a password in a URL, an email's domain, or a name after its value, as in `value=x name=DB_PASSWORD`. There's no limit on how far, so scrub the whole text and cut the result.
+
 In Python, `scrub_fields` and a parser you write read a nested dict's keys as JSON writes them, so a number `Enum` key is its number and not its name. `scrub_value` reads a mapping that isn't a `dict` as its `str()`, so pass `dict(m)`.
 
 These tests hold the lines, and `every_label_holds` checks lines 1 to 5 on labelled log records, real ones and `logtriage`'s made-up ones:
@@ -825,7 +827,7 @@ Headers and schemes:
 
 - After `Cookie:` or `Set-Cookie:`, a value opening with a `name=value` pair runs to the end of its line, or to the quote closing a string around it. A quoted cookie value, `token="x"`, `token=\"x\"` or `token= "x"`, is read to its close.
 - After `X-Auth`, `Proxy-Authentication`, `Proxy Authentication`, `auth.header` or a name holding `authorization` or `authorisation`, with `:` or `=`, the value is a scheme and its credentials. A bare `auth:` masks one word, as it so often names a method or an outcome. A scheme after it, as in `auth: basic ...`, takes its credentials too.
-- After any other `key:`, a scheme and a credential, as in `X-Upstream: Basic dXNlcjpwYXNz`, mask the credential and keep the scheme. A credential is 8 or more token characters mixing two of lower case, upper case and digits after its first, so `Plan: Basic tier` and `Plan: Basic Enterprise` stay. A structured field holding only a scheme and a credential is masked whole, under any name or none.
+- After any other `key:` with an ASCII letter, digit, `-` or `_` before the colon, a scheme and a credential, as in `X-Upstream: Basic dXNlcjpwYXNz` or with the credential in quotes, mask the credential and keep the scheme. A credential is 8 or more token characters mixing two of lower case, upper case and digits after its first, so `Plan: Basic tier` and `Plan: Basic Enterprise` stay. A structured field holding only a scheme and a credential is masked whole, under any name or none.
 - After a key holding an `auth` word and no other credential word, an outcome word (`SUCCEEDED`, `FAILED`, `denied`, `ok` and the like) stays. So `Authentication: FAILED` is left and `auth_password=FAILED` is masked.
 
 ## Flags in free text

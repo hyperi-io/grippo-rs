@@ -402,13 +402,10 @@ def test_a_rejected_port_consumes_its_digits() -> None:
     assert port.find_all("port 8080") == [(5, 9)]
 
 
-def _best_of(call: Callable[[Any], object], given: Any, runs: int = 5) -> float:
-    timings = []
-    for _ in range(runs):
-        start = time.perf_counter()
-        call(given)
-        timings.append(time.perf_counter() - start)
-    return min(timings)
+def _seconds(call: Callable[[Any], object], given: Any) -> float:
+    start = time.perf_counter()
+    call(given)
+    return time.perf_counter() - start
 
 
 # A call, what to give one `n` long, and an `n` to start from.
@@ -448,7 +445,10 @@ def test_a_call_costs_what_its_input_is_long(case: str) -> None:
     call(make(8))  # the first call builds what the rest share
     # 16x the input: linear time costs about 16x and quadratic about 256x, so the
     # bound sits at their geometric midpoint with 4x of host noise either side.
-    ratio = _best_of(call, make(16 * n)) / _best_of(call, make(n))
+    # Taking turns spreads the runs past one busy moment on the host.
+    short, long = make(n), make(16 * n)
+    turns = [(_seconds(call, short), _seconds(call, long)) for _ in range(40)]
+    ratio = min(turn[1] for turn in turns) / min(turn[0] for turn in turns)
     assert ratio < 64, ratio
 
 

@@ -241,6 +241,8 @@ Program.compile('tags.exists(t, t == "hot")', fallback=True).engine  # 'cel'
 
 `re` compiles every other pattern, and the functions, flags, warnings and errors are the running interpreter's own. A kind runs on grippo where it takes at most 15% more instructions than on `re` over 4 characters and at most 1% more over 16 or more. A compile with 20 short searches after it is held to the same 1%. See what each kind costs on both in `scripts/py_re_kinds.json`.
 
+A `str` pattern with `\d` or `\w` runs on grippo on Python 3.14 alone, because each Python knows other digits and letters. With `re.ASCII`, or with `[0-9]` in place of `\d`, it runs on grippo on every version.
+
 `re` also searches a `str` of up to 1,024 bytes in UTF-8 with a character past U+07FF, such as Chinese or an emoji, where the pattern has 11 or more copies of `\w`, as `\w{1,20}` does. The first such search on grippo would take over 10 million instructions to build an engine.
 
 `re.Match.group` and the other methods of `re.Pattern` and `re.Match` take either library's object, as `map(re.Match.group, matches)` needs. `type(p) is re.Pattern` is `False`, so test with `isinstance`.

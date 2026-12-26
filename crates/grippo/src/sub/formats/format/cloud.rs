@@ -22,7 +22,9 @@
 //! oldest layout, and fields past the last name are dropped.
 
 use std::ops::Range;
+use std::sync::LazyLock;
 
+use memchr::memmem::Finder;
 use memchr::{memchr, memchr_iter, memrchr, memrchr_iter};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -323,6 +325,9 @@ impl CloudLog {
     }
 }
 
+/// The end of one quoted value and the start of the next.
+static GAP: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"\" \""));
+
 /// Where the quoted value of the S3 field `name` closes in `rest`, the bytes after its opening
 /// quote. AWS leaves a quote a client sent as it is, so a request or a referer closes at the first
 /// quote the next fields follow as AWS writes them, and a user agent at the line's last one.
@@ -332,9 +337,7 @@ fn s3_close(name: &str, rest: &[u8]) -> Option<usize> {
         // A client can write the columns after it into a user agent.
         let ends = |at: &usize| matches!(rest.get(at + 1), None | Some(b' '));
         let end = memrchr_iter(b'"', rest).find(ends)?;
-        let agent = &rest[..end];
-        let twice = memchr_iter(b'"', agent).any(|q| agent[q + 1..].starts_with(b" \""));
-        return (!twice).then_some(end);
+        return GAP.find(&rest[..end]).is_none().then_some(end);
     }
     // The fields before the next quoted one.
     let plain = if name == "referer" { 0 } else { 6 };

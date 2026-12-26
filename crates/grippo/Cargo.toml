@@ -459,6 +459,10 @@ name = "instr_text"
 required-features = ["html", "domain"]
 
 [[example]]
+name = "instr_other_text"
+required-features = ["backtracking", "grok", "format-cloud", "format-ini", "format-kv"]
+
+[[example]]
 name = "instr_text_jobs"
 required-features = ["format-kv"]
 
