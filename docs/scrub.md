@@ -352,7 +352,7 @@ flowchart TB
 
 A field name splits into words on separators and case changes. It's a credential when its last words, joined, spell a term, so `AWS_SECRET_ACCESS_KEY` matches and `TokenElevationType`, `PasswordLastSet` and `tokens_used` don't.
 
-- `TerminalSessionId` and `MetadataHttpTokens` end in a term and hold no credential, so they stay.
+- `TerminalSessionId`, `ElevatedToken` and `MetadataHttpTokens` end in a term and hold no credential, so they stay.
 - A name past 256 bytes is read by its last 256 for the values under it. A [scope or exception](#scope) key that long matches no field, so a value `except_fields` was to spare masks.
 - A trailing `value`, `pem`, `hash`, `data`, `primary` or a version such as `v2` is read past: `api_token_value`, `privateKeyData`, `api_key_v2`.
 - A bare `key` or `value` is a credential under a parent with a credential name, as under `client_auth`.
