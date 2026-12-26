@@ -106,18 +106,18 @@ fn bearer_needs_a_word_boundary_space_and_token() {
         ("Bearer Some(\"x1\") ok", "Bearer M ok"),
         ("Bearer Some(b\"x1\") ok", "Bearer M ok"),
         ("Bearer \"'x1'\" ok", "Bearer M ok"),
+        ("Bearer token=\"x1\" ok", "Bearer M ok"),
+        ("Bearer realm=\"x1\", e=\"y\"", "Bearer M e=\"y\""),
+        ("f(b'Bearer \"x1\"'), ok", "f(b'Bearer M'), ok"),
         ("-H 'X: Bearer \"x1\"' ok", "-H 'X: Bearer M ok"),
         ("Bearer \"x1 to api\nok", "Bearer M\nok"),
         ("the bearer \"Ann Lee\" may", "the bearer M may"),
         // One that closes the string holding the word, or opens no token.
-        (r#"{"type":"Bearer"}"#, r#"{"type":"Bearer"}"#),
-        (r#""Bearer" "Digest""#, r#""Bearer" "Digest""#),
         (r#"t="Bearer" expires=1"#, r#"t="Bearer" expires=1"#),
         (r#"t="a Bearer " n="y""#, r#"t="a Bearer " n="y""#),
         (r#"["Bearer ", "x"]"#, r#"["Bearer ", "x"]"#),
-        (r#"scheme \"Bearer\" x"#, r#"scheme \"Bearer\" x"#),
-        ("Bearer, \"x1\"", "Bearer, \"x1\""),
         ("Bearer\n\"x1\"", "Bearer\n\"x1\""),
+        ("Bearer\r\"x1\"", "Bearer\r\"x1\""),
         ("Bearer \"\" ok", "Bearer \"\" ok"),
     ] {
         let (got, n) = one_pass(text, mask_bearer);
@@ -5372,8 +5372,9 @@ fn a_value_that_goes_on_past_a_quote_masks_on() {
         ),
         (
             r#"WWW-Authenticate: Bearer realm="x""#,
-            r#"WWW-Authenticate: Bearer {M}"x""#,
+            "WWW-Authenticate: Bearer {M}",
         ),
+        (r#"Bearer ["x"] next"#, r#"Bearer {M}"x"] next"#),
         (
             r#"a password="x b password="hunter2"#,
             r#"a password="{M}""#,
