@@ -2,6 +2,12 @@
 
 <!-- doc-age: history -->
 
+## To 0.5.12
+
+Scrub masks these, which show in 0.5.11:
+
+- A credential in quotes after an auth scheme, under any key, as in `X-Upstream: Basic "dXNlcjpwYXNz"`.
+
 ## To 0.5.11
 
 Work through these in order:

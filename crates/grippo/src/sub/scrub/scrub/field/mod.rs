@@ -2082,7 +2082,7 @@ fn mask_header_schemes(out: &mut Masked<'_, '_>) {
 }
 
 /// Where the credential after one of the [`AUTH_SCHEMES`] at `from` starts
-/// and ends, on the scheme's line.
+/// and ends, on the scheme's line and inside any quotes.
 ///
 /// The credential is a token68 of 8 bytes or more, ended by white space,
 /// punctuation or the text's end, with two of lower case, upper case and
@@ -2095,10 +2095,8 @@ fn scheme_credential(text: &str, from: usize) -> Option<(usize, usize)> {
     if scheme_end == from || !is_auth_scheme(&text[from..scheme_end]) {
         return None;
     }
-    let start = scan_until(text, scheme_end, |c| !is_blank(c));
-    if start == scheme_end {
-        return None;
-    }
+    let gap = scan_until(text, scheme_end, |c| !is_blank(c));
+    let start = scan_until(text, gap, |c| !matches!(c, '"' | '\'' | '\\'));
     let token68 = |b: &u8| b.is_ascii_alphanumeric() || b"-._~+/".contains(b);
     let mut end = start + bytes[start..].iter().take_while(|b| token68(b)).count();
     let held = bytes.get(start + 1..end).unwrap_or_default();
@@ -2117,7 +2115,7 @@ fn scheme_credential(text: &str, from: usize) -> Option<(usize, usize)> {
         || text[end..].chars().next().is_none_or(|c| {
             c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | ')' | ']' | '}')
         });
-    (ended && len >= 8 && held.count_ones() >= 2).then_some((start, end))
+    (gap > scheme_end && ended && len >= 8 && held.count_ones() >= 2).then_some((start, end))
 }
 
 /// The credential of a `value` that, less the ASCII space around it, is one of
@@ -2140,7 +2138,7 @@ fn whole_credential(value: &[u8]) -> Option<&str> {
     }
     let value = std::str::from_utf8(value).ok()?;
     let (start, end) = scheme_credential(value, 0)?;
-    (end == value.len()).then(|| &value[start..end])
+    matches!(&value[end..], "" | "\"" | "'").then(|| &value[start..end])
 }
 
 /// Whether `value` is one [`whole_credential`] reads.

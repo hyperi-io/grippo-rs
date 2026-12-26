@@ -5646,6 +5646,22 @@ fn outcomes_escaped_quotes_cookie_blanks_and_capitalised_words_read_exactly() {
             format!("X-Api: Basic {MASK}"),
         ),
         (
+            "Plan: Basic \"Enterprise\"".into(),
+            "Plan: Basic \"Enterprise\"".into(),
+        ),
+        (
+            "X-Api: Basic \"Enterprise1\", a: 'x'".into(),
+            format!("X-Api: Basic \"{MASK}\", a: 'x'"),
+        ),
+        (
+            "X-Api: Digest 'Enterprise1=' x".into(),
+            format!("X-Api: Digest '{MASK}' x"),
+        ),
+        (
+            r#"{"h":"X-Api: Basic \"Enterprise1\"","x":1}"#.into(),
+            format!(r#"{{"h":"X-Api: Basic \"{MASK}\"","x":1}}"#),
+        ),
+        (
             "X-Api: Bearer Enterprise1".into(),
             format!("X-Api: Bearer {MASK}"),
         ),
@@ -5673,6 +5689,8 @@ fn outcomes_escaped_quotes_cookie_blanks_and_capitalised_words_read_exactly() {
     for (name, value, kept) in [
         ("plan", "Basic Enterprise", true),
         ("upstream", "Basic Enterprise1", false),
+        ("upstream", "Basic \"Enterprise1\"", false),
+        ("plan", "Basic \"Enterprise\"", true),
     ] {
         let out = s.scrub_field_with(&[name], value.as_bytes(), &mut scratch, &mut report);
         if out.is_none() != kept {
