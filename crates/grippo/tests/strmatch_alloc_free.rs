@@ -98,11 +98,13 @@ fn find_iter_and_split_allocate_nothing_on_log_lines() {
 /// A replacement that names a group makes the groups' slots once it has a match.
 #[test]
 fn a_replacement_that_matches_nothing_allocates_nothing() {
-    for (pattern, backtracks) in [
+    // (pattern, backtracks)
+    let rows: &[(&str, bool)] = &[
         ("(xyzzy)=", false),
         #[cfg(feature = "backtracking")]
         (r"(?<=q)(xyzzy)", true),
-    ] {
+    ];
+    for &(pattern, backtracks) in rows {
         let builder = StrMatcher::builder();
         #[cfg(feature = "backtracking")]
         let builder = builder.backtracking(true);
