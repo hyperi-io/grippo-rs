@@ -123,7 +123,6 @@ A name matches in the letters it's written in, and so does an `only_fields` key 
 | a card in superscript digits | not read as digits |
 | a card or regional id whose keyword is 30 characters back through combining marks or characters that print nothing, such as U+200B, U+200E and U+FE0F | they count |
 | `TerminalSessionId: 2`, `MetadataHttpTokens: required` | no secret |
-| `ElevatedToken: %%1842`, `PasswordProperties: 1` | no secret: whether a Windows logon is elevated, and password policy flags |
 | `{"HEADERSET": {"Host": "db1"}}` | `headers` is no word of it |
 | a secret of few different letters past ASCII under a rule's `entropy`, as `k=\u00e9\u00e9` at 0.4 | entropy is counted by character, not by byte |
 | a key on an exception's path, as `bob@example.com` under `except_fields(['users["bob@example.com"].id'])` | masking it would lift the exception from the next scrub |

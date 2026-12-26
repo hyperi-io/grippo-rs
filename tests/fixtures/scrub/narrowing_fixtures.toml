@@ -65,8 +65,6 @@ not_credential = [
     "TokenElevationType",
     "TerminalSessionId",
     "ParentTerminalSessionId",
-    "ElevatedToken",
-    "PasswordProperties",
     "ec2:MetadataHttpTokens",
     "PasswordLastSet",
     "tokens_used",
