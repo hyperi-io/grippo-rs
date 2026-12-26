@@ -1418,6 +1418,18 @@ fn a_value_on_the_next_lines_masks() {
             "  password:\r\n    [M]\r\n  user: bob",
         ),
         ("password: - p4ss\n  bob", "password: [M] p4ss\n  bob"),
+        (
+            "password:\n- p4ss\n- q7tt\nuser: bob",
+            "password:\n[M]\nuser: bob",
+        ),
+        (
+            "- password:\n  - p4ss\n- user: bob",
+            "- password:\n  [M]\n- user: bob",
+        ),
+        (
+            &format!("say \"password: [\n  \"p4ss\"\n{}] x", " ".repeat(4_096)),
+            "say \"password: [M] x",
+        ),
     ] {
         let out = masked(text).replace(MASK, "[M]");
         if out != want || masked(&want.replace("[M]", MASK)).replace(MASK, "[M]") != want {
@@ -5470,8 +5482,13 @@ fn a_value_that_goes_on_past_a_quote_masks_on() {
         (r#"Bearer ["x"] next"#, r#"Bearer {M}"x"] next"#),
         (
             r#"Authorization: Bearer """a x1 b""" next"#,
-            "Authorization: {M}",
+            "Authorization: {M} next",
         ),
+        (
+            "Bearer \"\"\"x\"\"\" password:\n  plum",
+            "Bearer {M} password:\n  {M}",
+        ),
+        (r#"Bearer """a b c"#, "Bearer {M}"),
         (
             r#"a password="x b password="hunter2"#,
             r#"a password="{M}""#,

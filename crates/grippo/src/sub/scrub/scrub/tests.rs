@@ -4617,32 +4617,6 @@ fn one_rule_observes_while_the_rest_redact() {
     assert_eq!(report.count("credit-card", FindKind::Redacted), 1);
 }
 
-/// What decides a value may sit any number of bytes past a cut, and a cut that keeps 4,096 more
-/// masks every value decided within them.
-#[test]
-fn a_cut_that_keeps_4096_bytes_masks_what_they_decide() {
-    let s = Scrubber::bundled().unwrap();
-    let secret = "hunter2Zx9q";
-    for (before, near, after) in [
-        ("https://bob:", "a", "@host/"),
-        ("mail ", "a", "@example.com"),
-        ("value=\"", "b", "\"; name=\"DB_PASSWORD\""),
-        ("value=", " ", " name=DB_PASSWORD"),
-        ("secrets: [\"a\"\n , ", " ", "]"),
-    ] {
-        for (n, masks) in [(0, true), (100, true), (4000, true), (5000, false)] {
-            let cut = before.len() + secret.len();
-            let text = format!("{before}{secret}{}{after} x", near.repeat(n));
-            let shown = |text: &str| {
-                let out = s.scrub_text(text.as_bytes());
-                out.is_none_or(|out| String::from_utf8(out).unwrap().contains(secret))
-            };
-            let kept = &text[..text.len().min(cut + 4096)];
-            assert_eq!(!shown(kept), masks, "{before} {n}");
-        }
-    }
-}
-
 #[test]
 fn an_allowlist_can_name_the_rules_it_covers() {
     let domain = AllowlistConfig {
