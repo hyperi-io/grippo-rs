@@ -258,12 +258,7 @@ impl<'r, 'h> Reader<'r, 'h> {
     /// its absent repeater panics there.
     fn overruns(&self) -> bool {
         let tail = &self.hay[self.hay.len().saturating_sub(3)..];
-        !tail.is_ascii() && self.is_absent() && !is_text(self.hay)
-    }
-
-    /// Whether the pattern may hold an absent repeater, which reads across a byte that isn't UTF-8.
-    fn is_absent(&self) -> bool {
-        self.regex.as_str().contains("(?~")
+        !tail.is_ascii() && self.regex.as_str().contains("(?~") && !is_text(self.hay)
     }
 
     /// Whether the pattern may hold `\G`, whose place is where the last search ended.
@@ -370,7 +365,7 @@ impl<'r, 'h> Reader<'r, 'h> {
     }
 
     /// [`Self::search`] on copies that each end after a byte that isn't UTF-8, as no match and no
-    /// lookaround reads across one but an absent repeater's.
+    /// lookaround reads across one.
     #[cold]
     fn search_marked<const HELD: bool>(
         &self,
@@ -378,11 +373,7 @@ impl<'r, 'h> Reader<'r, 'h> {
         mut run: impl FnMut(&Text<'_>, RegexInput<'_, [u8]>) -> Searched,
     ) -> Result<Option<Match>, BacktrackLimitError> {
         let hay = self.hay;
-        let mut size = if self.joins() || self.is_absent() {
-            hay.len()
-        } else {
-            NEAR
-        };
+        let mut size = if self.joins() { hay.len() } else { NEAR };
         let mut start = self.back(at);
         loop {
             let next = edge(hay, hay.len().min(at.saturating_add(size)));
@@ -501,19 +492,6 @@ mod tests {
                     m.find_str(text).is_some(),
                     "{pattern}"
                 );
-            }
-        }
-    }
-
-    /// An absent repeater reads on past a byte that isn't UTF-8, to an `x` a copy may leave out.
-    #[test]
-    fn an_absent_repeater_reads_the_whole_of_a_broken_text() {
-        let m = built(r"\A(?~x)\z", Dialect::Rust).unwrap();
-        for (line, found) in [("@x", false), ("@y", true)] {
-            for n in [1, 255, 256, 257, 600] {
-                let hay = put(&format!("{}{line}", "a".repeat(n)), b"\xff");
-                assert_eq!(m.try_find(&hay).unwrap().is_some(), found, "{n} {line}");
-                assert_eq!(m.find_iter(&hay).next().is_some(), found, "{n} {line}");
             }
         }
     }

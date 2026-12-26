@@ -1427,6 +1427,26 @@ fn a_value_on_the_next_lines_masks() {
             "- password:\n  [M]\n- user: bob",
         ),
         (
+            "password:\r\n- p4ss\r\n-\r\n  q7tt\r\nuser: bob",
+            "password:\r\n[M]\r\nuser: bob",
+        ),
+        (
+            "password:\n-\n  p4ss\nuser: bob",
+            "password:\n[M]\nuser: bob",
+        ),
+        (
+            "password:\n  - p4ss\n# old\n  - q7tt\n# new\nuser: bob",
+            "password:\n  [M]\n# new\nuser: bob",
+        ),
+        (
+            "password:\n- password=[\np4ss\n]\n- password=[a,\nq7tt]\nuser: bob",
+            "password:\n[M]\nuser: bob",
+        ),
+        (
+            "password: |\n  p4ss\n- user: bob",
+            "password: [M]\n- user: bob",
+        ),
+        (
             &format!("say \"password: [\n  \"p4ss\"\n{}] x", " ".repeat(4_096)),
             "say \"password: [M] x",
         ),
@@ -3188,6 +3208,7 @@ fn long_lines(k: usize) -> Vec<String> {
         "password: \"".repeat(10_000 * k),
         "token=".repeat(20_000 * k),
         "bearer ".repeat(15_000 * k),
+        "Bearer \"x\" Bearer \"\"\"x\"\"\" ".repeat(5_000 * k),
         "bearer.".repeat(15_000 * k),
         format!("msg=\"password={}\"", "n".repeat(100_000 * k)),
         format!("msg=\"password=x{}\"", "\\\\".repeat(50_000 * k)),

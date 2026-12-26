@@ -2005,7 +2005,8 @@ fn mask_secure_strings(out: &mut Masked<'_, '_>) {
 /// Masks every bearer token after the word `bearer`.
 fn mask_bearer(out: &mut Masked<'_, '_>) {
     let text = out.text;
-    let (mut from, mut line) = (0, LineBreak::new(out.matcher));
+    // `line_end` is kept between tokens, so a long line is searched for its end once.
+    let (mut from, mut line, mut line_end) = (0, LineBreak::new(out.matcher), 0);
     while let Some(found) = find_bearer(text, from) {
         let gap_end = scan_until(text, found + 6, |c| !is_space(c));
         from = found + 1;
@@ -2025,11 +2026,18 @@ fn mask_bearer(out: &mut Masked<'_, '_>) {
             && (wrapper.is_empty() || wrapper.ends_with(['(', '=']))
             && !text[found..gap_end].contains(['\n', '\r'])
         {
-            let line_end = line_break(text, token_end, text.len());
-            let close = match text[token_end..line_end].strip_prefix("\"\"\"") {
-                Some(rest) => rest.find("\"\"\"").map(|at| token_end + 6 + at),
-                None => quoted_value_end(text, token_end, false, &mut out.open.ahead),
+            let tripled = text[token_end..].starts_with("\"\"\"");
+            let mut close = if tripled {
+                None
+            } else {
+                quoted_value_end(text, token_end, false, &mut out.open.ahead)
             };
+            if close.is_none() && line_end < token_end {
+                line_end = line_break(text, token_end, text.len());
+            }
+            if tripled && let Some(rest) = text.get(token_end + 3..line_end) {
+                close = rest.find("\"\"\"").map(|at| token_end + 6 + at);
+            }
             let end = close.map_or(line_end, |close| scan_until(text, close, is_space));
             if text[token_end..end].contains(char::is_alphanumeric) {
                 token_end = end;
@@ -3334,6 +3342,11 @@ enum AfterWord {
     Apostrophe,
 }
 
+/// Whether `line` opens an entry of a YAML list.
+const fn is_entry(line: &[u8]) -> bool {
+    matches!(line, [b'-'] | [b'-', b' ' | b'\r' | b'\n', ..])
+}
+
 /// Where a value ends at the first `"` in `range` that closes the string
 /// `quote` names or the one it sits in: at that quote, or at the `\` of a
 /// `\"` closing a `\"` string. `None` outside any string.
@@ -4091,10 +4104,10 @@ impl<'a> Values<'a> {
     fn colon(&mut self, from: usize, header: Header, enclosed: Enclosed) -> Read {
         let text = self.text;
         // A list on the lines after the key.
-        if text[from..].starts_with("- ")
+        if is_entry(&text.as_bytes()[from..])
             && let key = text[..from].trim_ascii_end().len()
             && let Some(line) = text[key..from].find('\n')
-            && let Some(end) = self.indented_end(key, key + line, enclosed.quote)
+            && let Some(end) = self.indented_end(key, key + line, enclosed.quote, true)
         {
             return Read::whole(end, Cover::Mask);
         }
@@ -4167,7 +4180,7 @@ impl<'a> Values<'a> {
             return None;
         }
         if block || at >= end {
-            let end = self.indented_end(at, line_end, enclosed.quote)?;
+            let end = self.indented_end(at, line_end, enclosed.quote, false)?;
             return Some(Read::whole(end, Cover::Mask));
         }
         // A quote left open runs as it would straight after the colon, the properties with it.
@@ -4190,13 +4203,23 @@ impl<'a> Values<'a> {
     }
 
     /// The end of the lines after the one holding `from`, which ends at
-    /// `line_end`, indented past its key, blank lines between them included,
-    /// or the entries of a sequence at its indent. A sequence entry's `- `
-    /// stands before the key. The lines stop at the close of the string `quote`
-    /// says the pair sits in. `None` when no such line follows.
-    fn indented_end(&mut self, from: usize, line_end: usize, quote: InQuote) -> Option<usize> {
+    /// `line_end`, indented past its key, blank lines between them included.
+    /// A sequence entry's `- ` stands before the key. The lines stop at the
+    /// close of the string `quote` says the pair sits in. `None` when no line
+    /// follows indented. In a `list` an entry may stand at the key's own
+    /// indent, a comment ends nothing, and an entry whose line leaves a
+    /// bracket open goes on to its close.
+    fn indented_end(
+        &mut self,
+        from: usize,
+        line_end: usize,
+        quote: InQuote,
+        list: bool,
+    ) -> Option<usize> {
         let bytes = self.text.as_bytes();
         let indent = |line: &[u8]| line.iter().take_while(|&&b| b == b' ').count();
+        let line_from =
+            |at: usize| memchr::memchr(b'\n', &bytes[at..]).map_or(bytes.len(), |i| at + i);
         let line_start = memchr::memrchr(b'\n', &bytes[..from]).map_or(0, |i| i + 1);
         self.open.ahead.read(from - line_start);
         let mut key = line_start + indent(&bytes[line_start..from]);
@@ -4207,20 +4230,30 @@ impl<'a> Values<'a> {
         let (mut at, mut end) = (line_end, None);
         while at < bytes.len() {
             let next = at + 1;
-            let next_end = memchr::memchr(b'\n', &bytes[next..]).map_or(bytes.len(), |i| next + i);
+            let next_end = line_from(next);
             self.open.ahead.read(next_end - at);
-            let line = &bytes[next..next_end];
-            if !line.trim_ascii().is_empty() {
-                let entry = usize::from(line[indent(line)..].starts_with(b"- "));
-                if indent(line) + entry <= key_indent {
-                    break;
-                }
-                if let Some(close) = close_in(bytes, next..next_end, quote) {
-                    return Some(close);
-                }
-                end = Some(next_end - usize::from(line.ends_with(b"\r")));
-            }
             at = next_end;
+            let line = &bytes[next..next_end];
+            let depth = indent(line);
+            let shallow = depth + usize::from(list && is_entry(&line[depth..])) <= key_indent;
+            let comment = list && shallow && line[depth..].starts_with(b"#");
+            if comment || line.trim_ascii().is_empty() {
+                continue;
+            }
+            if shallow {
+                break;
+            }
+            if let Some(close) = close_in(bytes, next..next_end, quote) {
+                return Some(close);
+            }
+            if list
+                && matches!(line.trim_ascii_end().last(), Some(b',' | b'[' | b'{'))
+                && let Some(open) = memchr::memrchr2(b'[', b'{', line)
+                && let Some(close) = self.container(next + open, Enclosed::default())
+            {
+                at = line_from(close);
+            }
+            end = Some(at - usize::from(bytes[..at].ends_with(b"\r")));
         }
         end
     }

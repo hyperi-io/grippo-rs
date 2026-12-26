@@ -6,8 +6,8 @@
 
 Scrub masks these, which show in 0.5.11:
 
-- A credential in quotes after an auth scheme, under any key, as in `X-Upstream: Basic "dXNlcjpwYXNz"`.
-- A value on the lines after its key: `password=` ending its line with the value indented on the next (one ending in a single `=` stays), a YAML list under `password:`, and a `[` or `{` ending its line after a stray quote, as in `user "bob password=[`.
+- A credential in quotes after an auth scheme, under a key of letters, digits, `-` and `_`, as in `X-Upstream: Basic "dXNlcjpwYXNz"`.
+- A value on the lines after its key: `password=` ending its line with the value indented on the next (one that starts with a name and `:` or `=` stays), a YAML list under `password:`, and a `[` or `{` ending its line after a stray quote, as in `user "bob password=[`.
 - Each line of [a here-string](windows.md#typographic-quotes-and-powershell-text) that is itself an argument of `ConvertTo-SecureString`. 0.5.11 masked its first.
 
 ## To 0.5.11
