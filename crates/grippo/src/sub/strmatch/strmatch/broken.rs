@@ -238,7 +238,8 @@ impl<'r, 'h> Reader<'r, 'h> {
     // costs 5 to 9% more.
     #[inline]
     pub(crate) fn is_match(&self) -> Result<bool, BacktrackLimitError> {
-        if !is_text(self.hay) {
+        let text = self.text.as_ref();
+        if !text.map_or_else(|| is_text(self.hay), |text| text.broken.is_empty()) {
             return Ok(self.find(0)?.is_some());
         }
         let found = self.regex.is_match(self.hay);

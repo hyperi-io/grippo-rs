@@ -599,12 +599,12 @@ impl StrMatcher {
     /// search, so `\B` finds no match in the bytes of one character.
     #[must_use]
     pub fn is_match_str(&self, hay: &str) -> bool {
-        // One search settles it here, where `is_ascii` would read the text past the match.
-        if self.tier == Tier::Backtracking {
-            return self.find_str(hay).is_some();
-        }
-        self.is_match(hay.as_bytes())
-            && (self.boundary_safe || hay.is_ascii() || self.find_str(hay).is_some())
+        let found = if self.tier == Tier::Backtracking {
+            self.plan.try_is_match_str(hay).unwrap_or(false)
+        } else {
+            self.is_match(hay.as_bytes())
+        };
+        found && (self.boundary_safe || hay.is_ascii() || self.find_str(hay).is_some())
     }
 
     /// [`Self::find`] over UTF-8 text, skipping every match that doesn't start
@@ -625,10 +625,8 @@ impl StrMatcher {
     ///
     /// [`BacktrackLimitError`] when the search didn't finish.
     pub fn try_is_match_str(&self, hay: &str) -> Result<bool, BacktrackLimitError> {
-        if self.tier == Tier::Backtracking {
-            return Ok(self.try_find_str(hay)?.is_some());
-        }
-        Ok(self.is_match_str(hay))
+        Ok(self.plan.try_is_match_str(hay)?
+            && (self.boundary_safe || hay.is_ascii() || self.try_find_str(hay)?.is_some()))
     }
 
     /// [`Self::find_str`], `Err` where the backtracking tier passed its limit

@@ -334,6 +334,15 @@ impl Plan {
         }
     }
 
+    /// [`Self::try_is_match`] in a `str`.
+    pub(super) fn try_is_match_str(&self, hay: &str) -> Result<bool, BacktrackLimitError> {
+        match self {
+            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+            Self::Backtrack(r) => r.read_str(hay).is_match(),
+            _ => self.try_is_match(hay.as_bytes()),
+        }
+    }
+
     /// [`Self::find`], `Err` where the backtracking tier gave up.
     pub(super) fn try_find(&self, hay: &[u8]) -> Result<Option<Match>, BacktrackLimitError> {
         match self {
