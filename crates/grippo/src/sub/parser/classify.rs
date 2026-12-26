@@ -83,6 +83,10 @@ mod tests {
             (ParseError::Incomplete { len: 3 }, ErrorClass::Malformed),
             (ParseError::Limit { what: "x" }, ErrorClass::Limit),
             (
+                ParseError::Frame(FrameError::Truncated { len: 3 }),
+                ErrorClass::Malformed,
+            ),
+            (
                 ParseError::Frame(FrameError::TooLong { len: 9, max: 8 }),
                 ErrorClass::Limit,
             ),

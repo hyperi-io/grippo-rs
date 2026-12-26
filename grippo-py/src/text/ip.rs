@@ -14,16 +14,14 @@ use grippo::ip::{
     Families, IpNetwork as RustNetwork, IpNetworkError as RustNetworkError, IpSet as RustSet,
     IpSetError as RustSetError,
 };
-use pyo3::exceptions::{PyTypeError, PyValueError};
-use pyo3::sync::PyOnceLock;
-use pyo3::types::{
-    PyAnyMethods, PyBytes, PyBytesMethods, PyModule, PyModuleMethods, PyString, PyStringMethods,
-    PyType, PyTypeMethods,
-};
-use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
+use pyo3::exceptions::PyValueError;
+use pyo3::types::{PyAnyMethods, PyBytes, PyBytesMethods, PyModule, PyModuleMethods, PyString};
+use pyo3::{Bound, PyAny, PyErr, PyResult, Python, intern, pyclass, pymethods};
 
-use super::{IpNetworkError, IpSetError, choice};
+use super::{IpNetworkError, IpSetError};
+use crate::arguments::{named, strings, text as text_bytes, wrong_type};
 use crate::errors::{classed, guarded};
+use crate::fields::readable;
 use crate::gil::detached;
 
 /// Add `IpNetwork` and `IpSet` to the module.
@@ -32,31 +30,24 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<IpSet>()
 }
 
-/// Whether `value` is an `ipaddress.IPv4Address` or `ipaddress.IPv6Address`.
-fn is_address_object(value: &Bound<'_, PyAny>) -> PyResult<bool> {
-    static V4: PyOnceLock<Py<PyType>> = PyOnceLock::new();
-    static V6: PyOnceLock<Py<PyType>> = PyOnceLock::new();
-    let py = value.py();
-    Ok(
-        value.is_instance(V4.import(py, "ipaddress", "IPv4Address")?)?
-            || value.is_instance(V6.import(py, "ipaddress", "IPv6Address")?)?,
-    )
-}
-
-/// `value`, a `str` or an `ipaddress` address, as an address.
+/// `value`, a `str` or an `ipaddress` address, as an address. An address object is its `packed`
+/// bytes, which leave out the scope of `fe80::1%eth0`.
 fn address(value: &Bound<'_, PyAny>) -> PyResult<IpAddr> {
-    let text: String = if let Ok(text) = value.cast::<PyString>() {
-        text.to_str()?.to_owned()
-    } else if is_address_object(value)? {
-        value.str()?.to_str()?.to_owned()
-    } else {
-        return Err(PyTypeError::new_err(format!(
-            "an address is a str or an ipaddress address, not {}",
-            value.get_type().name()?
-        )));
-    };
-    text.parse()
-        .map_err(|_| PyValueError::new_err(format!("{text:?} is not an IP address")))
+    if let Ok(text) = value.cast::<PyString>() {
+        let text = readable(text)?;
+        return text
+            .parse()
+            .map_err(|_| PyValueError::new_err(format!("{text:?} is not an IP address")));
+    }
+    if let Some(packed) = value.getattr_opt(intern!(value.py(), "packed"))? {
+        let packed = packed.cast::<PyBytes>()?.as_bytes();
+        let short = <[u8; 4]>::try_from(packed).map(IpAddr::from);
+        if let Ok(address) = short.or_else(|_| <[u8; 16]>::try_from(packed).map(IpAddr::from)) {
+            return Ok(address);
+        }
+    }
+    let wanted = "an address is a str or an ipaddress address";
+    Err(wrong_type(value, wanted))
 }
 
 /// The exception for a network that didn't build.
@@ -89,17 +80,9 @@ impl IpNetwork {
     #[staticmethod]
     fn parse(text: &Bound<'_, PyAny>) -> PyResult<Self> {
         guarded(|| {
-            let parsed = if let Ok(text) = text.cast::<PyBytes>() {
-                RustNetwork::parse(text.as_bytes())
-            } else if let Ok(text) = text.cast::<PyString>() {
-                RustNetwork::parse(text.to_str()?.as_bytes())
-            } else {
-                return Err(PyTypeError::new_err(format!(
-                    "a network is a str or bytes, not {}",
-                    text.get_type().name()?
-                )));
-            };
-            parsed
+            let bytes = text_bytes(text)?;
+            let bytes = bytes.ok_or_else(|| wrong_type(text, "a network is a str or bytes"))?;
+            RustNetwork::parse(&bytes)
                 .map(|inner| Self { inner })
                 .map_err(|e| network_error(&e))
         })
@@ -164,19 +147,9 @@ impl IpSet {
     #[pyo3(signature = (entries, *, families="mapped"))]
     fn new(py: Python<'_>, entries: &Bound<'_, PyAny>, families: &str) -> PyResult<Self> {
         guarded(|| {
-            let families = match choice("families", families, &["mapped", "apart"])? {
-                0 => Families::Mapped,
-                _ => Families::Apart,
-            };
-            if entries.is_instance_of::<PyString>() {
-                return Err(PyTypeError::new_err(
-                    "entries is an iterable of str, not one str",
-                ));
-            }
-            let mut all: Vec<String> = Vec::new();
-            for entry in entries.try_iter()? {
-                all.push(entry?.extract()?);
-            }
+            let words = [("mapped", Families::Mapped), ("apart", Families::Apart)];
+            let families = named(&words, "families", families)?;
+            let all = strings(entries, "entries is an iterable of str, not one str")?;
             detached(py, || RustSet::with_families(&all, families))
                 .map(|inner| Self { inner })
                 .map_err(|e| set_error(&e))

@@ -17,6 +17,8 @@ use std::net::IpAddr;
 use std::num::{IntErrorKind, ParseIntError};
 
 use crate::sub::core::Value;
+use crate::sub::core::address::ipv4;
+use crate::sub::kernel::kernel::digits;
 use thiserror::Error;
 
 pub mod java;
@@ -74,6 +76,14 @@ pub struct IpText<'a> {
 /// [`ConvertError::NotInteger`] for anything else that isn't that form.
 #[inline]
 pub fn parse_int(text: &str) -> Result<i64, ConvertError> {
+    digits::signed(text.as_bytes()).map_or_else(|| other_int(text), Ok)
+}
+
+/// [`parse_int`] for text [`digits::signed`] doesn't read, out of line so digits alone save no
+/// registers for it.
+#[cold]
+#[inline(never)]
+fn other_int(text: &str) -> Result<i64, ConvertError> {
     parse_int_as(text.trim(), IntSyntax::HexOrDecimal)
 }
 
@@ -189,6 +199,27 @@ pub fn parse_bool(text: &str) -> Result<bool, ConvertError> {
     bool_word(text.trim())
 }
 
+/// `text` as a boolean: `true`, `yes`, `on` or `1`, or `false`, `no`, `off` or
+/// `0`, in any ASCII case.
+///
+/// These are the words settings files and environment variables use. Whitespace
+/// around the word is dropped, as [`parse_bool`] drops it.
+///
+/// # Errors
+///
+/// [`ConvertError::NotBoolean`] for any other text, `y` and `t` included.
+#[inline]
+pub fn parse_bool_words(text: &str) -> Result<bool, ConvertError> {
+    let word = text.trim();
+    match word.as_bytes() {
+        [b'1'] | [b'o' | b'O', b'n' | b'N'] => Ok(true),
+        [b'0'] | [b'n' | b'N', b'o' | b'O'] => Ok(false),
+        _ if word.eq_ignore_ascii_case("yes") => Ok(true),
+        _ if word.eq_ignore_ascii_case("off") => Ok(false),
+        _ => bool_word(word),
+    }
+}
+
 /// `word` as a boolean, with nothing dropped.
 const fn bool_word(word: &str) -> Result<bool, ConvertError> {
     if word.eq_ignore_ascii_case("true") {
@@ -211,6 +242,10 @@ const fn bool_word(word: &str) -> Result<bool, ConvertError> {
 /// [`ConvertError::NotIp`] when the text isn't an address.
 #[inline]
 pub fn parse_ip(text: &str) -> Result<IpText<'_>, ConvertError> {
+    if let Some(addr) = ipv4(text.as_bytes()) {
+        let addr = IpAddr::V4(addr);
+        return Ok(IpText { text, addr });
+    }
     let text = text.trim();
     let addr: IpAddr = text.parse().map_err(|_| ConvertError::NotIp)?;
     Ok(IpText { text, addr })

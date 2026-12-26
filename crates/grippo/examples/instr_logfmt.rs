@@ -46,6 +46,8 @@ mod answers;
 mod count;
 #[path = "common/instr.rs"]
 mod instr;
+#[path = "common/pairs.rs"]
+mod pairs;
 
 use std::borrow::Cow;
 use std::process::ExitCode;
@@ -57,43 +59,12 @@ use grippo::format::prometheus::Prometheus;
 use grippo::format::query::Query;
 use grippo::parse::{FieldSink, FieldValue, Hint, Parsed, Parser};
 use grippo_testkit::corpus;
-use instr::{Arm, Iteration};
-use regex::bytes::Regex;
+use pairs::{arm, by_regex, counted, queries};
 
 fn lines() -> Vec<Vec<u8>> {
     let mut lines = Vec::new();
     corpus::for_each_record("logfmt", |r| lines.push(r.bytes.to_vec()));
     lines
-}
-
-/// The query strings, `name=value` pairs after a `?`, of the WPT URL data and
-/// of the corpus's access logs.
-fn queries() -> Vec<Vec<u8>> {
-    let mut all = Vec::new();
-    let wpt = corpus::file_bytes("wpt-url", "url/resources/urltestdata.json");
-    let cases: serde_json::Value = serde_json::from_slice(&wpt).unwrap();
-    for case in cases.as_array().unwrap() {
-        if let Some(query) = case
-            .get("search")
-            .and_then(|s| s.as_str())
-            .and_then(|s| s.strip_prefix('?'))
-            && query.contains('=')
-        {
-            all.push(query.as_bytes().to_vec());
-        }
-    }
-    corpus::for_each_record("access", |r| {
-        let Some(at) = r.bytes.iter().position(|&b| b == b'?') else {
-            return;
-        };
-        let rest = &r.bytes[at + 1..];
-        let end = rest.iter().position(|&b| b == b' ' || b == b'"');
-        let query = &rest[..end.unwrap_or(rest.len())];
-        if query.contains(&b'=') {
-            all.push(query.to_vec());
-        }
-    });
-    all
 }
 
 fn prometheus_lines() -> Vec<Vec<u8>> {
@@ -126,11 +97,10 @@ fn part<'a>(line: &'a [u8], i: &mut usize, after: u8) -> Part<'a> {
             return (inside, true);
         }
     }
-    let start = *i;
-    while *i < line.len() && line[*i] != after && line[*i] != b' ' {
-        *i += 1;
-    }
-    (line[start..*i].trim_ascii(), false)
+    let rest = &line[*i..];
+    let end = memchr::memchr2(after, b' ', rest).unwrap_or(rest.len());
+    *i += end;
+    (rest[..end].trim_ascii(), false)
 }
 
 const fn is_blank(b: u8) -> bool {
@@ -139,7 +109,7 @@ const fn is_blank(b: u8) -> bool {
 
 /// Each pair of `line` as a developer splits it: its key, and its value or
 /// `None` for a bare key.
-fn pairs<'a>(line: &'a [u8], mut pair: impl FnMut(Part<'a>, Option<Part<'a>>)) {
+fn split_pairs<'a>(line: &'a [u8], mut pair: impl FnMut(Part<'a>, Option<Part<'a>>)) {
     let mut i = 0;
     while i < line.len() {
         if is_blank(line[i]) {
@@ -159,7 +129,7 @@ fn pairs<'a>(line: &'a [u8], mut pair: impl FnMut(Part<'a>, Option<Part<'a>>)) {
 /// The bytes of each value in `line`, escapes left in: a bare key counts as `true`.
 fn split(line: &[u8]) -> u64 {
     let mut sum = 0;
-    pairs(line, |_, value| {
+    split_pairs(line, |_, value| {
         sum += value.map_or(4, |(bytes, _)| bytes.len()) as u64;
     });
     sum
@@ -188,7 +158,7 @@ fn undo(part: Part<'_>) -> Cow<'_, [u8]> {
 /// [`split`] doing the parser's work: each field named and sent to a sink,
 /// quoted keys and values with their escapes undone.
 fn split_into<'a>(line: &'a [u8], out: &mut dyn FieldSink<'a>) {
-    pairs(line, |key, value| {
+    split_pairs(line, |key, value| {
         let name = undo(key);
         let Ok(name) = std::str::from_utf8(&name) else {
             return;
@@ -199,40 +169,6 @@ fn split_into<'a>(line: &'a [u8], out: &mut dyn FieldSink<'a>) {
         );
         out.field(name, value);
     });
-}
-
-fn by_regex(re: &Regex, line: &[u8]) -> u64 {
-    re.captures_iter(line)
-        .map(|c| c.get(2).or_else(|| c.get(3)).map_or(0, |m| m.len() as u64))
-        .sum()
-}
-
-/// What `parser` writes from a line, counted: a line it refuses counts what it wrote first.
-fn counted(parser: impl Parser + 'static) -> Box<dyn Fn(&[u8]) -> u64> {
-    Box::new(move |line| {
-        let mut out = Count::default();
-        let _ = parser.parse(line, &mut out);
-        out.0
-    })
-}
-
-fn arm(name: &'static str, read: impl Fn() -> Box<dyn Fn(&[u8]) -> u64> + 'static) -> Arm {
-    arm_on(name, lines, read)
-}
-
-/// An arm reading the lines `lines` gives, one an iteration.
-fn arm_on(
-    name: &'static str,
-    lines: fn() -> Vec<Vec<u8>>,
-    read: impl Fn() -> Box<dyn Fn(&[u8]) -> u64> + 'static,
-) -> Arm {
-    Arm::new(name, move || {
-        let (lines, read) = (lines(), read());
-        let total: u64 = lines.iter().map(|line| read(line)).sum();
-        eprintln!("{name} reads {} lines, {total} value bytes", lines.len());
-        let iteration: Iteration = Box::new(move |i| read(&lines[i % lines.len()]));
-        iteration
-    })
 }
 
 /// Holds `split-sink` to grippo's fields on every line, names and values,
@@ -301,10 +237,11 @@ fn same_outcomes() {
 }
 
 fn main() -> ExitCode {
+    corpus::committed_only();
     same_fields();
     same_outcomes();
     let arms = vec![
-        arm("grippo", || {
+        arm("grippo", lines, || {
             let kv = Kv::logfmt();
             Box::new(move |line| {
                 let mut out = Count::default();
@@ -312,21 +249,18 @@ fn main() -> ExitCode {
                 out.0
             })
         }),
-        arm("pairs", || counted(Kv::default())),
-        arm("split", || Box::new(split)),
-        arm("split-sink", || {
+        arm("pairs", lines, || counted(Kv::default())),
+        arm("split", lines, || Box::new(split)),
+        arm("split-sink", lines, || {
             Box::new(|line| {
                 let mut out = Count::default();
                 split_into(line, &mut out);
                 out.0
             })
         }),
-        arm("regex", || {
-            let re = Regex::new(r#"([^\s=]+)=(?:"((?:[^"\\]|\\.)*)"|(\S*))"#).unwrap();
-            Box::new(move |line| by_regex(&re, line))
-        }),
-        arm_on("query", queries, || counted(Query::new())),
-        arm_on(
+        arm("regex", lines, by_regex),
+        arm("query", queries, || counted(Query::new())),
+        arm(
             "prometheus",
             prometheus_lines,
             || counted(Prometheus::new()),

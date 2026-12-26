@@ -34,6 +34,8 @@ quality:
     # grippo-bench is out of default-members, so the quality stage's clippy never reaches it.
     - name: grippo-bench clippy
       command: ["cargo", "clippy", "-p", "grippo-bench", "--all-targets", "--all-features", "--", "-D", "warnings"]
+    - name: every instr arm has its size and gives the answer it commits
+      command: ["cargo", "test", "-p", "grippo-bench", "--test", "arm_sizes", "--test", "arm_digests"]
     # The fuzz crate is its own workspace, so no workspace gate builds its targets.
     - name: fuzz targets compile
       command: ["cargo", "check", "--manifest-path", "fuzz/Cargo.toml", "--locked", "--all-targets"]
@@ -80,7 +82,6 @@ build:
 bench:
   version: 1
   fixtures: crates/grippo-bench/benches/instr/fixtures
-  control_arm: control
   sources:
     - kind: gungraun
       name: instr
@@ -88,3 +89,5 @@ bench:
       target: instr
 release:
   enabled: true
+  names:
+    0.5.11: einstein-rule

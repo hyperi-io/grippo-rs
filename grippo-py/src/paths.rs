@@ -15,11 +15,12 @@ use std::borrow::Cow;
 use grippo::json::{MAX_DEPTH, Raw, depth_within, number_form, read_keys};
 use grippo::record::{Json, Kind, Miss, Record};
 use memchr::{memchr, memmem};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString, PyTuple};
+use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, Py, PyAny, PyResult, Python, pyfunction, wrap_pyfunction};
 
+use crate::arguments::{each, once, read_each};
 use crate::errors::guarded;
 use crate::expr::json_bytes;
 use crate::fields::readable;
@@ -69,21 +70,26 @@ impl Fault {
 /// Two members repeat a key when their spellings decode alike. With no backslash in the text
 /// and none needed to spell the key, each spelling is the quoted key's own bytes, so the
 /// quoted key found at most once rules a repeat out. Anything else may repeat.
-pub(crate) fn may_repeat(level: &[u8], key: &str) -> bool {
+fn may_repeat(level: &[u8], key: &str) -> bool {
     memchr(b'\\', level).is_some() || spelled_twice(level, key)
 }
 
-/// Whether `key` needs an escape to spell, or its quoted spelling is in `text` twice.
-pub(crate) fn spelled_twice(text: &[u8], key: &str) -> bool {
+/// `key` in quotes, or `None` where it needs an escape to spell.
+pub(crate) fn quoted(key: &str) -> Option<Vec<u8>> {
     let needs_escape = |byte: u8| byte == b'"' || byte == b'\\' || byte < 0x20;
     if key.bytes().any(needs_escape) {
-        return true;
+        return None;
     }
     let mut quoted = Vec::with_capacity(key.len() + 2);
     quoted.push(b'"');
     quoted.extend_from_slice(key.as_bytes());
     quoted.push(b'"');
-    memmem::find_iter(text, &quoted).nth(1).is_some()
+    Some(quoted)
+}
+
+/// Whether `key` needs an escape to spell, or its quoted spelling is in `text` twice.
+fn spelled_twice(text: &[u8], key: &str) -> bool {
+    quoted(key).is_none_or(|key| memmem::find_iter(text, &key).nth(1).is_some())
 }
 
 /// The index in `segments` of the first key its object holds more than once, among the
@@ -93,6 +99,8 @@ pub(crate) fn spelled_twice(text: &[u8], key: &str) -> bool {
 /// counts more than one. A level the path doesn't reach, a value that is no object or an
 /// object that doesn't read is left to the read of the path, which says what it finds.
 fn repeated<'a>(json: Json<'a>, bytes: &'a [u8], segments: &[String]) -> Option<usize> {
+    // A record nests no deeper, so it holds none of the keys past here.
+    let segments = &segments[..segments.len().min(MAX_DEPTH)];
     // A level's text is part of the record's, so a key spelled once in the record with no
     // backslash anywhere repeats at no level, and none is read.
     if memchr(b'\\', bytes).is_none() && !segments.iter().any(|key| spelled_twice(bytes, key)) {
@@ -134,15 +142,20 @@ fn read(bytes: &[u8], segments: &[String]) -> Result<Read, Fault> {
     if let Some(i) = repeated(json, bytes, segments) {
         return Err(Fault::Repeated(segments[..=i].join(".")));
     }
-    let at = match json.find(segments) {
+    read_at(json, segments)
+}
+
+/// What `record` holds at `segments`, one key a step, into objects only.
+pub(crate) fn read_at<'a, R: Record<'a>>(record: R, segments: &[String]) -> Result<Read, Fault> {
+    let at = match record.find(segments) {
         Ok(at) => at,
         Err(Miss::MissingRoot | Miss::MissingField | Miss::WrongParentType) => {
             return Ok(Read::Missing);
         }
         Err(_) => return Err(Fault::Malformed),
     };
-    let text = || json.text(at).map_err(|_| Fault::Malformed);
-    match json.kind(at).map_err(|_| Fault::Malformed)? {
+    let text = || record.text(at).map_err(|_| Fault::Malformed);
+    match record.kind(at).map_err(|_| Fault::Malformed)? {
         Kind::Null => Ok(Read::Null),
         Kind::List | Kind::Map => Ok(Read::Composite),
         Kind::Str | Kind::Bool => Ok(Read::Text(text()?.into_owned())),
@@ -162,7 +175,7 @@ pub(crate) struct Found {
 static FOUND: PyOnceLock<Found> = PyOnceLock::new();
 
 pub(crate) fn found(py: Python<'_>) -> PyResult<&'static Found> {
-    FOUND.get_or_try_init(py, || {
+    once(&FOUND, py, || {
         let module = py.import("grippo._paths")?;
         let get = |name: &str| module.getattr(name).map(Bound::unbind);
         Ok(Found {
@@ -191,16 +204,10 @@ pub(crate) fn read_raw(raw: Raw<'_>) -> Result<Read, Fault> {
 
 /// The keys of `segments`, a sequence of `str`.
 pub(crate) fn keys(segments: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
-    // One `str` would read as its characters, each a key.
-    if segments.is_instance_of::<PyString>() {
-        return Err(PyTypeError::new_err(
-            "segments is a sequence of str, not one str",
-        ));
-    }
-    let mut keys: Vec<String> = Vec::new();
-    for key in segments.try_iter()? {
-        keys.push(readable(key?.cast::<PyString>()?)?.into_owned());
-    }
+    let segments = each(segments, "segments is a sequence of str, not one str")?;
+    let keys = read_each(segments, |key| {
+        Ok(readable(key.cast::<PyString>()?)?.into_owned())
+    })?;
     if keys.is_empty() {
         return Err(PyValueError::new_err("a path has at least one segment"));
     }
@@ -234,10 +241,7 @@ pub(crate) fn into_found<'py>(py: Python<'py>, read: Read) -> PyResult<Bound<'py
         Read::Null => classes.null.bind(py).clone(),
         Read::Composite => classes.composite.bind(py).clone(),
         Read::Text(text) => PyString::new(py, &text).into_any(),
-        Read::Number(text) => classes
-            .number_text
-            .bind(py)
-            .call1(PyTuple::new(py, [text])?)?,
+        Read::Number(text) => classes.number_text.bind(py).call1((text,))?,
     })
 }
 

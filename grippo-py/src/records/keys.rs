@@ -17,12 +17,12 @@ use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{PyAnyMethods, PyBytes, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyErr, PyResult, pyclass, pyfunction, pymethods, wrap_pyfunction};
 
+use crate::arguments::{Row, items_of, read_each};
 use crate::errors::guarded;
 use crate::expr::json_bytes;
 use crate::gil::detached_over;
 use crate::indices::Indices;
 use crate::paths::{Fault, Read, into_found, read_raw};
-use crate::row_type;
 
 /// Add the JSON key reads and edits to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -130,9 +130,8 @@ fn json_repeated_key<'py>(record: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'
         let at = offsets
             .as_mut()
             .map_or(repeated.offset, |o| o.of(repeated.offset));
-        row_type(py, "RepeatedKey")?
-            .call1((repeated.name, at))
-            .map(Some)
+        static REPEATED_KEY: Row = Row::new("grippo._rows", "RepeatedKey");
+        REPEATED_KEY.of(py, (repeated.name, at)).map(Some)
     })
 }
 
@@ -207,7 +206,7 @@ fn json_read_keys<'py>(
         let py = record.py();
         let bytes = json_bytes(record)?;
         let found = detached_over(py, bytes.len(), || members(&bytes, check))?;
-        let row = row_type(py, "Member")?;
+        static MEMBER: Row = Row::new("grippo._rows", "Member");
         let mut offsets = Indices::over(&bytes, record.is_instance_of::<PyString>());
         let mut index = |at: usize| offsets.as_mut().map_or(at, |o| o.of(at));
         found
@@ -216,13 +215,14 @@ fn json_read_keys<'py>(
                 let key_start = index(member.key_start);
                 let value_start = index(member.value_start);
                 let end = index(member.end);
-                row.call1((
+                let fields = (
                     member.name,
                     member.kind,
                     into_found(py, member.value)?,
                     (key_start, end),
                     (value_start, end),
-                ))
+                );
+                MEMBER.of(py, fields)
             })
             .collect()
     })
@@ -349,14 +349,10 @@ fn json_edit_keys<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     guarded(|| {
         let py = record.py();
-        let held: Vec<Bound<'py, Edit>> = edits
-            .try_iter()?
-            .map(|edit| {
-                edit?
-                    .cast_into::<Edit>()
-                    .map_err(|_| PyTypeError::new_err("edits is an iterable of grippo.json.Edit"))
-            })
-            .collect::<PyResult<_>>()?;
+        let held = read_each(items_of(edits)?, |edit| {
+            edit.cast_into::<Edit>()
+                .map_err(|_| PyTypeError::new_err("edits is an iterable of grippo.json.Edit"))
+        })?;
         let edits: Vec<&Edit> = held.iter().map(Bound::get).collect();
         let bytes = json_bytes(record)?;
         let spliced =

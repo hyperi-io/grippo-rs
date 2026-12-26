@@ -6,12 +6,16 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-use fancy_regex::{Captures, Regex, RegexBuilder};
+use fancy_regex::{Expr, Regex};
+use regex_automata::util::primitives::NonMaxUsize;
 
-use super::Capture;
-#[cfg(feature = "backtracking")]
-use super::Expanded;
+use super::plan::keeps_repeats;
+use super::scratch;
+use super::{Capture, Expanded};
+use crate::sub::core::lease::Lease;
 use crate::sub::grok::parse::{FieldSink, ParseError};
+use crate::sub::grok::strmatch::broken::{self, Reader};
+use crate::sub::grok::strmatch::repeats_rewritten;
 
 #[cfg(test)]
 thread_local! {
@@ -35,32 +39,39 @@ pub(super) struct Pattern {
 }
 
 /// The earliest match of a pattern, or of the backtracking patterns.
-pub(super) struct Hit<'p, 'a> {
+pub(super) struct Hit<'p> {
     pub(super) start: usize,
     pub(super) index: usize,
-    captures: Captures<'a, [u8]>,
+    /// Each group's start and end.
+    slots: Lease<Vec<Option<NonMaxUsize>>>,
     groups: &'p [Option<Capture>],
 }
 
+/// The error of a record that ran out of backtracks.
+pub(super) const fn spent() -> ParseError {
+    ParseError::Limit {
+        what: "the backtracking budget",
+    }
+}
+
 impl Pattern {
-    /// Compile `regex`, pattern `index`'s expansion, with `limit` backtracks a
-    /// search.
+    /// Compile `expanded`, pattern `index`, with `limit` backtracks a search.
     pub(super) fn new(
         index: usize,
-        regex: &str,
-        captures: &[Capture],
+        expanded: &Expanded,
         limit: usize,
     ) -> Result<Self, Box<fancy_regex::Error>> {
-        let regex = RegexBuilder::new(regex)
+        let regex = &expanded.regex;
+        let optimize = keeps_repeats(regex).is_some()
+            || Expr::parse_tree(regex).is_ok_and(|t| !repeats_rewritten(&t.expr));
+        let regex = broken::builder(regex)
             .backtrack_limit(limit)
+            .optimize(optimize)
             .build()
             .map_err(Box::new)?;
         let groups = regex
             .capture_names()
-            .map(|name| {
-                let i: usize = name?.strip_prefix('g')?.parse().ok()?;
-                captures.get(i).cloned()
-            })
+            .map(|name| expanded.capture(name))
             .collect();
         Ok(Self {
             index,
@@ -75,23 +86,26 @@ impl Pattern {
     /// # Errors
     ///
     /// [`ParseError::Limit`] when the search passes the limit.
-    pub(super) fn search_from<'p, 'a>(
-        &'p self,
-        input: &'a [u8],
+    pub(super) fn search_from(
+        &self,
+        input: &[u8],
         from: usize,
-    ) -> Result<Option<Hit<'p, 'a>>, ParseError> {
+    ) -> Result<Option<Hit<'_>>, ParseError> {
         #[cfg(test)]
         SEARCHES.with(|n| n.set(n.get() + 1));
-        let found = self
-            .regex
-            .captures_from_pos(input, from)
-            .map_err(|_| ParseError::Limit {
-                what: "the backtracking budget",
-            })?;
-        Ok(found.map(|captures| Hit {
-            start: captures.get(0).map_or(from, |m| m.start()),
+        let mut slots = scratch::slots(2 * self.groups.len());
+        // `run` checks the line first, so one that isn't UTF-8 is searched once.
+        let found = Reader::run(&self.regex, input).captures::<false>(from, |i, m| {
+            slots[2 * i] = m.and_then(|m| NonMaxUsize::new(m.start));
+            slots[2 * i + 1] = m.and_then(|m| NonMaxUsize::new(m.end));
+        });
+        if !found.map_err(|_| spent())? {
+            return Ok(None);
+        }
+        Ok(Some(Hit {
+            start: slots[0].map_or(from, NonMaxUsize::get),
             index: self.index,
-            captures,
+            slots,
             groups: &self.groups,
         }))
     }
@@ -110,7 +124,7 @@ impl Backtracking {
         let patterns = slow
             .iter()
             .filter_map(|&i| Some((i, rendered.get(i)?.as_ref()?)))
-            .map(|(i, e)| Pattern::new(i, &e.regex, &e.captures, limit))
+            .map(|(i, e)| Pattern::new(i, e, limit))
             .collect::<Result<Vec<Pattern>, Box<fancy_regex::Error>>>()?;
         Ok((!patterns.is_empty()).then_some(Self { patterns }))
     }
@@ -127,12 +141,12 @@ impl Backtracking {
     /// # Errors
     ///
     /// [`ParseError::Limit`] when a search passes its backtrack limit.
-    pub(super) fn search<'p, 'a>(
-        &'p self,
-        input: &'a [u8],
+    pub(super) fn search(
+        &self,
+        input: &[u8],
         rival: Option<(usize, usize)>,
-    ) -> Result<Option<Hit<'p, 'a>>, ParseError> {
-        let mut best: Option<Hit<'p, 'a>> = None;
+    ) -> Result<Option<Hit<'_>>, ParseError> {
+        let mut best: Option<Hit<'_>> = None;
         for p in &self.patterns {
             // Nothing starts before 0, and a tie goes to the earlier pattern.
             let bound = best.as_ref().map(|b| (b.start, b.index)).or(rival);
@@ -150,12 +164,12 @@ impl Backtracking {
     }
 }
 
-impl<'a> Hit<'_, 'a> {
+impl Hit<'_> {
     /// Write the match's fields to `out`.
-    pub(super) fn write(&self, input: &'a [u8], out: &mut dyn FieldSink<'a>) {
-        for (i, capture) in self.groups.iter().enumerate() {
-            if let (Some(c), Some(m)) = (capture, self.captures.get(i)) {
-                c.write(&input[m.range()], out);
+    pub(super) fn write<'a>(&self, input: &'a [u8], out: &mut dyn FieldSink<'a>) {
+        for (capture, span) in self.groups.iter().zip(self.slots.as_chunks().0) {
+            if let (Some(c), &[Some(start), Some(end)]) = (capture, span) {
+                c.write(&input[start.get()..end.get()], out);
             }
         }
     }

@@ -1697,6 +1697,21 @@ fn a_check_needs_every_member() {
     assert_eq!(tail.check(), Err(KeyError::Tail));
 }
 
+/// A tail read takes up to 64 names, and more read the record forward, which
+/// checks its start.
+#[test]
+fn a_tail_read_takes_64_names() {
+    let names: Vec<String> = (0..65).map(|i| format!("n{i}")).collect();
+    let members: Vec<String> = names.iter().map(|n| format!(r#""{n}":0"#)).collect();
+    let json = format!("{{junk,{}}}", members.join(","));
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut index = KeyIndex::new();
+    let tail = index.read_tail_first(json.as_bytes(), &names[1..]).unwrap();
+    assert_eq!((tail.len(), tail.is_whole()), (64, false));
+    let forward = index.read_tail_first(json.as_bytes(), &names);
+    assert_eq!(forward.unwrap_err(), KeyError::Malformed { offset: 1 });
+}
+
 /// Bytes a change to a record most often makes malformed.
 const BREAKS: &[u8] = b"\"\\ud8c0-.e{}[],: \x00\x7f\xff\xc3";
 
@@ -1830,7 +1845,7 @@ fn the_repeated_key_check_finds_the_first_repeat_at_any_depth() {
             offset,
         }))
     };
-    let cases: [(&str, Result<Option<RepeatedKey>, KeyError>); 17] = [
+    let cases: [(&str, Result<Option<RepeatedKey>, KeyError>); 26] = [
         (r#"{"user":"guest","user":"admin"}"#, repeat("user", 16)),
         (r#"{"user":"a","\u0075ser":"b"}"#, repeat("user", 12)),
         (r#"{"\u0061":1,"\u0061":2}"#, repeat("a", 12)),
@@ -1843,9 +1858,18 @@ fn the_repeated_key_check_finds_the_first_repeat_at_any_depth() {
         (r#"{"a":{"b":{}},"c":[[],{"d":[{"e":1,"f":2}]}]}"#, Ok(None)),
         (" { } ", Ok(None)),
         ("[1, \"x\", null]", Ok(None)),
+        ("1", Ok(None)),
+        (" -1.5e3", Ok(None)),
+        ("true", Ok(None)),
+        ("null ", Ok(None)),
+        ("1 2", Err(KeyError::Malformed { offset: 2 })),
+        (r#"{"a":1"#, Err(KeyError::Malformed { offset: 5 })),
         (r#"{"a":1,}"#, Err(KeyError::Malformed { offset: 7 })),
         (r#"{"a":1} x"#, Err(KeyError::Malformed { offset: 8 })),
         (r#"{"a":[1}"#, Err(KeyError::Malformed { offset: 7 })),
+        (r#"{"a":tru}"#, Err(KeyError::Malformed { offset: 5 })),
+        ("[false,nothing]", Err(KeyError::Malformed { offset: 7 })),
+        ("nul", Err(KeyError::Malformed { offset: 0 })),
         (r#"{"a":1,"b""#, Err(KeyError::Malformed { offset: 10 })),
         // An undecodable key stops the walk before a later repeat.
         (

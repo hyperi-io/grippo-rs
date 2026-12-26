@@ -24,11 +24,14 @@
 )]
 
 use grippo_testkit::corpus;
+#[path = "common/answers.rs"]
+mod answers;
 #[path = "common/instr.rs"]
 mod instr;
 
 use std::process::ExitCode;
 
+use answers::Answers;
 use grippo::format;
 use grippo::parse::{Fields, ParsePlan, ParseStatus};
 use grippo::scrub::Scrubber;
@@ -61,8 +64,46 @@ const ARMS: [(&str, bool, bool); 4] = [
     ("scrub_sized", true, true),
 ];
 
+/// The digest of every line's status and fields, parsed, and then scrubbed.
+const PARSED: u64 = 0x0164_199d_b664_864a;
+const SCRUBBED: u64 = 0x53c1_ed4c_1aa1_da4e;
+
+/// Holds the fields this arm makes of each line, so a sized arm gives what its bare arm gives.
+fn held(name: &str, scrubs: bool, through_sized: bool) {
+    let (plan, scrubber) = (plan(), Scrubber::bundled().unwrap());
+    let mut scratch = plan.scratch();
+    let (mut scrub_scratch, mut report) = (scrubber.scratch(), scrubber.report());
+    let mut answers = Answers::default();
+    for line in lines() {
+        let mut fields: Fields<'static> = Fields::new();
+        let mut parse = || plan.parse_with(line, &mut scratch, &mut fields).status();
+        let status = if through_sized {
+            sized(Work::Json, line.len(), parse)
+        } else {
+            parse()
+        };
+        if scrubs {
+            report.clear();
+            let mut scrub =
+                || scrubber.scrub_in_place_with(&mut fields, &mut scrub_scratch, &mut report);
+            if through_sized {
+                sized(Work::Scrub, line.len(), scrub);
+            } else {
+                scrub();
+            }
+        }
+        answers.add(format!("{status:?}").as_bytes());
+        for (field, v) in fields.iter() {
+            answers.add(field.as_bytes());
+            answers.add(&v.bytes);
+        }
+    }
+    answers.held(name, if scrubs { SCRUBBED } else { PARSED });
+}
+
 fn arm((name, scrubs, through_sized): (&'static str, bool, bool)) -> Arm {
     Arm::new(name, move || {
+        held(name, scrubs, through_sized);
         let recs = lines();
         let plan = plan();
         let mut scratch = plan.scratch();

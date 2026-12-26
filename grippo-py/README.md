@@ -27,14 +27,14 @@ grok.parse("Accepted password for root from 10.1.2.3 port 22")
 
 Time a call takes against Python's standard library doing the same job, on real logs.
 
-| Job | grippo takes |
+| Job | grippo runs |
 | --- | --- |
-| Grok patterns | 1.5x to 2.0x less time than `re` running the same regex |
-| Regex | 1.2x to 56x less time than `re` |
-| Word lists | 6.5x to 11x less time than a `re` alternation |
-| Web and syslog timestamps | 20x to 45x less time than `strptime` |
-| JSON field reads | 2.0x to 2.5x less time than `json.loads` |
-| CEL filters | about 5x less time than `json.loads` and Python code |
+| Grok patterns | Up to 7x faster on 4x less CPU than `re` running the same regex |
+| Regex | Up to 222x faster on 510x less CPU than `re` |
+| Word lists | Up to 17x faster on 18x less CPU than a `re` alternation |
+| Web and syslog timestamps | Up to 4x faster on 4x less CPU than `datetime.fromisoformat` on the text cut into ISO order |
+| JSON field reads | Up to 13x faster on 14x less CPU than `json.loads` |
+| CEL filters | Up to 80x faster on 78x less CPU than `json.loads` and Python code |
 
 See [the full table, the losses and how we ran it](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python.md#how-fast).
 

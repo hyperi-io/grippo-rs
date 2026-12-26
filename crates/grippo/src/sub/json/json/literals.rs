@@ -9,11 +9,11 @@
 //! Many `equals` rows over a record's fields: each path is read once, in one
 //! pass, and each path's rows are one hash lookup on the value found.
 
-#[cfg(feature = "json-compare-number")]
-use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::sub::core::lease::Lease;
+#[cfg(feature = "json-compare-number")]
+use crate::sub::core::number::number_form;
 
 use super::paths::{Kind, Paths, Raw, SLOTS, Slots};
 use crate::sub::json::path::Path;
@@ -61,6 +61,8 @@ pub struct LiteralRowSet {
     path_list: Box<[Path]>,
     /// Each path's rows, in the order of `paths`.
     by_path: Vec<Rows>,
+    /// Each path's lowest row, in the order of `paths`.
+    first_rows: Vec<usize>,
     len: usize,
 }
 
@@ -140,38 +142,6 @@ impl Rows {
     }
 }
 
-/// A number's text as `serde_json` prints it, the form a [`Compare::Number`]
-/// row compares in.
-///
-/// `1.50` is `1.5`, `1e2` is `100.0`, `-0` is `-0.0`, and a whole number that
-/// fits `i64` or `u64` is as written. A whole number past both prints as the
-/// nearest `f64`. Text that isn't a JSON number, or reads past `f64`, stays as
-/// written.
-///
-/// ```
-/// use grippo::json::number_form;
-///
-/// assert_eq!(number_form("1.50"), "1.5");
-/// assert_eq!(number_form("1e2"), "100.0");
-/// assert_eq!(number_form("-0"), "-0.0");
-/// assert_eq!(number_form("42"), "42");
-/// assert_eq!(number_form("1e400"), "1e400");
-/// ```
-#[cfg(feature = "json-compare-number")]
-#[must_use]
-pub fn number_form(text: &str) -> Cow<'_, str> {
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    let plain_integer = (1..=18).contains(&digits.len())
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && (digits == "0" || !digits.starts_with('0'))
-        && text != "-0";
-    if plain_integer {
-        return Cow::Borrowed(text);
-    }
-    text.parse::<serde_json::Number>()
-        .map_or(Cow::Borrowed(text), |number| Cow::Owned(number.to_string()))
-}
-
 impl LiteralRowSet {
     /// Indexes `rows`, each a path, a literal and how they compare. A row's
     /// id is its position in `rows`. Equal paths share one read.
@@ -182,14 +152,32 @@ impl LiteralRowSet {
         L: Into<Box<str>>,
     {
         let mut paths: Vec<Path> = Vec::new();
-        let mut by_path: Vec<Rows> = Vec::new();
-        let mut len = 0;
-        for (id, (path, literal, compare)) in rows.into_iter().enumerate() {
-            let at = paths.iter().position(|p| *p == path).unwrap_or_else(|| {
-                paths.push(path);
-                by_path.push(Rows::default());
+        let mut places: HashMap<Path, usize, ahash::RandomState> = HashMap::default();
+        let rows = rows.into_iter().map(|(path, literal, compare)| {
+            let at = *places.entry(path).or_insert_with_key(|path| {
+                paths.push(path.clone());
                 paths.len() - 1
             });
+            (at, literal, compare)
+        });
+        let rows: Vec<_> = rows.collect();
+        Self::placed(paths, rows)
+    }
+
+    /// [`LiteralRowSet::new`] of rows that each give their path's place in
+    /// `paths`, which holds each path once, in the order the rows first use them.
+    pub(crate) fn placed<L: Into<Box<str>>>(
+        paths: Vec<Path>,
+        rows: Vec<(usize, L, Compare)>,
+    ) -> Self {
+        let mut by_path: Vec<Rows> = Vec::with_capacity(paths.len());
+        let mut first_rows = Vec::with_capacity(paths.len());
+        let len = rows.len();
+        for (id, (at, literal, compare)) in rows.into_iter().enumerate() {
+            if at == by_path.len() {
+                by_path.push(Rows::default());
+                first_rows.push(id);
+            }
             let literal: Box<str> = literal.into();
             let rows = &mut by_path[at];
             let map = match compare {
@@ -203,14 +191,19 @@ impl LiteralRowSet {
                 }
             };
             map.entry(literal).or_default().push(id);
-            len = id + 1;
         }
         Self {
             path_list: paths.clone().into(),
             paths: Paths::new(paths),
             by_path,
+            first_rows,
             len,
         }
+    }
+
+    #[cfg(feature = "record")]
+    pub(crate) fn first_rows(&self) -> &[usize] {
+        &self.first_rows
     }
 
     /// The distinct paths the rows read, in the order
@@ -309,9 +302,9 @@ impl LiteralRowSet {
 
     /// The rows on the path at `path`, an index into [`LiteralRowSet::paths`],
     /// that `value` matches: `rows` called once per matching run of ids, each
-    /// in row order, with nothing allocated. A path whose rows share one
-    /// [`Compare`] gets at most one run. An index past the paths matches
-    /// nothing.
+    /// in row order. A path whose rows share one [`Compare`] gets at most one
+    /// run. An index past the paths matches nothing. Only a number that isn't a
+    /// plain integer allocates, on a path with a `Compare::Number` row.
     pub fn rows_for<'s>(&'s self, path: usize, value: Scalar<'_>, rows: impl FnMut(&'s [usize])) {
         if let Some(by_path) = self.by_path.get(path) {
             by_path.scalar_hits(value, rows);

@@ -21,9 +21,11 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
+use super::closed::Unread;
 use super::logfp::{RecordUnit, UnitOf};
-use super::walk::{Event, ValueKind, Values, recycle, surviving, unit_text};
+use super::walk::{Event, ValueKind, Values, surviving, unit_text};
 use super::{FindKind, Report, Scrub, ScrubScratch, Scrubber};
+use crate::sub::core::lease::recycle;
 
 impl Scrubber {
     /// [`Scrubber::scrub_value_with`] on buffers from [`Scrubber::with_buffers`].
@@ -40,10 +42,9 @@ impl Scrubber {
     /// scrubbed as any other. Any other key the text or PII layers change
     /// becomes what they write, its finds counted as a value's are. An object
     /// where two keys would become one, two holding a secret, one beside the
-    /// mask, or two the layers write alike, fails the whole value closed: it
-    /// becomes the mask, counted once as malformed, and its other finds
-    /// aren't counted. A key below a list or object replaced whole goes with
-    /// it and isn't read.
+    /// mask, or two the layers write alike, fails the whole value closed as
+    /// [`Scrubber::scrub_json_with`] does. A key below a list or object
+    /// replaced whole goes with it and isn't read.
     pub fn scrub_value_with(
         &self,
         value: &mut Value,
@@ -79,7 +80,7 @@ impl Scrubber {
     ) -> bool {
         let Some((edits, rekey)) = self.value_edits(value, reads, scratch, report) else {
             return self
-                .value_closed(report)
+                .value_closed(value, report)
                 .map(|mask| *value = mask)
                 .is_some();
         };
@@ -119,8 +120,8 @@ impl Scrubber {
     /// Each value of `root` the rules replace, by its index in [`events`]'
     /// walk, with its new bytes, in document order, and whether a key is
     /// renamed. `None`, with nothing counted, when two keys of an object
-    /// would become one. With a scope or an exception, keys are read once the
-    /// values are, so a key below a value replaced whole goes unread.
+    /// would become one. Every key is read first, and where one may mask, those the scope,
+    /// the exceptions and the values replaced whole leave are read again.
     fn value_edits(
         &self,
         root: &Value,
@@ -130,17 +131,14 @@ impl Scrubber {
     ) -> Option<(Vec<(usize, Vec<u8>)>, bool)> {
         self.counted(scratch, report, |scratch, report| {
             let mut edits: Vec<(usize, Vec<u8>)> = Vec::new();
-            let scoped = self.names_scoped();
             let mut names = self.take_names(scratch);
             let mut may_mask = false;
             let mut events = recycle(std::mem::take(&mut scratch.value_events));
             let mut todo = recycle(std::mem::take(&mut scratch.value_todo));
             let memo = &mut scratch.keys;
             fill_events(root, (&mut events, &mut todo), |key| {
-                if !scoped {
-                    names.push(key.as_bytes());
-                    may_mask = may_mask || self.key_may_mask(key.as_bytes(), memo);
-                }
+                names.push(key.as_bytes());
+                may_mask = may_mask || self.key_may_mask(key.as_bytes(), memo);
             });
             scratch.value_todo = recycle(todo);
             let mut observed = Vec::new();
@@ -152,7 +150,8 @@ impl Scrubber {
             debug_assert!(read.is_ok());
             // Keys below a value replaced whole go with it, so an observed
             // find is read again without them.
-            if scoped || (!observed.is_empty() && !edits.is_empty()) {
+            let found = held || may_mask || !observed.is_empty();
+            if found && self.names_scoped() || (!observed.is_empty() && !edits.is_empty()) {
                 observed.clear();
                 (held, may_mask) = self.read_keys_mask(&events, &edits, scratch, &mut observed);
             }
@@ -202,11 +201,9 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<String> {
-        if self.names_scoped() {
-            let full: Vec<&str> = path.iter().map(|k| &**k).chain([key]).collect();
-            if !self.reads_name(&full) {
-                return None;
-            }
+        let full = || -> Vec<&str> { path.iter().map(|k| &**k).chain([key]).collect() };
+        if self.names_scoped() && !self.reads_name(&full()) {
+            return None;
         }
         if self.value_key_holds_secret(key, scratch) {
             report.add_n(self.compiled().rules.len(), FindKind::Malformed, 1);
@@ -283,17 +280,14 @@ impl Scrubber {
         key != self.pair_token && self.holds_secret(key.as_bytes(), scratch)
     }
 
-    /// Counts a value failing closed as one malformed find: the mask it
-    /// becomes, `None` under observe.
+    /// `value` failing closed as its JSON does in [`Scrubber::scrub_json_with`],
+    /// `None` under observe.
     #[cold]
-    fn value_closed(&self, report: &mut Report) -> Option<Value> {
-        self.own(report);
-        report.add_n(self.compiled().rules.len(), FindKind::Malformed, 1);
-        if self.redactor.observes() {
-            return None;
-        }
-        report.set_changed();
-        Some(Value::String(self.pair_token.clone()))
+    fn value_closed(&self, value: &Value, report: &mut Report) -> Option<Value> {
+        let (json, mut out) = (value.to_string(), Vec::new());
+        let closed = self.fail_closed(Unread::Json, json.as_bytes(), report, &mut out);
+        let mask = |_| Value::String(self.pair_token.clone());
+        closed.then(|| serde_json::from_slice(&out).unwrap_or_else(mask))
     }
 
     /// Renames each key of `root` that [`Scrubber::count_renames`] counted,
@@ -324,9 +318,7 @@ impl Scrubber {
                     // A member's path keeps the key it had, as count_renames read it.
                     let mut was: HashMap<String, String> = HashMap::new();
                     for (new, value, old) in moved {
-                        if self.names_scoped() {
-                            was.insert(new.clone(), old);
-                        }
+                        was.insert(new.clone(), old);
                         map.insert(new, value);
                     }
                     todo.extend(map.iter_mut().map(|(k, c)| {
@@ -389,15 +381,13 @@ impl Scrub for Value {
     ) -> Result<Option<Self>, Infallible> {
         let Some((edits, rekey)) = scrubber.value_edits(self, &ValueReads::NONE, scratch, report)
         else {
-            return Ok(scrubber.value_closed(report));
+            return Ok(scrubber.value_closed(self, report));
         };
         if edits.is_empty() && !rekey {
             return Ok(None);
         }
         let mut copy = self.clone();
-        if !edits.is_empty() {
-            replace(&mut copy, &edits);
-        }
+        replace(&mut copy, &edits);
         let rekeyed = rekey && scrubber.rename_keys(&mut copy, scratch);
         Ok((!edits.is_empty() || rekeyed).then_some(copy))
     }
@@ -436,11 +426,8 @@ fn fill_events<'a>(
             }
             Value::Object(map) => {
                 map.keys().for_each(|k| key(k));
-                todo.extend(
-                    map.iter()
-                        .rev()
-                        .map(|(k, c)| (c, depth + 1, Some(k.as_str()))),
-                );
+                let members = map.iter().rev();
+                todo.extend(members.map(|(k, c)| (c, depth + 1, Some(k.as_str()))));
                 ValueKind::Map
             }
         };
@@ -455,10 +442,9 @@ fn replace(root: &mut Value, edits: &[(usize, Vec<u8>)]) {
     let mut next = edits.iter().peekable();
     let mut index = 0;
     let mut todo: Vec<&mut Value> = vec![root];
-    while let Some(node) = todo.pop() {
-        let Some((at, out)) = next.peek() else {
-            break;
-        };
+    while let Some(&(at, out)) = next.peek()
+        && let Some(node) = todo.pop()
+    {
         if *at == index {
             index += values_in(node);
             *node = Value::String(String::from_utf8_lossy(out).into_owned());

@@ -26,14 +26,15 @@ use std::collections::HashSet;
 use std::iter::once;
 use std::ops::{ControlFlow, Range};
 
-use memchr::memchr3;
-
 use super::{KeyPath as Path, KeyVisit, Kind, Miss, Node, Reads, Record, Walk, Wanted};
+use crate::sub::core::UTF8_BOM;
+use crate::sub::core::path::index;
+use crate::sub::core::space::{json_space, skip_space};
 use crate::sub::record::xml::Keyed;
 use crate::sub::record::xml::paths::{
-    Malformed, Passed, TagPart, ascii_label, attribute_special, close_tag, decode_attribute,
-    decode_text, equal_decoded, find_byte, local_name, markup, name_end, pass, pass_from, prolog,
-    tag_end, tag_part, utf8_label,
+    Malformed, Passed, TagPart, ascii_label, close_tag, decode_attribute, decode_text,
+    decoded_attribute, decoded_text, equal_decoded, find_byte, local_name, markup, name_end, pass,
+    pass_from, prolog, tag_end, tag_part, utf8_label,
 };
 
 /// The deepest element [`Record::text`] writes as JSON.
@@ -41,6 +42,10 @@ const MAX_JSON_DEPTH: usize = 128;
 
 /// The attributes of one tag checked for a repeat by a scan of a list.
 const SCAN_ATTRIBUTES: usize = 16;
+
+/// The paths of one element whose child is looked up by a scan. More are kept
+/// in the order of their next step's name.
+const SCAN_PATHS: usize = 16;
 
 /// Raw XML bytes, read as a record.
 ///
@@ -68,8 +73,13 @@ pub struct XmlAt(Place);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Place {
-    /// An element: its `<`, and the offset past its start tag.
-    Element { lt: usize, content: usize },
+    /// An element: its `<`, the offset past its start tag, and what names it
+    /// and the elements in it.
+    Element {
+        lt: usize,
+        content: usize,
+        above: Above,
+    },
     /// An attribute's value, between its quotes.
     Attribute { start: usize, end: usize },
     /// Text beside a child element up to the next tag, its CDATA, comments
@@ -81,6 +91,16 @@ enum Place {
     /// A processing instruction's data, past its target, up to `?>`.
     Instruction { start: usize, end: usize },
 }
+
+/// A keyed rule whose path starts with the local names above an element, and
+/// how many names those are, so the rules that can name the element or one in
+/// it are found with no walk back to the root. `None` where no rule can, and
+/// no rule past the first 65,536 does.
+type Above = Option<(u16, u16)>;
+
+/// An open element: its name, its slot in the list of parents, its `<`, and
+/// what is above it.
+type Open = (Range<usize>, usize, usize, Above);
 
 /// One step of a path.
 enum Step<'k> {
@@ -99,8 +119,8 @@ enum Select<'k> {
 /// A value as the record reads it.
 enum Content<'a> {
     Text(Cow<'a, str>),
-    /// An element with child elements, by its `<`.
-    Element(usize),
+    /// An element with child elements, by its `<` and what is above it.
+    Element(usize, Above),
 }
 
 /// How an edit is written over its span.
@@ -130,7 +150,9 @@ impl<'a> Xml<'a> {
     /// The record with each element a rule names keyed by its attribute's
     /// value, when that value isn't blank, and that attribute left out of
     /// the walk and of the element's JSON. A step reaches the element by
-    /// that value or by its local name. The first rule for a path applies.
+    /// that value or by its local name. A step that also spells an attribute
+    /// or an index, `@id` or `a[1]`, tries that first. The first rule for a
+    /// path applies.
     ///
     /// ```
     /// use grippo::record::{Miss, Record, Xml};
@@ -151,26 +173,41 @@ impl<'a> Xml<'a> {
         }
     }
 
-    /// The name a keyed rule gives the element at `lt`, below the elements
-    /// whose local names are `names`, root first, and the span of the
-    /// attribute value that names it.
-    fn keyed_name<'n>(
-        self,
-        names: &(impl Iterator<Item = &'n [u8]> + Clone),
-        lt: usize,
-    ) -> Result<Option<(Cow<'a, str>, Range<usize>)>, Malformed>
-    where
-        'a: 'n,
-    {
+    /// What is above the root element.
+    const fn top(self) -> Above {
         if self.keyed.is_empty() {
-            return Ok(None);
+            None
+        } else {
+            Some((0, 0))
         }
+    }
+
+    /// What is above the children of the element named `qname`.
+    fn below(self, above: Above, qname: &[u8]) -> Above {
+        let (rule, depth) = above?;
+        let held = self.keyed.get(usize::from(rule))?;
+        let local = local_name(qname);
+        let mut rules = self.keyed.iter();
+        let rule = rules.position(|r| r.follows(held, depth.into(), local).is_some())?;
+        Some((u16::try_from(rule).ok()?, depth.checked_add(1)?))
+    }
+
+    /// The name a keyed rule gives the element at `lt`, and the span of the
+    /// attribute value that names it.
+    fn keyed_name(
+        self,
+        above: Above,
+        lt: usize,
+    ) -> Result<Option<(Cow<'a, str>, Range<usize>)>, Malformed> {
+        let held =
+            above.and_then(|(rule, depth)| Some((self.keyed.get(usize::from(rule))?, depth)));
+        let Some((held, depth)) = held else {
+            return Ok(None);
+        };
         let doc = self.bytes;
         let local = local_name(&doc[lt + 1..name_end(doc, lt + 1)?]);
-        let rule = self
-            .keyed
-            .iter()
-            .find(|r| r.applies(names.clone().chain(once(local))));
+        let mut rules = self.keyed.iter();
+        let rule = rules.find(|r| r.follows(held, depth.into(), local) == Some(true));
         let Some(rule) = rule else {
             return Ok(None);
         };
@@ -178,7 +215,7 @@ impl<'a> Xml<'a> {
             return Ok(None);
         };
         let value = attribute_text(&doc[range.clone()])?;
-        Ok((!value.trim_ascii().is_empty()).then_some((value, range)))
+        Ok((!blank(value.as_bytes())).then_some((value, range)))
     }
 
     /// Calls `visit` with the record's one root member, the root element by
@@ -188,10 +225,7 @@ impl<'a> Xml<'a> {
         let lt = prolog(doc).map_err(malformed)?;
         self.element(lt).map_err(malformed)?;
         let name = &doc[lt + 1..name_end(doc, lt + 1).map_err(malformed)?];
-        let key = match self
-            .keyed_name(&std::iter::empty::<&[u8]>(), lt)
-            .map_err(malformed)?
-        {
+        let key = match self.keyed_name(self.top(), lt).map_err(malformed)? {
             Some((keyed, _)) => keyed,
             None => Cow::Borrowed(utf8(local_name(name)).map_err(malformed)?),
         };
@@ -199,64 +233,27 @@ impl<'a> Xml<'a> {
         Ok(())
     }
 
-    /// The local names of the elements holding the one at `lt`, root first,
-    /// or none when there are no keyed rules to need them.
-    fn ancestors(self, lt: usize) -> Result<Vec<&'a [u8]>, Malformed> {
-        let doc = self.bytes;
-        let mut open: Vec<&'a [u8]> = Vec::new();
-        if self.keyed.is_empty() {
-            return Ok(open);
-        }
-        let mut at = prolog(doc)?;
-        loop {
-            if at == lt {
-                return Ok(open.into_iter().map(local_name).collect());
-            }
-            let end = name_end(doc, at + 1)?;
-            let (content, closed) = tag_end(doc, end)?;
-            if !closed {
-                open.push(&doc[at + 1..end]);
-            }
-            at = content;
-            loop {
-                let Some(qname) = open.last() else {
-                    return Err(Malformed);
-                };
-                let next = find_byte(doc, at, b'<')?;
-                match doc.get(next + 1) {
-                    Some(b'/') => {
-                        at = close_tag(doc, next, qname)?;
-                        open.pop();
-                    }
-                    Some(b'!' | b'?') => at = markup(doc, next)?.0,
-                    Some(_) => {
-                        at = next;
-                        break;
-                    }
-                    None => return Err(Malformed),
-                }
-            }
-        }
-    }
-
     /// Writes the record to `out` with each value in `edits` replaced by the
     /// bytes given for it, escaped as element text or for the attribute's
     /// quote, invalid UTF-8 and characters XML can't hold as U+FFFD. A
     /// comment or processing instruction takes the bytes as they are, with a
-    /// space breaking each `--` or `?>` that would end it.
+    /// space breaking each `--` or `?>` that would end it. Where the document
+    /// declares US-ASCII, ISO-8859-1 or windows-1252, a character past ASCII
+    /// is written as its reference.
     ///
     /// An element with child elements keeps its name and namespace
     /// declarations and loses its other attributes and its children: the
     /// text is its only content. A self-closed element gets a close tag.
     /// Each `At` is from this record, in any order, none inside another but
     /// a comment or instruction inside text written back, which goes with
-    /// that text, and an attribute of an element written as its text alone,
-    /// which goes with that element.
+    /// that text, and an attribute, comment or instruction anywhere inside an
+    /// element written as its text alone, which goes with that element.
     ///
     /// # Errors
     ///
-    /// [`Miss::Malformed`] when an `At` isn't from this record or two
-    /// overlap, with `out` left as it was.
+    /// [`Miss::Malformed`] when an `At` isn't from this record, two overlap, or
+    /// a comment or instruction would hold a character the document's declared
+    /// encoding can't, with `out` left as it was.
     pub fn splice_text<B: AsRef<[u8]>>(
         self,
         edits: &[(XmlAt, B)],
@@ -275,6 +272,7 @@ impl<'a> Xml<'a> {
         out: &mut Vec<u8>,
     ) -> Result<(), Malformed> {
         let doc = self.bytes;
+        let ascii = ascii_declared(doc);
         let mut plans = edits
             .iter()
             .enumerate()
@@ -303,15 +301,15 @@ impl<'a> Xml<'a> {
             }
             last = Some(span.clone());
             out.extend_from_slice(&doc[copied..span.start]);
-            let value = edits[i].1.as_ref();
+            let (value, wrote) = (edits[i].1.as_ref(), out.len());
             match write {
-                Write::Attribute(quote) => push_escaped(out, value, Some(quote)),
-                Write::Text => push_escaped(out, value, None),
+                Write::Attribute(quote) => push_escaped(out, value, Some(quote), ascii),
+                Write::Text => push_escaped(out, value, None, ascii),
                 Write::Comment => push_markup(out, value, *b"--"),
                 Write::Instruction => push_markup(out, value, *b"?>"),
                 Write::Opened(qname) => {
                     out.push(b'>');
-                    push_escaped(out, value, None);
+                    push_escaped(out, value, None, ascii);
                     push_close(out, &doc[qname]);
                 }
                 Write::Element(qname) => {
@@ -323,9 +321,13 @@ impl<'a> Xml<'a> {
                         }
                     }
                     out.push(b'>');
-                    push_escaped(out, value, None);
+                    push_escaped(out, value, None, ascii);
                     push_close(out, &doc[qname]);
                 }
+            }
+            // No reference spells a character in a comment or an instruction.
+            if ascii && !out[wrote..].is_ascii() {
+                return Err(Malformed);
             }
             copied = span.end;
         }
@@ -354,10 +356,7 @@ impl<'a> Xml<'a> {
         let mut kept = Vec::new();
         while let TagPart::Attribute(a) = tag_part(doc, &mut part).map_err(malformed)? {
             if !declaration(&doc[a.name.clone()]) {
-                kept.push(XmlAt(Place::Attribute {
-                    start: a.value.start,
-                    end: a.value.end,
-                }));
+                kept.push(attribute_at(&a.value));
             }
         }
         Ok(kept)
@@ -378,7 +377,7 @@ impl<'a> Xml<'a> {
                 }
                 Ok((start..end, Write::Attribute(quote)))
             }
-            Place::Element { lt, content } => {
+            Place::Element { lt, content, .. } => {
                 let qname = self.qname(lt, content)?;
                 if self_closed(doc, content) {
                     return Ok((content - 2..content, Write::Opened(qname)));
@@ -390,9 +389,22 @@ impl<'a> Xml<'a> {
                     Ok((content..passed.end, Write::Text))
                 }
             }
-            Place::Text { start, end } => Ok((within(doc, start, end)?, Write::Text)),
-            Place::Comment { start, end } => Ok((within(doc, start, end)?, Write::Comment)),
-            Place::Instruction { start, end } => Ok((within(doc, start, end)?, Write::Instruction)),
+            Place::Text { start, end } => {
+                let before = doc.get(..start).ok_or(Malformed)?;
+                decode_text(doc.get(start..end).ok_or(Malformed)?, |_| {})?;
+                if !before.ends_with(b">") || doc.get(end) != Some(&b'<') {
+                    return Err(Malformed);
+                }
+                Ok((start..end, Write::Text))
+            }
+            Place::Comment { start, end } => {
+                markup_held(doc, b"<!--", start, at.0)?;
+                Ok((start..end, Write::Comment))
+            }
+            Place::Instruction { start, end } => {
+                markup_held(doc, b"<?", start, at.0)?;
+                Ok((start..end, Write::Instruction))
+            }
         }
     }
 
@@ -410,11 +422,12 @@ impl<'a> Xml<'a> {
         Ok(qname)
     }
 
-    /// The element whose `<` is at `lt`.
+    /// The root element, whose `<` is at `lt`.
     fn element(self, lt: usize) -> Result<XmlAt, Malformed> {
         let end = name_end(self.bytes, lt + 1)?;
         let (content, _) = tag_end(self.bytes, end)?;
-        Ok(XmlAt(Place::Element { lt, content }))
+        let above = self.top();
+        Ok(XmlAt(Place::Element { lt, content, above }))
     }
 
     /// Whether the element at `lt`, the `n`th with its name among its
@@ -447,21 +460,18 @@ impl<'a> Xml<'a> {
     }
 
     /// The child of the element at `lt` that `local` and `select` take.
-    /// `names` are the local names down to that element, when keyed rules
-    /// need them.
     fn child(
         self,
-        lt: usize,
-        content: usize,
+        (lt, content, above): (usize, usize, Above),
         local: &str,
         select: &Select<'_>,
-        names: &[&[u8]],
     ) -> Result<XmlAt, Miss> {
         let doc = self.bytes;
         if self_closed(doc, content) {
             return Err(Miss::WrongParentType);
         }
         let name = &doc[lt + 1..name_end(doc, lt + 1).map_err(malformed)?];
+        let above = self.below(above, name);
         let mut n = 0;
         let mut children = false;
         let mut at = content;
@@ -482,12 +492,13 @@ impl<'a> Xml<'a> {
                     children = true;
                     let end = name_end(doc, next + 1).map_err(malformed)?;
                     let (inner, closed) = tag_end(doc, end).map_err(malformed)?;
-                    if self.named(names, next, local).map_err(malformed)?
+                    if self.named(above, next, local).map_err(malformed)?
                         && self.selects(next, select, &mut n).map_err(malformed)?
                     {
                         return Ok(XmlAt(Place::Element {
                             lt: next,
                             content: inner,
+                            above,
                         }));
                     }
                     at = if closed {
@@ -503,51 +514,42 @@ impl<'a> Xml<'a> {
         }
     }
 
-    /// The value `path` reaches from `at`, below the elements whose local
-    /// names are `names`, root first.
-    fn descend<K: AsRef<str>>(
-        self,
-        mut at: XmlAt,
-        mut names: Vec<&'a [u8]>,
-        path: &[K],
-    ) -> Result<XmlAt, Miss> {
-        for key in path {
-            let Place::Element { lt, content } = at.0 else {
+    /// The value `path` reaches from `at`.
+    fn descend<K: AsRef<str>>(self, mut at: XmlAt, path: &[K]) -> Result<XmlAt, Miss> {
+        for key in path.iter().map(AsRef::as_ref) {
+            let Place::Element { lt, content, above } = at.0 else {
                 return Err(Miss::WrongParentType);
             };
-            at = match step(key.as_ref()) {
+            let within = (lt, content, above);
+            let found = match step(key) {
                 Step::Attribute(name) => {
-                    if self.qname(lt, content).is_err() {
-                        return Err(Miss::Malformed);
-                    }
                     let range = self.attribute(lt, name).map_err(malformed)?;
-                    let range = range.ok_or(Miss::MissingField)?;
-                    XmlAt(Place::Attribute {
-                        start: range.start,
-                        end: range.end,
-                    })
+                    range.map(|r| attribute_at(&r)).ok_or(Miss::MissingField)
                 }
-                Step::Child(local, select) => {
-                    if !self.keyed.is_empty() {
-                        let doc = self.bytes;
-                        let end = name_end(doc, lt + 1).map_err(malformed)?;
-                        names.push(local_name(&doc[lt + 1..end]));
-                    }
-                    self.child(lt, content, local, &select, &names)?
+                Step::Child(local, select) => self.child(within, local, &select),
+            };
+            at = match found {
+                Err(Miss::MissingField) if above.is_some() && key.contains(['@', '[']) => {
+                    let keyed = self.child(within, key, &Select::Nth(0));
+                    keyed.map_err(|miss| match miss {
+                        Miss::WrongParentType => Miss::MissingField,
+                        miss => miss,
+                    })?
                 }
+                found => found?,
             };
         }
         Ok(at)
     }
 
     /// Whether a step's `local` name takes the element at `lt`, by its local
-    /// name or by the name a keyed rule gives it below `names`.
-    fn named(self, names: &[&[u8]], lt: usize, local: &str) -> Result<bool, Malformed> {
+    /// name or by the name a keyed rule gives it.
+    fn named(self, above: Above, lt: usize, local: &str) -> Result<bool, Malformed> {
         let doc = self.bytes;
         if local_name(&doc[lt + 1..name_end(doc, lt + 1)?]) == local.as_bytes() {
             return Ok(true);
         }
-        let keyed = self.keyed_name(&names.iter().copied(), lt)?;
+        let keyed = self.keyed_name(above, lt)?;
         Ok(keyed.is_some_and(|(name, _)| name == local))
     }
 
@@ -559,14 +561,14 @@ impl<'a> Xml<'a> {
             Place::Attribute { start, end } => {
                 attribute_text(doc.get(start..end).ok_or(Malformed)?).map(Content::Text)
             }
-            Place::Element { lt, content } => {
+            Place::Element { lt, content, above } => {
                 let qname = self.qname(lt, content)?;
                 if self_closed(doc, content) {
                     return Ok(Content::Text(Cow::Borrowed("")));
                 }
                 let Passed { end, child, .. } = pass(doc, content, Some(&doc[qname]), true)?;
                 if child {
-                    Ok(Content::Element(lt))
+                    Ok(Content::Element(lt, above))
                 } else {
                     element_text(&doc[content..end]).map(Content::Text)
                 }
@@ -584,7 +586,7 @@ impl<'a> Xml<'a> {
     /// with child elements is an object, and anything else a string.
     fn kind_at(self, at: XmlAt) -> Result<Kind, Malformed> {
         let doc = self.bytes;
-        let Place::Element { lt, content } = at.0 else {
+        let Place::Element { lt, content, .. } = at.0 else {
             return Ok(Kind::Str);
         };
         let qname = self.qname(lt, content)?;
@@ -648,7 +650,7 @@ impl<'a> Xml<'a> {
                     return Ok(true);
                 };
                 let next = find_byte(doc, at, b'<')?;
-                *text |= !doc[at..next].iter().all(u8::is_ascii_whitespace);
+                *text |= !blank(&doc[at..next]);
                 match doc.get(next + 1) {
                     Some(b'/') => {
                         if *child && *text {
@@ -675,13 +677,12 @@ impl<'a> Xml<'a> {
     /// The element at `lt` as JSON, and the offset past it: attributes as
     /// `@name`, child elements by local name, a repeated name as a list, and
     /// text as a string, or as `#text` beside attributes when it isn't empty.
-    /// Text beside child elements is left out. `names` are the local names
-    /// of the elements holding it, root first, when keyed rules need them.
+    /// Text beside child elements is left out, unread.
     fn json(
         self,
         lt: usize,
         depth: usize,
-        names: &mut Vec<&'a [u8]>,
+        above: Above,
     ) -> Result<(serde_json::Value, usize), Malformed> {
         use serde_json::{Map, Value as Json};
 
@@ -690,7 +691,8 @@ impl<'a> Xml<'a> {
         }
         let doc = self.bytes;
         let qname = lt + 1..name_end(doc, lt + 1)?;
-        let named_by = self.keyed_name(&names.iter().copied(), lt)?;
+        let named_by = self.keyed_name(above, lt)?;
+        let above = self.below(above, &doc[qname.clone()]);
         let named_by = named_by.map(|(_, span)| span.start);
         let mut map = Map::new();
         let mut at = qname.end;
@@ -721,16 +723,10 @@ impl<'a> Xml<'a> {
         }
         let mut children = false;
         let mut at = content;
-        if !self.keyed.is_empty() {
-            names.push(local_name(&doc[qname.clone()]));
-        }
         loop {
             let next = find_byte(doc, at, b'<')?;
             match doc.get(next + 1) {
                 Some(b'/') => {
-                    if !self.keyed.is_empty() {
-                        names.pop();
-                    }
                     let after = close_tag(doc, next, &doc[qname])?;
                     let value = if children {
                         Json::Object(map)
@@ -743,11 +739,11 @@ impl<'a> Xml<'a> {
                 Some(_) => {
                     children = true;
                     let end = name_end(doc, next + 1)?;
-                    let key = match self.keyed_name(&names.iter().copied(), next)? {
+                    let key = match self.keyed_name(above, next)? {
                         Some((name, _)) => name.into_owned(),
                         None => utf8(local_name(&doc[next + 1..end]))?.to_owned(),
                     };
-                    let (value, after) = self.json(next, depth + 1, names)?;
+                    let (value, after) = self.json(next, depth + 1, above)?;
                     match map.get_mut(&key) {
                         Some(Json::Array(list)) => list.push(value),
                         Some(first) => {
@@ -804,25 +800,28 @@ impl<'a> Record<'a> for Xml<'a> {
         };
         let lt = prolog(self.bytes).map_err(malformed)?;
         let root = self.element(lt).map_err(malformed)?;
-        let Step::Child(local, select) = step(first.as_ref()) else {
-            return Err(Miss::MissingRoot);
+        let (key, top) = (first.as_ref(), self.top());
+        let taken = match step(key) {
+            Step::Child(local, select) => self
+                .named(top, lt, local)
+                .and_then(|named| Ok(named && self.selects(lt, &select, &mut 0)?)),
+            Step::Attribute(_) => Ok(false),
         };
-        if !self.named(&[], lt, local).map_err(malformed)?
-            || !self.selects(lt, &select, &mut 0).map_err(malformed)?
-        {
+        let taken = taken
+            .and_then(|taken| Ok(taken || (!self.keyed.is_empty() && self.named(top, lt, key)?)));
+        if !taken.map_err(malformed)? {
             return Err(Miss::MissingRoot);
         }
-        self.descend(root, Vec::new(), rest)
+        self.descend(root, rest)
     }
 
     fn find_below<K: AsRef<str>>(self, at: XmlAt, path: &[K]) -> Result<XmlAt, Miss> {
-        let names = match at.0 {
-            Place::Element { lt, .. } if !path.is_empty() => {
-                self.ancestors(lt).map_err(malformed)?
-            }
-            _ => Vec::new(),
-        };
-        self.descend(at, names, path)
+        if let Place::Element { lt, content, .. } = at.0
+            && !path.is_empty()
+        {
+            self.qname(lt, content).map_err(malformed)?;
+        }
+        self.descend(at, path)
     }
 
     fn kind(self, at: XmlAt) -> Result<Kind, Miss> {
@@ -849,9 +848,8 @@ impl<'a> Record<'a> for Xml<'a> {
     fn text(self, at: XmlAt) -> Result<Cow<'a, str>, Miss> {
         match self.value(at).map_err(malformed)? {
             Content::Text(text) => Ok(text),
-            Content::Element(lt) => {
-                let mut names = self.ancestors(lt).map_err(malformed)?;
-                let (json, _) = self.json(lt, 0, &mut names).map_err(malformed)?;
+            Content::Element(lt, above) => {
+                let (json, _) = self.json(lt, 0, above).map_err(malformed)?;
                 Ok(Cow::Owned(json.to_string()))
             }
         }
@@ -888,6 +886,17 @@ impl<'a> Walk<'a> for Xml<'a> {
         self.walk_names(visit, Some((&literal, &context)))
     }
 
+    /// A reference or a CDATA section can write the first byte too.
+    fn may_open_json(self, at: XmlAt) -> bool {
+        let (Place::Element { content: start, .. }
+        | Place::Attribute { start, .. }
+        | Place::Text { start, .. }
+        | Place::Comment { start, .. }
+        | Place::Instruction { start, .. }) = at.0;
+        let first = self.bytes.get(skip_space(self.bytes, start));
+        matches!(first, Some(b'{' | b'[' | b'&' | b'<'))
+    }
+
     fn mixed_text(self, at: XmlAt) -> bool {
         matches!(at.0, Place::Text { .. })
     }
@@ -908,9 +917,7 @@ impl<'a> Walk<'a> for Xml<'a> {
         let doc = self.bytes;
         let end = match before.0 {
             Place::Text { end, .. } => Ok(end),
-            Place::Element { content, .. } if doc.get(content.saturating_sub(2)) == Some(&b'/') => {
-                Ok(content)
-            }
+            Place::Element { content, .. } if self_closed(doc, content) => Ok(content),
             Place::Element { content, .. } => pass(doc, content, None, false).map(|p| p.end),
             _ => Err(Malformed),
         };
@@ -933,7 +940,7 @@ impl<'a> Walk<'a> for Xml<'a> {
     /// instructions are walked beside the layer.
     fn mount_bytes(self, at: XmlAt) -> Result<Cow<'a, [u8]>, Miss> {
         let whole = match self.value(at) {
-            Ok(Content::Element(lt)) => self.json_whole(lt).unwrap_or(false),
+            Ok(Content::Element(lt, _)) => self.json_whole(lt).unwrap_or(false),
             Ok(Content::Text(_)) => true,
             Err(_) => false,
         };
@@ -966,31 +973,29 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
         parts.map(|(_, values)| values),
     );
     let doc = text.as_bytes();
-    // Each open element: its name, its slot in `parents`, and its `<`.
-    let mut open: Vec<(Range<usize>, usize, usize)> = Vec::new();
-    let keys = RefCell::new(OpenKeys::default());
+    let mut open: Vec<Open> = Vec::new();
+    // Right in the second pass alone, which knows the parents.
+    let mut above = xml.top();
+    let keys = Keys::default();
     let mut names = TagNames::default();
     let mut opened = 0;
     // Where the text beside a child element the walk is in began.
     let mut run: Option<usize> = None;
     let mut at = prolog(doc)?;
-    let bom = 3 * usize::from(doc.starts_with(b"\xEF\xBB\xBF"));
+    let bom = 3 * usize::from(doc.starts_with(UTF8_BOM));
     outside(doc, bom, Some(bom), &mut visit, parts)?;
     loop {
         let lt = at;
         let qname = lt + 1..name_end(doc, lt + 1)?;
-        // Built when a name's path is read, so a walk that reads none builds nothing.
-        let keys_in;
-        let element: Path<'_> = if parts.is_some() {
-            keys_in =
-                |visit: KeyVisit<'_>| keys_of(xml, text, &open, (lt, qname.clone()), &keys, visit);
-            &keys_in
-        } else {
-            &no_keys
-        };
-        name_parts(parts, &doc[qname.clone()], element);
         let slot = opened;
         opened += 1;
+        let own: Open = (qname.clone(), slot, lt, above);
+        // Reads nothing until a name's path is read.
+        let element: Path<'_> =
+            &|visit| keys_of(xml, text, open.iter().chain(once(&own)), &keys, visit);
+        if parts.is_some() {
+            name_parts(parts, &doc[qname.clone()], element);
+        }
         let mut part = qname.end;
         let (content, closed) = loop {
             match tag_part(doc, &mut part)? {
@@ -1008,7 +1013,7 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
         names.clear();
         match visit.as_deref_mut() {
             None => {
-                if let Some(&(_, parent, _)) = open.last() {
+                if let Some(&(_, parent, ..)) = open.last() {
                     parents[parent] = true;
                 }
                 parents.push(false);
@@ -1020,8 +1025,7 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
                 } else {
                     Kind::Str
                 };
-                let above = open.iter().map(|(q, ..)| local_name(&doc[q.clone()]));
-                let (key, named_by) = match xml.keyed_name(&above, lt)? {
+                let (key, named_by) = match xml.keyed_name(above, lt)? {
                     Some((name, span)) => (name, Some(attribute_at(&span))),
                     None => (Cow::Borrowed(local(text, qname.clone())), None),
                 };
@@ -1029,7 +1033,7 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
                     depth,
                     key: Some(key),
                     kind,
-                    at: XmlAt(Place::Element { lt, content }),
+                    at: XmlAt(Place::Element { lt, content, above }),
                     key_is_value: named_by.is_some(),
                     key_at: named_by,
                 });
@@ -1051,12 +1055,15 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
             }
         }
         if !closed {
-            open.push((qname, slot, lt));
+            if parents.get(slot) == Some(&true) {
+                above = xml.below(above, &doc[qname]);
+            }
+            open.push(own);
         }
         at = content;
         // Content up to the next element's start, closing elements on the way.
         loop {
-            let Some((qname, slot, _)) = open.last().cloned() else {
+            let Some(&(ref qname, slot, _, outer)) = open.last() else {
                 let end = outside(doc, at, None, &mut visit, parts)?;
                 return if end == doc.len() {
                     Ok(())
@@ -1064,7 +1071,7 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
                     Err(Malformed)
                 };
             };
-            let depth = open.len();
+            let (depth, qname) = (open.len(), &doc[qname.clone()]);
             let children = parents.get(slot).copied().unwrap_or(false);
             let next = find_byte(doc, at, b'<')?;
             match visit.as_deref_mut() {
@@ -1086,17 +1093,15 @@ fn scan<'a, F: FnMut(Node<'a, XmlAt>)>(
             }
             match doc.get(next + 1) {
                 Some(b'/') => {
-                    at = close_tag(doc, next, &doc[qname])?;
+                    at = close_tag(doc, next, qname)?;
                     open.pop();
-                    if parts.is_some() {
-                        keys.borrow_mut().above.truncate(open.len());
-                    }
+                    above = outer;
                 }
                 Some(b'!' | b'?') => {
                     let (after, cdata) = markup(doc, next)?;
                     reserved(doc, next, after, None)?;
                     let pi = |visit: KeyVisit<'_>| {
-                        ancestors_of(xml, text, &open, &keys, visit)?;
+                        keys_of(xml, text, open.iter(), &keys, visit)?;
                         visit("#pi")
                     };
                     target_part(parts, doc, (next, after), &pi);
@@ -1163,9 +1168,7 @@ fn outside<'a, F: FnMut(Node<'a, XmlAt>)>(
     parts: Option<&dyn Fn(&[u8], Path<'_>)>,
 ) -> Result<usize, Malformed> {
     loop {
-        while let Some(b' ' | b'\t' | b'\n' | b'\r') = doc.get(at) {
-            at += 1;
-        }
+        at = skip_space(doc, at);
         let rest = doc.get(at..).ok_or(Malformed)?;
         if !(rest.starts_with(b"<?") || rest.starts_with(b"<!--")) {
             return Ok(at);
@@ -1189,7 +1192,7 @@ fn target(doc: &[u8], lt: usize, after: usize) -> Option<&[u8]> {
         return None;
     }
     let data = doc.get(lt + 2..after.checked_sub(2)?)?;
-    let end = data.iter().position(u8::is_ascii_whitespace);
+    let end = data.iter().position(|&b| json_space(b));
     Some(end.map_or(data, |n| &data[..n]))
 }
 
@@ -1257,54 +1260,37 @@ fn name_parts(parts: Option<&dyn Fn(&[u8], Path<'_>)>, qname: &[u8], path: Path<
     }
 }
 
-/// The path of a name nobody reads.
-const fn no_keys(_: KeyVisit<'_>) -> ControlFlow<()> {
-    ControlFlow::Continue(())
-}
+/// The keys [`scan`] read for a name's path, root first, each with its
+/// element's `<` and what is above that element's children.
+type Keys<'a> = RefCell<Vec<(usize, Cow<'a, str>, Above)>>;
 
-/// The keys [`scan`] read for a name's path, kept while their elements stay open.
-#[derive(Default)]
-struct OpenKeys<'a> {
-    /// The keys of the first open elements, root first.
-    above: Vec<Cow<'a, str>>,
-    /// The key of the element that opens at the offset, once read.
-    own: Option<(usize, Cow<'a, str>)>,
-}
-
-/// Visits the key of each element in `open`, root first, as [`key_of`] reads
-/// it, so each is read once while it stays open.
-fn ancestors_of<'a>(
+/// Visits the key of each element in `open`, root first: the name a keyed rule
+/// gives it, else its local name. Each is read once while its element stays
+/// open, and only when a name's path is, so an unscoped scrub reads no keyed
+/// rule here. A keyed name that doesn't read is the walk's pass to refuse.
+fn keys_of<'a, 'o>(
     xml: Xml<'a>,
     text: &'a str,
-    open: &[(Range<usize>, usize, usize)],
-    read: &RefCell<OpenKeys<'a>>,
+    open: impl Iterator<Item = &'o Open>,
+    read: &Keys<'a>,
     visit: KeyVisit<'_>,
 ) -> ControlFlow<()> {
-    let mut keys = read.borrow_mut();
-    for (i, (qname, _, lt)) in open.iter().enumerate().skip(keys.above.len()) {
-        keys.above
-            .push(key_of(xml, text, &open[..i], *lt, qname.clone()));
-    }
-    keys.above.iter().try_for_each(|key| visit(key))
-}
-
-/// [`ancestors_of`] then the key of the element at `lt`, named `qname`.
-fn keys_of<'a>(
-    xml: Xml<'a>,
-    text: &'a str,
-    open: &[(Range<usize>, usize, usize)],
-    (lt, qname): (usize, Range<usize>),
-    read: &RefCell<OpenKeys<'a>>,
-    visit: KeyVisit<'_>,
-) -> ControlFlow<()> {
-    ancestors_of(xml, text, open, read, visit)?;
-    let mut keys = read.borrow_mut();
-    if keys.own.as_ref().is_none_or(|(at, _)| *at != lt) {
-        keys.own = Some((lt, key_of(xml, text, open, lt, qname)));
-    }
-    keys.own
-        .as_ref()
-        .map_or(ControlFlow::Continue(()), |(_, own)| visit(own))
+    open.enumerate().try_for_each(|(i, (qname, _, lt, _))| {
+        // Let go before `visit`, which can read the path again.
+        let mut keys = read.borrow_mut();
+        if keys.get(i).is_none_or(|(at, ..)| at != lt) {
+            keys.truncate(i);
+            let above = keys.last().map_or_else(|| xml.top(), |k| k.2);
+            let key = match xml.keyed_name(above, *lt) {
+                Ok(Some((name, _))) => name,
+                _ => Cow::Borrowed(local(text, qname.clone())),
+            };
+            keys.push((*lt, key, xml.below(above, &text.as_bytes()[qname.clone()])));
+        }
+        let key = keys[i].1.clone();
+        drop(keys);
+        visit(&key)
+    })
 }
 
 /// Visits the key of the attribute `name`: `@` and its local name, in one
@@ -1319,26 +1305,6 @@ fn attribute_key(name: &[u8], visit: KeyVisit<'_>) -> ControlFlow<()> {
         }
     }
     visit(&format!("@{local}"))
-}
-
-/// The key of the element at `lt` named `qname`, below the elements `above`:
-/// the name a keyed rule gives it, else its local name. Read only when a
-/// name's path is, so an unscoped scrub reads no keyed rule here. A keyed
-/// name that doesn't read is the walk's pass to refuse.
-fn key_of<'a>(
-    xml: Xml<'a>,
-    text: &'a str,
-    above: &[(Range<usize>, usize, usize)],
-    lt: usize,
-    qname: Range<usize>,
-) -> Cow<'a, str> {
-    let names = above
-        .iter()
-        .map(|(q, ..)| local_name(&xml.bytes[q.clone()]));
-    match xml.keyed_name(&names, lt) {
-        Ok(Some((name, _))) => name,
-        _ => Cow::Borrowed(local(text, qname)),
-    }
 }
 
 /// Checks that the processing instruction from `lt` to `after`, when its
@@ -1376,7 +1342,7 @@ fn declares(body: &[u8], ascii: impl Fn() -> bool) -> bool {
     ]
     .into_iter();
     loop {
-        let trimmed = rest.trim_ascii_start();
+        let trimmed = &rest[skip_space(rest, 0)..];
         if trimmed.is_empty() {
             return fields.all(|(_, required)| !required);
         }
@@ -1385,7 +1351,7 @@ fn declares(body: &[u8], ascii: impl Fn() -> bool) -> bool {
         }
         let name_end = trimmed
             .iter()
-            .position(|&b| b == b'=' || b.is_ascii_whitespace())
+            .position(|&b| b == b'=' || json_space(b))
             .unwrap_or(trimmed.len());
         let name = &trimmed[..name_end];
         let Some((field, _)) = fields
@@ -1397,10 +1363,10 @@ fn declares(body: &[u8], ascii: impl Fn() -> bool) -> bool {
         if field.as_bytes() != name {
             return false;
         }
-        let Some(eq) = trimmed[name_end..].trim_ascii_start().strip_prefix(b"=") else {
+        let Some(eq) = trimmed[skip_space(trimmed, name_end)..].strip_prefix(b"=") else {
             return false;
         };
-        let value = eq.trim_ascii_start();
+        let value = &eq[skip_space(eq, 0)..];
         let Some(&quote) = value.first().filter(|q| matches!(q, b'"' | b'\'')) else {
             return false;
         };
@@ -1428,20 +1394,12 @@ fn markup_text(doc: &[u8], lt: usize, after: usize) -> Option<(&'static str, Pla
     let (key, start, end) = if markup.starts_with(b"<!--") {
         ("#comment", lt + 4, after.checked_sub(3)?)
     } else if markup.starts_with(b"<?") {
-        let end = after.checked_sub(2)?;
-        let data = doc.get(lt + 2..end)?;
-        let target = data
-            .iter()
-            .position(u8::is_ascii_whitespace)
-            .unwrap_or(data.len());
-        if data[..target].eq_ignore_ascii_case(b"xml") {
+        let target = target(doc, lt, after)?;
+        if target.eq_ignore_ascii_case(b"xml") {
             return None;
         }
-        let space = data[target..]
-            .iter()
-            .take_while(|b| b.is_ascii_whitespace())
-            .count();
-        ("#pi", lt + 2 + target + space, end)
+        let end = after.checked_sub(2)?;
+        ("#pi", skip_space(&doc[..end], lt + 2 + target.len()), end)
     } else {
         return None;
     };
@@ -1478,7 +1436,7 @@ const fn markup_node<'a>(depth: usize, key: &'static str, place: Place) -> Node<
 
 /// Whether `raw` is all white space.
 fn blank(raw: &[u8]) -> bool {
-    raw.iter().all(u8::is_ascii_whitespace)
+    raw.iter().all(|&b| json_space(b))
 }
 
 /// Appends the decoded text and CDATA from `at` to `to`, passing tags,
@@ -1507,7 +1465,7 @@ fn blank_text(raw: &[u8]) -> bool {
     if memchr::memchr2(b'<', b'&', raw).is_none() {
         return blank(raw);
     }
-    element_text(raw).is_ok_and(|text| text.trim_ascii().is_empty())
+    element_text(raw).is_ok_and(|text| blank(text.as_bytes()))
 }
 
 /// A path a walk of many paths still has to answer, at a child step of the
@@ -1684,12 +1642,6 @@ enum Ran {
     Into(Below),
 }
 
-impl From<Stop> for Ran {
-    fn from(stop: Stop) -> Self {
-        Self::Stopped(stop)
-    }
-}
-
 impl Xml<'_> {
     /// [`Record::find_some`] on a record with no keyed rules: `find` for every
     /// wanted path at once. A read `find` makes for one path fails that path alone,
@@ -1718,7 +1670,7 @@ impl Xml<'_> {
                 continue;
             };
             let taken = self
-                .named(&[], lt, local)
+                .named(None, lt, local)
                 .and_then(|named| Ok(named && self.selects(lt, &select, &mut 0)?));
             match taken {
                 Ok(true) => self.reach(at, i, rest, &mut pending, out),
@@ -1726,7 +1678,7 @@ impl Xml<'_> {
                 Err(Malformed) => out(i, Err(Miss::Malformed)),
             }
         }
-        if let Some((_, XmlAt(Place::Element { lt, content }))) = root
+        if let Some((_, XmlAt(Place::Element { lt, content, .. }))) = root
             && !pending.is_empty()
         {
             let all = 0..pending.len();
@@ -1749,7 +1701,7 @@ impl Xml<'_> {
             return out(i, Ok(at));
         };
         match step(key) {
-            Step::Attribute(_) => out(i, self.descend(at, Vec::new(), rest)),
+            Step::Attribute(_) => out(i, self.descend(at, rest)),
             Step::Child(local, select) => pending.push(Pending {
                 path: i,
                 rest: after,
@@ -1809,7 +1761,7 @@ impl Xml<'_> {
     /// Opens a frame on the element at `lt` for `pending[range]`, or settles
     /// them where it has no children to scan and gives where it stopped.
     /// `used` says whether a frame above passes on from where this one stops.
-    #[allow(clippy::too_many_arguments, reason = "one frame's whole start")]
+    #[expect(clippy::too_many_arguments, reason = "one frame's whole start")]
     fn enter<F: FnMut(usize, Result<XmlAt, Miss>)>(
         self,
         lt: usize,
@@ -1834,6 +1786,9 @@ impl Xml<'_> {
             settle(&mut pending[range], Miss::Malformed, out);
             return Some(stop);
         };
+        if range.len() > SCAN_PATHS {
+            pending[range.clone()].sort_unstable_by_key(|p| (p.local, p.path));
+        }
         frames.push(Frame {
             name: lt + 1..end,
             open: range.len(),
@@ -1893,6 +1848,7 @@ impl Xml<'_> {
                     let child = XmlAt(Place::Element {
                         lt: next,
                         content: inner,
+                        above: None,
                     });
                     let mark = pending.len();
                     let local = local_name(&doc[name.clone()]);
@@ -1920,7 +1876,7 @@ impl Xml<'_> {
         };
         (frame.at, frame.open, frame.children, frame.exact) = (at, open, children, exact);
         match ran {
-            Err((at, miss)) => frame.stopped(at, miss, pending, out).into(),
+            Err((at, miss)) => Ran::Stopped(frame.stopped(at, miss, pending, out)),
             Ok(below) if pending.len() > below.mark => Ran::Into(below),
             Ok(below) => Ran::Stopped(below.stop(frame, None)),
         }
@@ -1956,13 +1912,19 @@ impl Xml<'_> {
         self,
         child: XmlAt,
         local: &[u8],
-        range: Range<usize>,
+        mut range: Range<usize>,
         pending: &mut Vec<Pending<'_>>,
         out: &mut F,
     ) -> usize {
         let Place::Element { lt, .. } = child.0 else {
             return 0;
         };
+        if range.len() > SCAN_PATHS {
+            let sorted = &pending[range.clone()];
+            let from = sorted.partition_point(|p| p.local.as_bytes() < local);
+            let named = sorted[from..].partition_point(|p| p.local.as_bytes() == local);
+            range = range.start + from..range.start + from + named;
+        }
         // Paths that select by one attribute read it once.
         let mut read: Option<(&str, Result<Option<Range<usize>>, ()>)> = None;
         let mut settled = 0;
@@ -2046,18 +2008,28 @@ fn select(inside: &str) -> Option<Select<'_>> {
         let plain = !attribute.is_empty() && !value.contains(quote);
         return plain.then_some(Select::Where(attribute, value));
     }
-    let digits = !inside.is_empty()
-        && inside.bytes().all(|b| b.is_ascii_digit())
-        && (inside == "0" || !inside.starts_with('0'));
-    digits
-        .then(|| inside.parse().ok())
-        .flatten()
-        .map(Select::Nth)
+    index(inside).map(Select::Nth)
 }
 
-/// `start..end`, when `doc` holds it.
-fn within(doc: &[u8], start: usize, end: usize) -> Result<Range<usize>, Malformed> {
-    doc.get(start..end).map(|_| start..end).ok_or(Malformed)
+/// Checks that `place`, whose text starts at `start`, is where the walk finds a
+/// comment or an instruction in `doc`, by the `open` before it.
+fn markup_held(doc: &[u8], open: &[u8], start: usize, place: Place) -> Result<(), Malformed> {
+    let before = doc.get(..start).ok_or(Malformed)?;
+    let lt = memchr::memmem::rfind(before, open).ok_or(Malformed)?;
+    let (after, _) = markup(doc, lt)?;
+    match markup_text(doc, lt, after) {
+        Some((_, held)) if held == place => Ok(()),
+        _ => Err(Malformed),
+    }
+}
+
+/// Whether `doc` declares an encoding that reads as UTF-8 only while every
+/// byte is ASCII.
+fn ascii_declared(doc: &[u8]) -> bool {
+    let body = doc
+        .strip_prefix(b"<?xml")
+        .and_then(|rest| rest.get(..memchr::memmem::find(rest, b"?>")?));
+    body.is_some_and(|body| declares(body, || true) && !declares(body, || false))
 }
 
 /// Whether a self-closed tag ends just before `content`.
@@ -2073,7 +2045,7 @@ fn declaration(qname: &[u8]) -> bool {
 /// The local part of the name at `range` in `text`.
 fn local(text: &str, range: Range<usize>) -> &str {
     let name = &text[range];
-    name.split_once(':').map_or(name, |(_, local)| local)
+    &name[name.len() - local_name(name.as_bytes()).len()..]
 }
 
 fn utf8(bytes: &[u8]) -> Result<&str, Malformed> {
@@ -2085,28 +2057,15 @@ const fn malformed(_: Malformed) -> Miss {
 }
 
 /// An element's content with no child elements, decoded, borrowed when it
-/// holds no entity, markup or carriage return.
+/// needs no decoding.
 fn element_text(raw: &[u8]) -> Result<Cow<'_, str>, Malformed> {
-    if memchr3(b'&', b'<', b'\r', raw).is_none() {
-        return utf8(raw).map(Cow::Borrowed);
-    }
-    let mut out = Vec::with_capacity(raw.len());
-    decode_text(raw, |part| out.extend_from_slice(part))?;
-    String::from_utf8(out)
-        .map(Cow::Owned)
-        .map_err(|_| Malformed)
+    decoded_text(raw)?.map_or_else(|| utf8(raw).map(Cow::Borrowed), |made| Ok(Cow::Owned(made)))
 }
 
 /// An attribute value decoded, borrowed when it needs no decoding.
 fn attribute_text(raw: &[u8]) -> Result<Cow<'_, str>, Malformed> {
-    if !raw.iter().any(|&b| attribute_special(b)) {
-        return utf8(raw).map(Cow::Borrowed);
-    }
-    let mut out = Vec::with_capacity(raw.len());
-    decode_attribute(raw, |part| out.extend_from_slice(part))?;
-    String::from_utf8(out)
-        .map(Cow::Owned)
-        .map_err(|_| Malformed)
+    decoded_attribute(raw)?
+        .map_or_else(|| utf8(raw).map(Cow::Borrowed), |made| Ok(Cow::Owned(made)))
 }
 
 /// Appends `</qname>`.
@@ -2118,9 +2077,11 @@ fn push_close(out: &mut Vec<u8>, qname: &[u8]) {
 
 /// Appends `value` escaped as element text, or as an attribute value in
 /// `quote`, so it reads back as it is: invalid UTF-8 and characters XML can't
-/// hold as U+FFFD.
-fn push_escaped(out: &mut Vec<u8>, value: &[u8], quote: Option<u8>) {
-    for c in String::from_utf8_lossy(value).chars() {
+/// hold as U+FFFD, and under `ascii` a character past ASCII as its reference.
+fn push_escaped(out: &mut Vec<u8>, value: &[u8], quote: Option<u8>, ascii: bool) {
+    use std::io::Write as _;
+
+    for c in String::from_utf8_lossy(value).chars().map(held) {
         let entity: Option<&[u8]> = match c {
             '&' => Some(b"&amp;"),
             '<' => Some(b"&lt;"),
@@ -2132,14 +2093,23 @@ fn push_escaped(out: &mut Vec<u8>, value: &[u8], quote: Option<u8>) {
             '\r' => Some(b"&#13;"),
             '\t' if quote.is_some() => Some(b"&#9;"),
             '\n' if quote.is_some() => Some(b"&#10;"),
-            '\t' | '\n' => None,
-            c if c < ' ' || matches!(c, '\u{FFFE}' | '\u{FFFF}') => Some("\u{FFFD}".as_bytes()),
             _ => None,
         };
         match entity {
             Some(entity) => out.extend_from_slice(entity),
+            None if ascii && !c.is_ascii() => {
+                let _ = write!(out, "&#{};", u32::from(c));
+            }
             None => out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes()),
         }
+    }
+}
+
+/// `c`, or U+FFFD where XML can't hold it.
+const fn held(c: char) -> char {
+    match c {
+        '\0'..='\x08' | '\x0b' | '\x0c' | '\x0e'..='\x1f' | '\u{FFFE}' | '\u{FFFF}' => '\u{FFFD}',
+        c => c,
     }
 }
 
@@ -2149,13 +2119,7 @@ fn push_escaped(out: &mut Vec<u8>, value: &[u8], quote: Option<u8>) {
 fn push_markup(out: &mut Vec<u8>, value: &[u8], close: [u8; 2]) {
     let [first, second] = close.map(char::from);
     let mut last = None;
-    for c in String::from_utf8_lossy(value).chars() {
-        let held = c >= ' ' || matches!(c, '\t' | '\n' | '\r');
-        let c = if held && !matches!(c, '\u{FFFE}' | '\u{FFFF}') {
-            c
-        } else {
-            '\u{FFFD}'
-        };
+    for c in String::from_utf8_lossy(value).chars().map(held) {
         if last == Some(first) && c == second {
             out.push(b' ');
         }

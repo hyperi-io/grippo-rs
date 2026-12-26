@@ -10,7 +10,7 @@
 //! line, the fields a parser chain wrote, or raw XML bytes with `xml`.
 //!
 //! With `parse`, a [`LayerPlan`] reads a field or a body inside one as another
-//! format, to any depth.
+//! format, up to [`MAX_LAYERS`] deep.
 //!
 //! [`Record`] finds the value at a path, reads below a value found once, and
 //! reads a value as a [`Value`] the way a cel context built from JSON types
@@ -40,13 +40,13 @@ use std::ops::ControlFlow;
 
 use crate::sub::core::Value;
 
-use crate::sub::record::number::NumberReading;
-
 #[cfg(feature = "parse")]
-mod fields;
+pub(crate) mod fields;
 mod json;
 mod line;
 mod literal_rows;
+#[cfg(feature = "parse")]
+pub(crate) mod name_lists;
 #[cfg(feature = "parse")]
 mod nested;
 mod reads;
@@ -71,6 +71,8 @@ pub use literal_rows::LiteralRowSet;
 #[doc(hidden)]
 pub use nested::FirstRead;
 #[cfg(feature = "parse")]
+pub(in crate::sub::record) use nested::LIMITS;
+#[cfg(feature = "parse")]
 pub use nested::{
     LayerCache, LayerError, LayerPlan, Layered, LayeredAt, MAX_LAYERS, Source, SourceAt,
 };
@@ -80,29 +82,18 @@ pub use xml::{Xml, XmlAt};
 
 pub use crate::sub::core::{Kind, Miss};
 
-/// The position in `items` of the item `order` ranks equal, with `new()` pushed
-/// when there is none. `sorted` holds the positions in the order `order` ranks
-/// their items, for a binary search with no hashing and no allocation on a hit.
-fn find_or_add<T>(
-    items: &mut Vec<T>,
-    sorted: &mut Vec<usize>,
-    order: impl Fn(&T) -> std::cmp::Ordering,
-    new: impl FnOnce() -> T,
-) -> usize {
-    match sorted.binary_search_by(|&i| order(&items[i])) {
-        Ok(at) => sorted[at],
-        Err(at) => {
-            sorted.insert(at, items.len());
-            items.push(new());
-            items.len() - 1
-        }
-    }
-}
-
-/// A string literal holding no `"`, `\` or byte below 0x20, so a JSON string
-/// spelling it byte for byte between its quotes is its text with no decode.
-/// JSON bars a raw byte below 0x20 from a string, so none spells a literal.
-#[doc(hidden)]
+/// A string literal as [`Record::is_plain_str`] is given it, holding no `"`,
+/// `\` or byte below 0x20.
+///
+/// A JSON string spelling it byte for byte between its quotes is its text with
+/// no decode. JSON bars a raw byte below 0x20 from a string.
+///
+/// ```
+/// use grippo::record::PlainLiteral;
+///
+/// assert_eq!(PlainLiteral::new("web-1").unwrap().as_str(), "web-1");
+/// assert!(PlainLiteral::new("a\"b").is_none());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlainLiteral(Box<str>);
 
@@ -165,7 +156,7 @@ pub trait Record<'a>: Copy {
     /// The value at `at`, read as a cel context built from JSON reads it.
     ///
     /// A number is an int when it fits `i64`, then a uint, then the nearest
-    /// double: [`NumberReading::Cel`]. A whole number past `u64` is rounded,
+    /// double: [`NumberReading::Cel`](crate::number::NumberReading::Cel). A whole number past `u64` is rounded,
     /// so a store that must keep the digits reads [`Record::value_exact`].
     /// A list or an object is its JSON text, which this builds where the
     /// source doesn't hold it as JSON, and checks where it does, so the text
@@ -180,7 +171,7 @@ pub trait Record<'a>: Copy {
     fn value(self, at: Self::At) -> Result<Value<'a>, Miss>;
 
     /// The value at `at`, read without rounding an integer:
-    /// [`NumberReading::Exact`].
+    /// [`NumberReading::Exact`](crate::number::NumberReading::Exact).
     ///
     /// A number is an int when it fits `i64`, then a uint, and a float is a
     /// double. A number outside those, a whole number past `u64` or a float
@@ -231,7 +222,6 @@ pub trait Record<'a>: Copy {
     /// Whether the value at `at` is a string whose text is `plain`, seen with
     /// no decode. `None` when the caller reads the value to know, which a
     /// record may always answer.
-    #[doc(hidden)]
     fn is_plain_str(self, at: Self::At, plain: &PlainLiteral) -> Option<bool> {
         let _ = (at, plain);
         None
@@ -320,6 +310,18 @@ pub trait Record<'a>: Copy {
             out(i, self.find_in(reads, i));
         }
         false
+    }
+
+    /// [`Record::find_all`] for a caller that may need no more once it has some
+    /// of the values: past a call of `out` that breaks, a source that can stop
+    /// reads no further. It may still call `out`, which ignores it. The default
+    /// reads every path.
+    #[doc(hidden)]
+    fn find_until<F>(self, reads: &Reads, mut out: F)
+    where
+        F: FnMut(usize, Result<Self::At, Miss>) -> ControlFlow<()>,
+    {
+        self.find_all(reads, |i, got| _ = out(i, got));
     }
 
     /// The raw JSON bytes this record reads, and how a value's JSON text in
@@ -508,6 +510,13 @@ pub trait Walk<'a>: Record<'a> {
         false
     }
 
+    /// `false` only where the string at `at` opens no JSON object or array,
+    /// told without decoding it.
+    #[doc(hidden)]
+    fn may_open_json(self, _at: Self::At) -> bool {
+        true
+    }
+
     /// Calls `visit` with each key a walk passed over without visiting it
     /// that is a value the record holds: a keyed XML element's key below a
     /// mount whose layer was walked in its place.
@@ -538,7 +547,6 @@ pub trait Walk<'a>: Record<'a> {
     }
 }
 
-/// Text as its bytes, borrowed where it was.
 fn text_bytes(text: Cow<'_, str>) -> Cow<'_, [u8]> {
     match text {
         Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
@@ -546,25 +554,22 @@ fn text_bytes(text: Cow<'_, str>) -> Cow<'_, [u8]> {
     }
 }
 
-/// [`Record::visit_keys`] over a JSON object's text: each distinct key, once.
 fn json_keys(obj: &str, visit: &mut dyn FnMut(&str)) -> Result<(), Miss> {
-    let mut keys = json::object_keys(obj)?;
+    let (mut keys, mut object) = (Vec::new(), false);
+    json::values_once(obj, |level, key, kind| match level {
+        0 => object = kind == Kind::Map,
+        1 => keys.extend(key.map(|(name, _)| name)),
+        _ => {}
+    })?;
+    if !object {
+        return Err(Miss::Malformed);
+    }
     keys.sort_unstable();
     keys.dedup();
     for key in &keys {
         visit(key);
     }
     Ok(())
-}
-
-/// Whether `raw` is one JSON number, held to JSON's grammar.
-pub(crate) fn is_json_number(raw: &str) -> bool {
-    json::number_end(raw.as_bytes(), 0).is_ok_and(|end| end == raw.len())
-}
-
-/// A number's text read under `reading`, `Malformed` when it isn't one.
-fn number(raw: &str, reading: NumberReading) -> Result<Value<'_>, Miss> {
-    reading.value(raw).ok_or(Miss::Malformed)
 }
 
 #[cfg(test)]

@@ -11,6 +11,8 @@
 
 use std::borrow::Cow;
 
+use wide::u8x16;
+
 use crate::sub::core::path::needs_quotes;
 
 /// Bytes of a name that [`lower_part`] lowers on the stack.
@@ -23,21 +25,43 @@ pub const FOLD_BYTES: usize = 64;
 /// fits and an owned `String` past [`FOLD_BYTES`].
 pub fn lower_part<'b>(name: &'b str, buf: &'b mut [u8; FOLD_BYTES]) -> (Cow<'b, str>, bool) {
     let bytes = name.as_bytes();
-    let Some(lowered) = buf.get_mut(..bytes.len()) else {
+    if bytes.len() > FOLD_BYTES {
         return (Cow::Owned(name.to_ascii_lowercase()), !needs_quotes(name));
-    };
-    let (mut upper, mut special) = (false, false);
-    for (slot, &b) in lowered.iter_mut().zip(bytes) {
-        let capital = b.is_ascii_uppercase();
-        *slot = b | (u8::from(capital) << 5);
-        upper |= capital;
-        special |= matches!(b, b'.' | b'[' | b']' | b'"');
     }
-    let plain = !special && !bytes.is_empty();
-    if !upper {
+    let (mut at, mut upper, mut special) = (0, u8x16::ZERO, u8x16::ZERO);
+    while at < bytes.len() {
+        // The last step of a longer name reads back over the one before it.
+        let from = at.min(bytes.len().saturating_sub(16));
+        let v = u8x16::from(
+            bytes[from..]
+                .first_chunk()
+                .map_or_else(|| short(bytes), |step| *step),
+        );
+        let from_a = v - u8x16::splat(b'A');
+        let capital = from_a.min(u8x16::splat(25)).simd_eq(from_a);
+        // One store a step, so a reader's 8-byte loads don't wait on narrower ones.
+        buf[from..from + 16].copy_from_slice(&(v | capital & u8x16::splat(0x20)).to_array());
+        upper |= capital;
+        special |= b".[]\""
+            .iter()
+            .fold(u8x16::ZERO, |hit, &b| hit | v.simd_eq(u8x16::splat(b)));
+        at = from + 16;
+    }
+    let plain = !special.any() && !bytes.is_empty();
+    if !upper.any() {
         return (Cow::Borrowed(name), plain);
     }
-    (Cow::Borrowed(text_of(lowered)), plain)
+    (Cow::Borrowed(text_of(&buf[..bytes.len()])), plain)
+}
+
+/// `bytes`, under 16 of them, with zeros after, put together in registers.
+fn short(bytes: &[u8]) -> [u8; 16] {
+    let word = |eight: &[u8; 8]| u64::from_le_bytes(*eight);
+    let (low, high) = match (bytes.first_chunk(), bytes.last_chunk()) {
+        (Some(head), Some(last)) => (word(head), word(last) >> 1 >> (127 - 8 * bytes.len())),
+        _ => (bytes.iter().rev().fold(0, |w, &b| w << 8 | u64::from(b)), 0),
+    };
+    (u128::from(high) << 64 | u128::from(low)).to_le_bytes()
 }
 
 /// The text of `lowered`, which is a `&str`'s bytes with `A` to `Z` changed to `a` to `z`.

@@ -22,10 +22,13 @@ import sysconfig
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from grippo import (
+    CredentialMatcher,
     Field,
+    Formats,
     LiteralSet,
     ParsePlan,
     Program,
@@ -35,13 +38,16 @@ from grippo import (
     StrMatcher,
     ValueProgram,
     _detached_calls,
+    is_credential_name,
     mask_text,
     mask_url_userinfo,
     names,
     url_passwords,
     url_userinfos,
 )
+from grippo.framing import Frame
 from grippo.grok import Grok
+from grippo.text import collapse_whitespace
 
 GIL_BUILD = not sysconfig.get_config_var("Py_GIL_DISABLED")
 
@@ -98,6 +104,7 @@ BOUNDED = {
     "mask_url_userinfo": lambda t: mask_url_userinfo(t),
     "url_passwords": lambda t: url_passwords(t),
     "url_userinfos": lambda t: url_userinfos(t),
+    "collapse_whitespace": lambda t: collapse_whitespace(t),
 }
 # The scrubbers release the GIL whatever the length.
 ALWAYS = {
@@ -393,6 +400,64 @@ def test_threads_sharing_one_parser_all_get_dicts_from_its_kept_layout() -> None
     for thread in pool:
         thread.join()
     assert plain == []
+
+
+KEPT = {f"kept{i}": "x" for i in range(40)}
+SHARED = dict(KEPT)
+SHARING = Formats.empty()
+SHARING.register("mine", lambda _: SHARED)
+SHARED_PLAN = ParsePlan("mine", formats=SHARING)
+EVERY_KEPT = Program.compile(f"[{', '.join(KEPT)}].all(x, x == 'x')", fallback=True)
+CHANGING: dict[str, tuple[dict[str, object] | set[str], Callable[[Any], object]]] = {
+    "scrub_value": (dict(KEPT), lambda d: SCRUBBER.scrub_value(d)[0]),
+    "scrub_value, nested": (
+        dict(KEPT),
+        lambda d: SCRUBBER.scrub_value([d], max_strings=None)[0][0],
+    ),
+    "scrub_value, no limits": (
+        dict(KEPT),
+        lambda d: SCRUBBER.scrub_value([d], max_strings=None, max_nodes=None)[0][0],
+    ),
+    "scrub_fields": (dict(KEPT), lambda d: SCRUBBER.scrub_fields(d)[0]),
+    "Frame": (dict.fromkeys(KEPT, b"x"), lambda d: Frame(b"r", d).context),
+    "Program on cel": (dict(KEPT), lambda d: KEPT if EVERY_KEPT.matches(d) else ()),
+    "a parser's own dict": (SHARED, lambda _: SHARED_PLAN.parse(b"x").fields),
+    "CredentialMatcher": (
+        set(KEPT),
+        lambda s: filter(CredentialMatcher(s).matches, KEPT),
+    ),
+    "is_credential_name": (
+        set(KEPT),
+        lambda s: (k for k in KEPT if is_credential_name(k, extra=s)),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", CHANGING)
+def test_a_container_another_thread_changes_is_read_whole(name: str) -> None:
+    held, call = CHANGING[name]
+    done = threading.Event()
+
+    def change() -> None:
+        while not done.is_set():
+            for i in range(20):
+                if isinstance(held, dict):
+                    held[f"more{i}"] = held["kept0"]
+                else:
+                    held.add(f"more{i}")
+            for i in range(20):
+                held.pop(f"more{i}") if isinstance(held, dict) else held.remove(
+                    f"more{i}"
+                )
+
+    writer = threading.Thread(target=change)
+    writer.start()
+    try:
+        for _ in range(2_000):
+            assert KEPT.keys() <= set(call(held)), name  # type: ignore[call-overload]
+    finally:
+        done.set()
+        writer.join()
 
 
 @pytest.mark.skipif(GIL_BUILD, reason="only a free-threaded build can drop the GIL")

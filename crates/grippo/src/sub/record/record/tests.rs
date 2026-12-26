@@ -318,6 +318,11 @@ fn fields_read_as_a_nested_record_by_dotted_name() {
         (r#"labels["app.kind"]"#, b"web", Hint::Text),
         (r#"labels["x.y"].z"#, b"2", Hint::Int),
         ("labels[0]", b"plain", Hint::Text),
+        ("near", br#"{"b":{"c":"outer"},"d":1}"#, Hint::Json),
+        ("near.b", br#"{"c":"inner"}"#, Hint::Json),
+        ("top", b"text", Hint::Text),
+        ("top.b", br#"{"c":{"d":"inner"}}"#, Hint::Json),
+        ("top.b.c", b"text", Hint::Text),
     ];
     for (name, bytes, hint) in rows {
         fields.field(name, FieldValue::borrowed(bytes, *hint));
@@ -360,6 +365,13 @@ fn fields_read_as_a_nested_record_by_dotted_name() {
         ("syslog/nope", Err(Miss::MissingField)),
         ("a/b/nope", Err(Miss::MissingField)),
         ("cef/ext/nope", Err(Miss::MissingField)),
+        // The nearest JSON above, past a nearer or a further field that isn't.
+        ("near/b/c", Ok((string("inner"), "inner"))),
+        ("near/d", Ok((Value::Int(1), "1"))),
+        ("near/b/d", Err(Miss::MissingField)),
+        ("top/b/c", Ok((string("text"), "text"))),
+        ("top/b/d", Err(Miss::MissingField)),
+        ("top/b/c/d", Ok((string("inner"), "inner"))),
         ("host/x", Err(Miss::WrongParentType)),
         ("tag/x", Err(Miss::WrongParentType)),
         ("cef/ext/a/b/c", Err(Miss::WrongParentType)),

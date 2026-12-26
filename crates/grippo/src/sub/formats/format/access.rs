@@ -17,39 +17,31 @@
 
 use super::dissect::{Dissect, DissectConfig, DissectError};
 
-/// An nginx `log_format` string as a dissect pattern.
+/// An nginx `log_format` string as a dissect pattern. The text `%{` in it is left as it is, which
+/// dissect reads as a key and [`nginx`] refuses.
 #[must_use]
 pub fn nginx_pattern(format: &str) -> String {
     let mut out = String::with_capacity(format.len() + 16);
-    let mut chars = format.char_indices();
-    let name_byte = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
-    while let Some((i, c)) = chars.next() {
-        if c != '$' {
-            out.push(c);
-            continue;
-        }
-        let rest = &format[i + 1..];
+    let mut rest = format;
+    while let Some((text, after)) = rest.split_once('$') {
+        out.push_str(text);
         // `${name}` holds the same name, for text that follows it with a name byte.
-        let (name, used) = match rest.strip_prefix('{').and_then(|r| r.split_once('}')) {
-            Some((name, _)) if !name.is_empty() && name.chars().all(name_byte) => {
-                (name, name.len() + 2)
-            }
-            _ => {
-                let n = rest.find(|ch: char| !name_byte(ch)).unwrap_or(rest.len());
-                (&rest[..n], n)
-            }
-        };
-        if name.is_empty() {
-            out.push(c);
-            continue;
-        }
-        out.push_str("%{");
-        out.push_str(name);
-        out.push('}');
-        for _ in 0..used {
-            chars.next();
+        let braced = after.strip_prefix('{');
+        let from = braced.unwrap_or(after);
+        let end = from.find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_');
+        let (name, tail) = from.split_at(end.unwrap_or(from.len()));
+        let tail = braced.map_or(Some(tail), |_| tail.strip_prefix('}'));
+        if let Some(tail) = tail.filter(|_| !name.is_empty()) {
+            out.push_str("%{");
+            out.push_str(name);
+            out.push('}');
+            rest = tail;
+        } else {
+            out.push('$');
+            rest = after;
         }
     }
+    out.push_str(rest);
     out
 }
 
@@ -97,14 +89,15 @@ const DISSECT_MODIFIERS: [char; 5] = ['+', '?', '*', '&', '/'];
 /// A directive is `%`, then an optional `!` and status codes that decide
 /// whether it writes, then `<` or `>`, then an optional `{argument}`, then its
 /// letter. The condition and the `<` or `>` don't change the field a line
-/// holds. `%{Name}i` becomes the request header `name`, lower-cased with `-`
-/// as `_`, `%t` is `[%{time}]` as Apache writes it, and `%%` is a `%`.
+/// holds: a condition that isn't met writes `-`. `%{Name}i` becomes the request
+/// header `name`, lower-cased with `-` as `_`, `%t` is `[%{time}]` as Apache writes it, and `%%` is a `%`.
 ///
 /// # Errors
 ///
 /// [`AccessError::Directive`] for any other directive: one with an argument
-/// but not `i`, a header name holding a dissect modifier (`+`, `?`, `*`, `&` or `/`), a letter
-/// this doesn't name, a `%` with no letter after it, or `%%{`, which dissect can't write.
+/// but not `i`, a header name holding a dissect modifier (`+`, `?`, `*`, `&` or `/`), a `%t` with
+/// a condition, which writes no brackets when it isn't met, a letter this doesn't name, a `%`
+/// with no letter after it, or `%%{`, which dissect can't write.
 pub fn apache_pattern(format: &str) -> Result<String, AccessError> {
     let mut out = String::with_capacity(format.len() + 32);
     let b = format.as_bytes();
@@ -132,6 +125,7 @@ pub fn apache_pattern(format: &str) -> Result<String, AccessError> {
         while matches!(b.get(j), Some(b'0'..=b'9' | b',')) {
             j += 1;
         }
+        let conditional = j > i + 1;
         while matches!(b.get(j), Some(b'>' | b'<')) {
             j += 1;
         }
@@ -153,7 +147,7 @@ pub fn apache_pattern(format: &str) -> Result<String, AccessError> {
                 out.push_str(&arg.to_ascii_lowercase().replace('-', "_"));
                 out.push('}');
             }
-            (None, Some('t')) => out.push_str("[%{time}]"),
+            (None, Some('t')) if !conditional => out.push_str("[%{time}]"),
             (None, Some(d)) => {
                 let name = apache_name(d).ok_or_else(unknown)?;
                 out.push_str("%{");
@@ -167,29 +161,36 @@ pub fn apache_pattern(format: &str) -> Result<String, AccessError> {
     Ok(out)
 }
 
-/// A dissect parser for an nginx `log_format`.
+/// A dissect parser for an nginx `log_format`. A value between quotes runs to a quote no backslash
+/// escapes, and is written with its escapes as the line has them.
 ///
 /// # Errors
 ///
-/// As [`Dissect::from_config`] on the translated pattern.
+/// [`DissectError::Literal`] for the text `%{` in `format`, else as [`Dissect::from_config`] on the
+/// translated pattern.
 pub fn nginx(format: &str) -> Result<Dissect, DissectError> {
-    Dissect::from_config(&DissectConfig {
-        pattern: nginx_pattern(format),
-        ..DissectConfig::default()
-    })
+    if let Some(at) = format.find("%{") {
+        return Err(DissectError::Literal(at));
+    }
+    parser(nginx_pattern(format))
 }
 
-/// A dissect parser for an Apache `LogFormat`.
+fn parser(pattern: String) -> Result<Dissect, DissectError> {
+    let config = DissectConfig {
+        pattern,
+        ..DissectConfig::default()
+    };
+    Dissect::from_config(&config).map(Dissect::with_escaped_quotes)
+}
+
+/// A dissect parser for an Apache `LogFormat`, which reads a quoted value as [`nginx`] does.
 ///
 /// # Errors
 ///
 /// [`AccessError::Directive`] as [`apache_pattern`], and
 /// [`AccessError::Dissect`] as [`Dissect::from_config`] on the translated pattern.
 pub fn apache(format: &str) -> Result<Dissect, AccessError> {
-    Ok(Dissect::from_config(&DissectConfig {
-        pattern: apache_pattern(format)?,
-        ..DissectConfig::default()
-    })?)
+    Ok(parser(apache_pattern(format)?)?)
 }
 
 #[cfg(test)]
@@ -264,6 +265,53 @@ mod tests {
         assert!(lines > 0, "no own-httpd combined line");
     }
 
+    /// Apache writes a quote in a header as `\"` and a backslash as `\\`, and nginx does under
+    /// `escape=json`, so only a quote no backslash escapes ends the field.
+    #[test]
+    fn an_escaped_quote_stays_in_its_field() {
+        let agent_first = apache(r#""%{User-Agent}i" %>s"#).unwrap();
+        for (line, agent) in [
+            (
+                r#""curl/8 (say \"hi\" today)" 200"#,
+                r#"curl/8 (say \"hi\" today)"#,
+            ),
+            (r#""ends in one \\" 200"#, r"ends in one \\"),
+            (r#""" 200"#, ""),
+        ] {
+            let want = [("user_agent", agent), ("status", "200")];
+            assert_eq!(
+                read(&agent_first, line),
+                want.map(|(n, v)| (n.to_owned(), v.to_owned())),
+                "{line}"
+            );
+        }
+        // Two values in one pair of quotes: the second is still the client's to write.
+        let two = apache(r#""%h %{User-Agent}i" %>s %b"#).unwrap();
+        let got = read(&two, r#""1.1.1.1 x\" 200 5" 404 12"#);
+        let want = [
+            ("remote_host", "1.1.1.1"),
+            ("user_agent", r#"x\" 200 5"#),
+            ("status", "404"),
+            ("bytes_sent", "12"),
+        ];
+        assert_eq!(got, want.map(|(n, v)| (n.to_owned(), v.to_owned())));
+        let bytes = grippo_testkit::corpus::file_bytes(
+            "logtriage",
+            "samples/nginx/malicious/nginx_prompt_injection.log",
+        );
+        let combined = apache(COMBINED).unwrap();
+        let mut escaped = 0;
+        for (_, line) in grippo_testkit::corpus::lines(&bytes) {
+            let line = String::from_utf8_lossy(line);
+            let f = read(&combined, &line);
+            assert_eq!(f[5].0, "status");
+            assert!(f[5].1.parse::<u16>().is_ok(), "{line}");
+            assert!(line.ends_with(&format!("\"{}\"", f[8].1)), "{line}");
+            escaped += usize::from(f[8].1.contains(r#"\""#));
+        }
+        assert!(escaped > 0, "no line with an escaped quote");
+    }
+
     #[test]
     fn apache_percent_and_conditions() {
         let f = |fmt: &str| apache_pattern(fmt).unwrap();
@@ -275,7 +323,7 @@ mod tests {
         assert_eq!(f("%t"), "[%{time}]");
         for bad in [
             "%{c}a", "%{%F}t", "%{ms}T", "%{VAR}e", "%Z", "%", "%>", "%{x", "%%{x}", "%{?X}i",
-            "%{+X}i", "%{*X}i", "%{&X}i", "%{X/2}i",
+            "%{+X}i", "%{*X}i", "%{&X}i", "%{X/2}i", "%200t", "%!200t",
         ] {
             assert!(
                 matches!(apache_pattern(bad), Err(AccessError::Directive(_))),
@@ -286,6 +334,11 @@ mod tests {
             apache("%h %{c}a"),
             Err(AccessError::Directive(d)) if d == "%{c}a"
         ));
+        assert!(matches!(
+            nginx("%{tag} $status"),
+            Err(DissectError::Literal(0))
+        ));
+        assert!(nginx("100%$status").is_ok());
         assert!(matches!(
             apache("no directive"),
             Err(AccessError::Dissect(_))

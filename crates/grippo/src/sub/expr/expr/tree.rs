@@ -355,7 +355,7 @@ pub fn parse(text: &str, options: &Options) -> Result<Node, RefusalError> {
     // text read once at config load, until a caller reads trees per record.
     Program::compile_with(text, &options)?;
     let built = fallback::with_source(text, options.root_presence, |source| {
-        Reader::new(text, source).node(source.expr, None, 0)
+        Reader::new(source).node(&source.expr, None, 0)
     });
     match built {
         Ok(Ok(node)) => Ok(node),
@@ -373,7 +373,6 @@ pub fn parse(text: &str, options: &Options) -> Result<Node, RefusalError> {
     }
 }
 
-/// Why a tree wasn't built.
 enum Stop {
     /// It nests past [`MAX_DEPTH`].
     Deep,
@@ -389,7 +388,6 @@ struct Scope {
     span: Range<usize>,
 }
 
-/// What an operator's call is, by the function cel names it.
 enum Shape {
     Unary(Operator),
     Binary(Operator),
@@ -432,31 +430,17 @@ struct Reader<'a> {
     partner: Vec<Option<usize>>,
 }
 
-/// Whether `token` opens (`true`) or closes (`false`) a bracket.
-const fn bracket(text: &str, token: &Token<'_>) -> Option<bool> {
-    match &token.tok {
-        Tok::LParen | Tok::LBracket => Some(true),
-        Tok::RParen | Tok::RBracket => Some(false),
-        Tok::Other => match text.as_bytes()[token.span.start] {
-            b'{' => Some(true),
-            b'}' => Some(false),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// Whether `token` is a name a dotted chain is made of.
 fn is_name(token: &Token<'_>) -> bool {
     matches!(&token.tok, Tok::Ident(word) if *word != "in")
 }
 
 impl<'a> Reader<'a> {
-    fn new(text: &str, source: &Source<'a>) -> Self {
+    fn new(source: &Source<'a>) -> Self {
         let mut partner = vec![None; source.tokens.len()];
         let mut open: Vec<usize> = Vec::new();
         for (i, token) in source.tokens.iter().enumerate() {
-            match bracket(text, token) {
+            match token.tok.opens() {
                 Some(true) => open.push(i),
                 Some(false) => {
                     if let Some(at) = open.pop() {
@@ -475,14 +459,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The token that starts at byte `start`.
     fn starting(&self, start: usize) -> Option<usize> {
         self.tokens
             .binary_search_by_key(&start, |t| t.span.start)
             .ok()
     }
 
-    /// The token that ends at byte `end`.
     fn ending(&self, end: usize) -> Option<usize> {
         let at = self.tokens.partition_point(|t| t.span.end < end);
         (self.tokens.get(at)?.span.end == end).then_some(at)
@@ -491,7 +473,10 @@ impl<'a> Reader<'a> {
     /// The token cel placed the node `id` at.
     fn own(&self, id: u64) -> Option<usize> {
         let (start, _) = self.info.offset_for(id)?;
-        self.starting(usize::try_from(start).ok()?)
+        self.starting(fallback::original(
+            self.written,
+            usize::try_from(start).ok()?,
+        ))
     }
 
     /// The tokens before `i` read as a name and the dots that join it, `i`
@@ -506,23 +491,6 @@ impl<'a> Reader<'a> {
         i
     }
 
-    /// Whether the token at `i` ends an operand, so a `-` after it is a subtraction.
-    fn ends_operand(&self, i: usize) -> bool {
-        match &self.tokens[i].tok {
-            Tok::Ident(word) => *word != "in",
-            Tok::Quoted(_)
-            | Tok::Str(_)
-            | Tok::Bytes
-            | Tok::Int(_)
-            | Tok::Uint(_)
-            | Tok::Double(_)
-            | Tok::RParen
-            | Tok::RBracket => true,
-            Tok::Other => self.partner[i].is_some_and(|open| open < i),
-            _ => false,
-        }
-    }
-
     /// Whether the token at `i` is a `(` that groups an expression, where a
     /// call's `(` follows its name.
     fn groups(&self, i: usize) -> bool {
@@ -535,9 +503,29 @@ impl<'a> Reader<'a> {
                 })
     }
 
+    /// Where the even run of `!` or unary `-` before the token `first` starts,
+    /// which cel cancels and drops from its tree, else `first`.
+    fn past_cancelled(&self, first: usize) -> usize {
+        let run = |op: Tok<'_>| {
+            let before = self.tokens[..first].iter().rev();
+            before.take_while(|t| t.tok == op).count()
+        };
+        let minus = run(Tok::Minus);
+        let subtracts = first
+            .checked_sub(minus + 1)
+            .is_some_and(|i| minus > 0 && self.tokens[i].tok.ends_value());
+        let unary = run(Tok::Not) + minus - usize::from(subtracts);
+        if unary.is_multiple_of(2) {
+            first - unary
+        } else {
+            first
+        }
+    }
+
     /// `span` with the parentheses that group it, where it is a whole operand.
     fn widen(&self, mut span: Range<usize>) -> Range<usize> {
         while let (Some(first), Some(last)) = (self.starting(span.start), self.ending(span.end)) {
+            let first = self.past_cancelled(first);
             let (Some(before), after) = (first.checked_sub(1), last + 1) else {
                 break;
             };
@@ -552,7 +540,11 @@ impl<'a> Reader<'a> {
 
     /// The span from the start of `first` to the end of `last`, both widened.
     fn between(&self, first: &Node, last: &Node) -> Range<usize> {
-        self.widen(first.span.clone()).start..self.widen(last.span.clone()).end
+        let start = self.widen(first.span.clone()).start;
+        let start = self
+            .starting(start)
+            .map_or(start, |i| self.tokens[self.past_cancelled(i)].span.start);
+        start..self.widen(last.span.clone()).end
     }
 
     /// The span of the bracketed node whose open bracket is token `at`.
@@ -681,8 +673,8 @@ impl<'a> Reader<'a> {
     }
 
     fn ident(&self, name: &str, own: Option<usize>, placed: Option<&Scope>) -> Node {
-        if let Some(written) = self.written.iter().find(|w| w.var == name) {
-            return self.restored(written);
+        if let Some(at) = fallback::place(self.written, name) {
+            return self.restored(&self.written[at]);
         }
         let span = match (placed, own) {
             (Some(p), _) => p.span.clone(),
@@ -748,7 +740,9 @@ impl<'a> Reader<'a> {
                     Literal::Int(n) => {
                         n < 0
                             || (n == 0
-                                && !before.checked_sub(1).is_some_and(|b| self.ends_operand(b)))
+                                && !before
+                                    .checked_sub(1)
+                                    .is_some_and(|b| self.tokens[b].tok.ends_value()))
                     }
                     Literal::Double(d) => d.is_sign_negative(),
                     _ => false,

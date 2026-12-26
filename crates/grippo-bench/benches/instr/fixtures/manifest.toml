@@ -1,4 +1,6 @@
-# Real-world test data: every source, where it came from and on what terms.
+# Test data: every source, where it came from and on what terms. All of it is
+# real-world data but `logtriage`, whose samples are made up, and `lab-hec` and
+# `lab-beats`, real shippers' output over made-up logs.
 #
 # mode = "committed": a subset lives under <id>/ beside this file, at the path given,
 #   with ".lines" added when `keep` extracts. CI reads it with no network.
@@ -6,6 +8,8 @@
 #   ($GRIPPO_CORPUS, default ~/.cache/grippo-corpus/<id>/). Never committed.
 # sha256 is the upstream file at `ref`. keep says what was kept: all, head N
 #   (the first N lines) or extract NAME (one record a line, see corpus_fetch.py).
+# bytes is the size of what keep leaves. A reader stops on a cached file of another
+#   size, which an older corpus_fetch.py cut. Every real- row gives it.
 # unit = "line" makes each line a record, "file" the whole file one record.
 # licence_file is the licence text under LICENSES/ for a committed source.
 # needs_notice = true marks an Apache-2.0 source whose own NOTICE file has
@@ -13,6 +17,8 @@
 #   must carry them. Every other licence needs no NOTICE line.
 # docs/testing.md says how to add a source.
 
+# Made up, not real: its README says "The samples are synthetic", written to
+# the structure of real exports.
 [[source]]
 id = "logtriage"
 name = "Security log samples by LogTriage"
@@ -288,14 +294,14 @@ keep = "all"
 [[source.file]]
 path = "samples/cloudtrail/benign/cloudtrail_normal_operations.json"
 sha256 = "2604aab3b7026f5702eae774d9eb3e000cf52702ef87d30d4a623fcae5d9c54d"
-tags = ["json"]
+tags = ["json", "audit-json"]
 unit = "file"
 keep = "all"
 
 [[source.file]]
 path = "samples/cloudtrail/malicious/cloudtrail_iam_escalation.json"
 sha256 = "350553db63812ac11557c105af8769c6cca06ca43b495f81b415b9c9ad5a4055"
-tags = ["json"]
+tags = ["json", "audit-json"]
 unit = "file"
 keep = "all"
 
@@ -547,14 +553,14 @@ keep = "all"
 [[source.file]]
 path = "samples/k8s-audit/benign/k8s_normal_operations.json"
 sha256 = "4c0db70b59c1ade262b0aad3a8a55c6bb8718d7f90e3d577ca2dbf44a9156c79"
-tags = ["json"]
+tags = ["json", "audit-json"]
 unit = "file"
 keep = "all"
 
 [[source.file]]
 path = "samples/k8s-audit/malicious/k8s_exec_secret_exfil.json"
 sha256 = "30eb33a098818c808432d7d7b0bf1e96a30bec5f17feba9033720b0fa6561849"
-tags = ["json"]
+tags = ["json", "audit-json"]
 unit = "file"
 keep = "all"
 
@@ -3216,7 +3222,7 @@ licence_file = "LICENSES/wpt-BSD-3-Clause.txt"
 needs_notice = false
 mode = "committed"
 fetch = "git"
-changes = "Two files copied unchanged."
+changes = "The URL and IDNA test data and the email type's validation tests, copied unchanged."
 
 [[source.file]]
 path = "url/resources/urltestdata.json"
@@ -3232,6 +3238,13 @@ tags = ["domain"]
 unit = "file"
 keep = "all"
 
+[[source.file]]
+path = "html/semantics/forms/constraints/form-validation-validity-typeMismatch.html"
+sha256 = "cd912171756102f1209bab5ce5b378a06fe2d2794498f64e491a742b975715d1"
+tags = ["emails"]
+unit = "file"
+keep = "all"
+
 [[source]]
 id = "azure-sentinel"
 name = "Azure Sentinel sample data"
@@ -3243,7 +3256,7 @@ licence_file = "LICENSES/Azure-Sentinel-MIT.txt"
 needs_notice = false
 mode = "committed"
 fetch = "git"
-changes = "Raw-log text files from Sample Data/CEF and Sample Data/Syslog, the long ones cut to their first 40 to 150 lines, and the Meraki syslog sample from Tools/Syslog-cef-data-replicator copied unchanged. From the Trend Micro Vision One process events, the records holding a shared access token, one compact JSON record a line."
+changes = "Raw-log text files from Sample Data/CEF and Sample Data/Syslog, the long ones cut to their first 40 to 150 lines, and the Meraki syslog sample from Tools/Syslog-cef-data-replicator copied unchanged. From the Trend Micro Vision One process events, the records holding a shared access token, one compact JSON record a line. The GitHub scan and audit webhook events, one compact JSON record a line, packed."
 
 [[source.file]]
 path = "Sample Data/CEF/CitrixADC.txt"
@@ -3335,6 +3348,14 @@ sha256 = "1d79dfc4dedb308db9e6ec264582e4d3fe0e0eb7336180eaf53df693a016c7a9"
 tags = ["json"]
 unit = "line"
 keep = "extract json-array grep sharedAccessToken"
+
+[[source.file]]
+path = "Sample Data/githubscanaudit_CL.json"
+sha256 = "1fe803aa628d1465d69887376f3980434d9e1271b5e8dfed8b595ee8f619ef05"
+tags = ["json-wide"]
+unit = "line"
+keep = "extract json-array"
+gzip = true
 
 [[source]]
 id = "crowdsec-hub"
@@ -4101,7 +4122,7 @@ keep = "all"
 [[source.file]]
 path = ".tests/docker-logs/docker-logs.log"
 sha256 = "77e9c19d242bcd88fbce351babdb5ee1347b8fc7f482df152f70b636276f9d15"
-tags = ["mixed"]
+tags = ["mixed", "docker-json"]
 unit = "line"
 keep = "all"
 
@@ -4747,21 +4768,21 @@ keep = "all"
 [[source.file]]
 path = "tests/fixtures/generic/http_headers--example-com.out"
 sha256 = "566c5ae9e8921b54d1dc52fc250204a7bb8710dbc3fbbfe021235055f916918a"
-tags = ["http"]
+tags = ["http", "http-headers"]
 unit = "file"
 keep = "all"
 
 [[source.file]]
 path = "tests/fixtures/generic/http_headers--google-com.out"
 sha256 = "8fda270abd24a3b6f2f8962a700360f987a744f6f9d3a9bd630f4e9fe1ae56e8"
-tags = ["http"]
+tags = ["http", "http-headers"]
 unit = "file"
 keep = "all"
 
 [[source.file]]
 path = "tests/fixtures/generic/curl_head--ILvs-example-com.out"
 sha256 = "3eff456d936a7c1d0f82c89936d9f9a5431a24c13bce715d2daf29998581fe5b"
-tags = ["http"]
+tags = ["http", "http-headers"]
 unit = "file"
 keep = "all"
 
@@ -4803,7 +4824,7 @@ keep = "all"
 [[source.file]]
 path = "tests/fixtures/generic/debconf-show.json"
 sha256 = "8378cc4362611f33b8911e455a9f100fef443967b5e73b99663732aa8cba415e"
-tags = ["json"]
+tags = ["json", "name-value"]
 unit = "file"
 keep = "all"
 
@@ -19239,7 +19260,7 @@ licence_file = "LICENSES/kubernetes-website-CC-BY-4.0.txt"
 needs_notice = false
 mode = "committed"
 fetch = "git"
-changes = "Three example manifests copied unchanged. From the stateful application task page, the line running the mysql client with its password."
+changes = "Three example manifests copied unchanged. From the stateful application task page, the line running the mysql client with its password. Three manifests that set environment variables, copied unchanged, and the page on container resources, prose that names sizes."
 
 [[source.file]]
 path = "content/en/examples/secret/basicauth-secret.yaml"
@@ -19265,9 +19286,38 @@ keep = "all"
 [[source.file]]
 path = "content/en/docs/tasks/run-application/run-single-instance-stateful-application.md"
 sha256 = "321153fa1be6370a1080d5d5182f2700fe8e3914963252660fe1029afbf7d047"
-tags = ["text"]
+tags = ["text", "commands"]
 unit = "line"
 keep = "extract lines grep -ppassword"
+
+[[source.file]]
+path = "content/en/examples/pods/inject/secret-envars-pod.yaml"
+sha256 = "e1c9aac49faf520fecd5933bb834b45015cb455e99c5364b6cfe8a28fdf1bfb6"
+tags = ["name-value"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "content/en/examples/pods/inject/dependent-envars.yaml"
+sha256 = "9e40eae136ebb77ac91efd00d2fdd06ea199d9950cfe682f5c08298d117c892e"
+tags = ["name-value", "env-templates"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "content/en/examples/application/wordpress/wordpress-deployment.yaml"
+sha256 = "d834f10771caa2fd123494b6b1dccf9391bb89f78648871cf5278618bce491b3"
+tags = ["name-value"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "content/en/docs/concepts/configuration/manage-resources-containers.md"
+sha256 = "ac43c3ed84e9f97baeeb737e746763f236524e1a5aa33fc4d4b983a2d42e5f53"
+tags = ["prose", "sizes"]
+unit = "line"
+keep = "all"
+gzip = true
 
 [[source]]
 id = "sql-docs"
@@ -19285,14 +19335,14 @@ changes = "From the sqlcmd and mssql-conf pages, the sqlcmd command lines passin
 [[source.file]]
 path = "docs/tools/sqlcmd/sqlcmd-utility.md"
 sha256 = "caafad50f6a7d56b2f4959ff432778bd40ae4bc0255c4abac5e42e85436d6b09"
-tags = ["text"]
+tags = ["text", "commands"]
 unit = "line"
 keep = "extract lines grep 'sqlcmd -U someuser -P'"
 
 [[source.file]]
 path = "docs/linux/configure/mssql-conf.md"
 sha256 = "8f14cc1c3867c1c4d33a58df86383c6f8b08cb743eb1ddd708d804dc12c7e8cc"
-tags = ["text"]
+tags = ["text", "commands"]
 unit = "line"
 keep = "extract lines grep 'sqlcmd -S localhost,<new_tcp_port>'"
 
@@ -19316,7 +19366,7 @@ changes = "The AD Connector template copied unchanged."
 [[source.file]]
 path = "Solutions/ADConnector/templates/ADCONNECTOR.cfn.yaml"
 sha256 = "645726e610b795ebf50829048237a06b4d3fc0c6c83536cd6a6ad9fbece768a1"
-tags = ["yaml"]
+tags = ["yaml", "env-templates"]
 unit = "file"
 keep = "all"
 
@@ -19331,14 +19381,77 @@ licence_file = "LICENSES/curl-curl.txt"
 needs_notice = false
 mode = "committed"
 fetch = "git"
-changes = "From the --user option's page, the example line passing a user and password."
+changes = "From the --user option's page, the example line passing a user and password. From the manual, the scripting guide and seven other options' pages, the example command lines."
 
 [[source.file]]
 path = "docs/cmdline-opts/user.md"
 sha256 = "50b335f1cb836b920fa1089b9ef25d7b1923997de315775a5e9b0503d394d25a"
-tags = ["text"]
+tags = ["text", "commands"]
 unit = "line"
 keep = "extract lines grep user:secret"
+
+[[source.file]]
+path = "docs/MANUAL.md"
+sha256 = "159895bf6f7b2e9d8e2d36b6c53d63709914d75f3015b01d2ba288118ab42c2b"
+tags = ["commands"]
+unit = "line"
+keep = "extract shell-lines match '^curl (?![a-z]+( |$))'"
+
+[[source.file]]
+path = "docs/TheArtOfHttpScripting.md"
+sha256 = "4e6cb82dd200023f04ebde2b280e6db1ecfd10ab63dda02789c15ec02bfe260f"
+tags = ["commands"]
+unit = "line"
+keep = "extract shell-lines match '^curl (?![a-z]+( |$))'"
+
+[[source.file]]
+path = "docs/cmdline-opts/oauth2-bearer.md"
+sha256 = "444d4f732496fc3e0a95c249cccaf89660956f735c22263e398328ce3c72879c"
+tags = ["commands"]
+unit = "line"
+keep = "extract lines match '^  - -'"
+
+[[source.file]]
+path = "docs/cmdline-opts/header.md"
+sha256 = "e09ec103f3f541a96e6d5252d3c46da270b3163528d85ba7634f220e3355ee3c"
+tags = ["commands"]
+unit = "line"
+keep = "extract lines match '^  - -'"
+
+[[source.file]]
+path = "docs/cmdline-opts/cookie.md"
+sha256 = "991728ea7d823a71aa69299e68abc48f7fe00795260f4dda062b43f7c4159a53"
+tags = ["commands"]
+unit = "line"
+keep = "extract lines match '^  - -'"
+
+[[source.file]]
+path = "docs/cmdline-opts/proxy-user.md"
+sha256 = "534be65fd5a9cfa99f138a549d1679a274da4112a5421fde8e17da153b9e7dca"
+tags = ["commands"]
+unit = "line"
+keep = "extract lines match '^  - -'"
+
+[[source.file]]
+path = "docs/cmdline-opts/pass.md"
+sha256 = "a8686c015b0018b1f62ab14ff425b5c4727005bb60a376592c66c6dcc939532b"
+tags = ["commands"]
+unit = "line"
+keep = "extract lines match '^  - -'"
+
+[[source.file]]
+path = "docs/cmdline-opts/proxy.md"
+sha256 = "27e6fadbbb340ca7320b96167f631c32c2e08dd19efdac31f4dde1d0c8ced5c4"
+tags = ["commands"]
+unit = "line"
+keep = "extract lines match '^  - -'"
+
+[[source.file]]
+path = "docs/cmdline-opts/aws-sigv4.md"
+sha256 = "31a070ca52ad69628369c8656bce7dc8ee63c10ca505fdedaf21412e58f1fea9"
+tags = ["commands"]
+unit = "line"
+keep = "extract lines match '^  - -'"
 
 [[source]]
 id = "otrf-apt29"
@@ -19568,7 +19681,7 @@ changes = "Chapters 1 to 3 copied unchanged: prose typeset with curly quotes and
 [[source.file]]
 path = "src/epub/text/chapter-1.xhtml"
 sha256 = "78e777101e7a3d6dc723dbf6df5d851ae1ba6fd1ebaad29264b14607c9e23214"
-tags = ["text"]
+tags = ["text", "prose"]
 format = "text"
 unit = "line"
 keep = "all"
@@ -19576,7 +19689,7 @@ keep = "all"
 [[source.file]]
 path = "src/epub/text/chapter-2.xhtml"
 sha256 = "c5676c9d0b4ff82acea89cf03adbcec402dfa0f1be4fac1bf33c02fab3370db1"
-tags = ["text"]
+tags = ["text", "prose"]
 format = "text"
 unit = "line"
 keep = "all"
@@ -19584,7 +19697,1044 @@ keep = "all"
 [[source.file]]
 path = "src/epub/text/chapter-3.xhtml"
 sha256 = "1b3f3ea948d2051b31b653e91a2d81c07689ebce5ff7cac554b322b9f1c4ab44"
-tags = ["text"]
+tags = ["text", "prose"]
 format = "text"
 unit = "line"
 keep = "all"
+
+[[source]]
+id = "fluent-bit-kubernetes"
+name = "Fluent Bit Kubernetes filter test logs"
+url = "https://github.com/fluent/fluent-bit"
+ref = "e7117a6d3b8dbec1bc51e73d56793377e80e5fc1"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+licence_file = "LICENSES/fluent-bit-Apache-2.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "Eight Docker json-file logs the Kubernetes filter's tests read, copied unchanged."
+
+[[source.file]]
+path = "tests/runtime/data/kubernetes/log/core/core_unescaping_json.log"
+sha256 = "a6a701b62c389dd075ea324ce09878c314e6e674943b513fd8afb3aa2736c8a9"
+tags = ["docker-json"]
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "tests/runtime/data/kubernetes/log/core/core_unescaping_text.log"
+sha256 = "a93c9ebe696ba6ce40ec60a0ebaa5cc108f0812eb985a5228cd4e98c05ab0f6b"
+tags = ["docker-json"]
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+sha256 = "f72f3eee795f107ef29e9c89d9f7f5c7e72b1b25e6b6373b11eeb1a5184f70fa"
+tags = ["docker-json"]
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_invalid-json-1.log"
+sha256 = "9d38bd580f0c21428dbfa3507135163fd84f3a327e54479ba00577fd1d2834e8"
+tags = ["docker-json"]
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_multiple-1_container-1.log"
+sha256 = "ff678bfe0ee7243ff2a0337702640b576bcf966d5f2fbadfa515107a099e75af"
+tags = ["docker-json"]
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "tests/runtime/data/kubernetes/log/options/options_merge-log-enabled_json.log"
+sha256 = "c3f4d5e5b2179effec62c0467b72036d3e8841fdc29febe075a7c34df68c38b5"
+tags = ["docker-json"]
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "tests/runtime/data/kubernetes/log/options/options_merge-log-enabled_invalid-json.log"
+sha256 = "525a86c07923a922efab9156b1f63ea574dc945d4dc846e5b7117935afac3359"
+tags = ["docker-json"]
+unit = "line"
+keep = "all"
+
+[[source.file]]
+path = "tests/runtime/data/kubernetes/log/options/options_merge-log-trim-enabled_json.log"
+sha256 = "d98d34eda693dbe1893efb936e1fa79737958fd64715e16883846e81ff7b47bb"
+tags = ["docker-json"]
+unit = "line"
+keep = "all"
+
+[[source]]
+id = "docker-docs"
+name = "Docker Official Images documentation"
+url = "https://github.com/docker-library/docs"
+ref = "410cc2f9658905a2a376b9ff035c9e0f43506bcf"
+licence = "MIT"
+licence_read = "LICENSE"
+licence_file = "LICENSES/docker-library-docs-MIT.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "From five images' pages, the command lines that start docker, a continued line joined into one."
+
+[[source.file]]
+path = "mysql/content.md"
+sha256 = "6b3530e2da1d9c7c2ef5ded988544eba662e664fac7f1deb79a7fc1a78ee809e"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '^\$ docker ''''
+
+[[source.file]]
+path = "mariadb/content.md"
+sha256 = "bf4271e80bcadc95ad5f2c6a52d8ed91c67a9055435518e81e57f65af2641928"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '^\$ docker ''''
+
+[[source.file]]
+path = "postgres/content.md"
+sha256 = "29010810dd99d6fec2bb44432e5e086afcaa9b43aac86602a1075816cddf7485"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '^\$ docker ''''
+
+[[source.file]]
+path = "mongo/content.md"
+sha256 = "1b4a40cd6df19fff9019174ff7360643cdf05c9c84f2c2f07358ff49bfdf7d8b"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '^\$ docker ''''
+
+[[source.file]]
+path = "rabbitmq/content.md"
+sha256 = "a94a8446148fca678b0a5f2424cf4a96b4969cdb7d264b8936993e1d9cfaf730"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '^\$ docker ''''
+
+[[source]]
+id = "powershell-docs"
+name = "PowerShell documentation"
+url = "https://github.com/MicrosoftDocs/PowerShell-Docs"
+ref = "7fc681d1cd5cfb1a3129621e5be5d53fcee80f66"
+licence = "CC-BY-4.0"
+licence_read = "LICENSE.md"
+licence_file = "LICENSES/PowerShell-Docs-CC-BY-4.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "From the ConvertTo-SecureString and Get-Credential pages, the command lines naming a secure string, a credential or a password."
+
+[[source.file]]
+path = "reference/7.4/Microsoft.PowerShell.Security/ConvertTo-SecureString.md"
+sha256 = "6ae56866605a1f1d26e69e81f6063e4a5c6b388c50f563be04d0249214bd985a"
+tags = ["commands"]
+unit = "line"
+keep = '''extract lines match '^(PS C:|\$).*Secure|P@ssW0rD''''
+
+[[source.file]]
+path = "reference/7.4/Microsoft.PowerShell.Security/Get-Credential.md"
+sha256 = "e9d0108bac1ac30a1c0e3f523b9a753ca0bd415aabbfa85c3fa762b018036d75"
+tags = ["commands"]
+unit = "line"
+keep = '''extract lines match '^ *(PS |\$|Get-Cred|-Cred|New-Obj).*(Cred|Secur|Passw|PWord)''''
+
+[[source]]
+id = "atomic-red-team"
+name = "Atomic Red Team tests"
+url = "https://github.com/redcanaryco/atomic-red-team"
+ref = "a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6"
+licence = "MIT"
+licence_read = "LICENSE.txt"
+licence_file = "LICENSES/atomic-red-team-MIT.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "From 13 technique pages, the lines naming a password, a secure string, net user or net use, a continued line joined into one."
+
+[[source.file]]
+path = "atomics/T1021.002/T1021.002.yaml"
+sha256 = "85b7052fc180f8dc4b3153e716465b5c40beb2fa472f3b3ec0ce6c6933ee461f"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1078.003/T1078.003.yaml"
+sha256 = "71de5be3cbc06c17b3c657728832a2aeb4883e7ae42770333b7f4f99a83da5d9"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1098/T1098.yaml"
+sha256 = "920ab549584cf28bc3ad8348cd60d3cec769bd1aa4db4d176532e17b0c46322e"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1110.001/T1110.001.yaml"
+sha256 = "fa8eaf866bdb4ebb28cc775ec497f01eb53415cd85be85eaa29731bf58bc8a93"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1110.003/T1110.003.yaml"
+sha256 = "dc76fedc5d493c31dfc6cd4c31fd1229b0648c81cdb469a8ab3b03c4ff3151e0"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1114.002/T1114.002.yaml"
+sha256 = "642511d6a9e7076fb76e00f6037b2e4740fcf825b6e6e2b97b525ac5d3f72cd5"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1136.001/T1136.001.yaml"
+sha256 = "397dee40e2822730f97e9a5e9048ce22139e2d600bb11d5eb04e4375dc258cdc"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1136.002/T1136.002.yaml"
+sha256 = "f54262968ef7897af619b04f19a7299b462a5d1f3d901f7ddca49bb09bf917c7"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1136.003/T1136.003.yaml"
+sha256 = "e7c53a9cd9ff9d031c179a5abfa80596bebf101dbf1aa46cbcd567a7d130b97b"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1531/T1531.yaml"
+sha256 = "7fdb8e5e57c86a3c070d5eda730f605f17df27e9c19884b48903ea313d1a9a3e"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1552.004/T1552.004.yaml"
+sha256 = "79de610b85209b985d7617ef8c2d271d416d6ec623177f903c167a057e57f117"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1560.001/T1560.001.yaml"
+sha256 = "d99ca0cbff6a6d43e5d82b694ce75b72688fca96e4b71e7127f4828e9b397887"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source.file]]
+path = "atomics/T1564/T1564.yaml"
+sha256 = "641b0cdb115b856e51c0c3621c51cc4aa75ed7b458b54e6d9c2597ad8e9ede9a"
+tags = ["commands"]
+unit = "line"
+keep = '''extract shell-lines match '(?i)securestring|\bnet1? (user|use) |passw(or)?d''''
+
+[[source]]
+id = "aws-cli-examples"
+name = "AWS CLI command examples"
+url = "https://github.com/aws/aws-cli"
+ref = "736e35e13981efff10622f2582abc35e12ceb4de"
+licence = "Apache-2.0"
+licence_read = "LICENSE.txt"
+licence_file = "LICENSES/aws-cli-Apache-2.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The JSON input and output of ten commands' examples, each document compact on one line. The aws command lines of seven, a continued line joined into one, and the URLs the S3 presign examples print."
+
+[[source.file]]
+path = "awscli/examples/secretsmanager/get-secret-value.rst"
+sha256 = "54eadd89ff4150fb2345476ca34e095c2e591dee1d27ef8d6f722ab15096f766"
+tags = ["held-json", "audit-json"]
+unit = "line"
+keep = "extract rst-json"
+
+[[source.file]]
+path = "awscli/examples/secretsmanager/batch-get-secret-value.rst"
+sha256 = "a3271be050bb67aed9cda0cfb57758529e30feabe15f9539d3d1bb470c02b1ae"
+tags = ["held-json", "audit-json"]
+unit = "line"
+keep = "extract rst-json"
+
+[[source.file]]
+path = "awscli/examples/secretsmanager/list-secrets.rst"
+sha256 = "1210e0975d75747502dae2c6b44dd5083d5b513524c2402183f2d4c02c7cd20a"
+tags = ["audit-json"]
+unit = "line"
+keep = "extract rst-json"
+
+[[source.file]]
+path = "awscli/examples/sts/get-session-token.rst"
+sha256 = "4f7987df0557876ffe28017a4ed23ce8c9e3791d76de30abda8951a1b3c7141d"
+tags = ["audit-json"]
+unit = "line"
+keep = "extract rst-json"
+
+[[source.file]]
+path = "awscli/examples/sts/decode-authorization-message.rst"
+sha256 = "7003b273a97c746fb2beb390da2e6348e96860b5a0093ebd9c4dfec9b84cd063"
+tags = ["held-json", "audit-json"]
+unit = "line"
+keep = "extract rst-json"
+
+[[source.file]]
+path = "awscli/examples/iam/create-access-key.rst"
+sha256 = "fdd09dec1c76b226a8acc19047197face36e8d747a810412c8a9db95b9c73d07"
+tags = ["audit-json"]
+unit = "line"
+keep = "extract rst-json"
+
+[[source.file]]
+path = "awscli/examples/iam/change-password.rst"
+sha256 = "686bf6a3395f560a4a83e3ef7c110ffe7df89bff0b9a873a1838fd61a44d83ca"
+tags = ["audit-json"]
+unit = "line"
+keep = "extract rst-json"
+
+[[source.file]]
+path = "awscli/examples/ecs/describe-task-definition.rst"
+sha256 = "63887b13743a10a878ae9fe6ff0baa430d2aa05be1dbc006691e12de0a154f29"
+tags = ["name-value", "audit-json"]
+unit = "line"
+keep = "extract rst-json"
+
+[[source.file]]
+path = "awscli/examples/ecs/register-task-definition.rst"
+sha256 = "fc65a2779c6bdb81c191b5cb64e73275ce3d8a14aecc58fad6d86426112f62dd"
+tags = ["name-value", "audit-json"]
+unit = "line"
+keep = "extract rst-json"
+
+[[source.file]]
+path = "awscli/examples/cognito-idp/initiate-auth.rst"
+sha256 = "64b66101074e62ae91d83461c9f996817c22ab1239cf82bce8f38a77fcf4128f"
+tags = ["audit-json"]
+unit = "line"
+keep = "extract rst-json"
+
+[[source.file]]
+path = "awscli/examples/secretsmanager/put-secret-value.rst"
+sha256 = "218133df4a278136506f36005c7a24392b0af3cc8bcd6dd7d19b77da945ae0a0"
+tags = ["commands"]
+unit = "line"
+keep = "extract shell-lines match '^aws '"
+
+[[source.file]]
+path = "awscli/examples/iam/update-login-profile.rst"
+sha256 = "aefd2d614e5c434fd922a97cedc55be054d82c24e83a4e688a73b8ca16e35f49"
+tags = ["commands"]
+unit = "line"
+keep = "extract shell-lines match '^aws '"
+
+[[source.file]]
+path = "awscli/examples/redshift/create-cluster.rst"
+sha256 = "10fc3e9b3cb4a8c1a02b468424b9de13fc40b636b217ae4f6655184287cd767c"
+tags = ["commands"]
+unit = "line"
+keep = "extract shell-lines match '^aws '"
+
+[[source.file]]
+path = "awscli/examples/rds/create-db-instance.rst"
+sha256 = "059ef6d1abee0ca57965fa391fdf091da015930b5929d23846717a686a99f871"
+tags = ["commands"]
+unit = "line"
+keep = "extract shell-lines match '^aws '"
+
+[[source.file]]
+path = "awscli/examples/ds/reset-user-password.rst"
+sha256 = "8decf921a414ad5b5ecc7132d761716d454220d216203cc9e7a6d9acbb1265fa"
+tags = ["commands"]
+unit = "line"
+keep = "extract shell-lines match '^aws '"
+
+[[source.file]]
+path = "awscli/examples/cognito-idp/sign-up.rst"
+sha256 = "df84640dba1dc5f9dead996afe4b6188edf30b54744ad8b02e158423fe1569e5"
+tags = ["commands"]
+unit = "line"
+keep = "extract shell-lines match '^aws '"
+
+[[source.file]]
+path = "awscli/examples/cognito-idp/admin-initiate-auth.rst"
+sha256 = "0ad944aa64a572bbd39a0c74c624f4223e748e9ddd5ed1b74763cfacc107ea2c"
+tags = ["commands"]
+unit = "line"
+keep = "extract shell-lines match '^aws '"
+
+[[source.file]]
+path = "awscli/examples/s3/presign.rst"
+sha256 = "610e98214531ec051376235cf8a18e315bd927c1c92010904dcfef1069dddb2c"
+tags = ["query-strings"]
+unit = "line"
+keep = "extract shell-lines match '^https://'"
+
+[[source]]
+id = "cloud-custodian-events"
+name = "Cloud Custodian CloudTrail event tests"
+url = "https://github.com/cloud-custodian/cloud-custodian"
+ref = "242e8a88e0948e527db2e9e6f624105050731c06"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+licence_file = "LICENSES/cloud-custodian-Apache-2.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "Two CloudTrail events copied unchanged."
+
+[[source.file]]
+path = "tests/data/cwe/event-cloud-trail-create-db.json"
+sha256 = "ecf73d1dec8ba0c92661d9d2495dcd5322bc1243383d67e1e46fc5c9b3e9d960"
+tags = ["audit-json"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "tests/data/cwe/event-cloud-trail-create-volume.json"
+sha256 = "8303858e1da2dc2161ed706f1245aad1a8ab1ae5716004b2824d2412424e1674"
+tags = ["audit-json"]
+unit = "file"
+keep = "all"
+
+[[source]]
+id = "coreruleset"
+name = "OWASP CRS regression tests"
+url = "https://github.com/coreruleset/coreruleset"
+ref = "e187daa08ae79bdcfe42ea1c06fdf7c8f40cf914"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+licence_file = "LICENSES/coreruleset-Apache-2.0.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "Six rules' regression tests copied unchanged, each a set of HTTP requests written as YAML."
+
+[[source.file]]
+path = "tests/regression/tests/REQUEST-920-PROTOCOL-ENFORCEMENT/920450.yaml"
+sha256 = "151c01d4295390e3ee529afab05f4c0691e589616bde74d1cf11b8e134fc179b"
+tags = ["http-headers"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "tests/regression/tests/REQUEST-921-PROTOCOL-ATTACK/921130.yaml"
+sha256 = "989aa60166cfa06d6a7d219d8d1af3faa6e183d6874a075a16cdfab98bc7a141"
+tags = ["http-headers"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "tests/regression/tests/REQUEST-921-PROTOCOL-ATTACK/921250.yaml"
+sha256 = "de707e38f831827a69a58582be8cb50ec48a56c4a9293c13c3dea998621233da"
+tags = ["http-headers"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "tests/regression/tests/REQUEST-942-APPLICATION-ATTACK-SQLI/942421.yaml"
+sha256 = "3989ec9dfa1d013f588d1704b7f0b0f5e90fb757d4a8063811d700250df62227"
+tags = ["http-headers"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "tests/regression/tests/REQUEST-942-APPLICATION-ATTACK-SQLI/942530.yaml"
+sha256 = "94fcb51d437c39b9880932bed024328c55f205f7b3396f058b9dccbe81f2749b"
+tags = ["http-headers"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "tests/regression/tests/REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION/943120.yaml"
+sha256 = "174e9f195313ee64f6220fdf2dceb745710704650478ce5c6d44443acadde4ff"
+tags = ["http-headers"]
+unit = "file"
+keep = "all"
+
+[[source]]
+id = "postgres-operator-docs"
+name = "Postgres Operator documentation"
+url = "https://github.com/zalando/postgres-operator"
+ref = "4c2f11717949ac1261452ca37a332a83485504ae"
+licence = "MIT"
+licence_read = "LICENSE"
+licence_file = "LICENSES/postgres-operator-MIT.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "From the user guide, the lines running psql or setting a password."
+
+[[source.file]]
+path = "docs/user.md"
+sha256 = "3f979cfcd3bc0167c5c1219943b085429e5a8d677034b4e90bd33291470cb4b4"
+tags = ["commands"]
+unit = "line"
+keep = "extract shell-lines match '^(export |psql )|password(1|key|_encryption)?: '"
+
+[[source]]
+id = "valkey-conf"
+name = "Valkey sample configuration"
+url = "https://github.com/valkey-io/valkey"
+ref = "2f51335a6a695df3b57a2691eacfe87945e38941"
+licence = "BSD-3-Clause"
+licence_read = "COPYING"
+licence_file = "LICENSES/valkey-BSD-3-Clause.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The directives set in valkey.conf, those shown commented out with a number, a size or a password, and the table of size units."
+
+[[source.file]]
+path = "valkey.conf"
+sha256 = "443f52ea51cd7874c83d2da807ff50b50c98a231673c1b603fb0ab245c94624f"
+tags = ["sizes"]
+unit = "line"
+keep = "extract lines match '^[a-z]|^# [a-z][a-z0-9-]+ [0-9]|^# [0-9]+[kmg]b? =>|^# requirepass |^#   user '"
+
+[[source]]
+id = "rails-inflections"
+name = "Rails inflector test cases"
+url = "https://github.com/rails/rails"
+ref = "45d3a99311e227c5e5b56a74e8e64dc63bf589d1"
+licence = "MIT"
+licence_read = "activesupport/MIT-LICENSE"
+licence_file = "LICENSES/rails-MIT.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The lines pairing one written form of a name with another."
+
+[[source.file]]
+path = "activesupport/test/inflector_test_cases.rb"
+sha256 = "9e2074ddbd17715c517dd04e989c65e198c171638813f50d0e0cdfec3320b120"
+tags = ["names"]
+unit = "line"
+keep = '''extract lines match '^    "[^"]+" *=> "[^"]*"''''
+
+[[source]]
+id = "heck-tests"
+name = "heck case conversion tests"
+url = "https://github.com/withoutboats/heck"
+ref = "1facf09f2698641a1100ad4acc331a8aa82c728f"
+licence = "MIT"
+licence_read = "LICENSE-MIT"
+licence_file = "LICENSES/heck-MIT.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The lines of the snake case test table."
+
+[[source.file]]
+path = "src/snake.rs"
+sha256 = "2f3c80c5207ecb03763bffbdc97c3603bbfb1316f96c9faf505237898889c8b7"
+tags = ["names"]
+unit = "line"
+keep = "extract lines match '^    t!'"
+
+[[source]]
+id = "semver-tests"
+name = "semver crate version tests"
+url = "https://github.com/dtolnay/semver"
+ref = "9e60e4c214ce1d6df47e0db031eb5bf9453789d4"
+licence = "MIT"
+licence_read = "LICENSE-MIT"
+licence_file = "LICENSES/semver-crate-MIT.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The lines reading a version, valid or not."
+
+[[source.file]]
+path = "tests/test_version.rs"
+sha256 = "bca3dccc0add95f657ebb1e37d9d7ff2235b5a151dafe1c8335a1190ea02af2e"
+tags = ["versions"]
+unit = "line"
+keep = '''extract lines match 'version(_err)?\("''''
+
+[[source]]
+id = "go-mod-semver"
+name = "Go module version tests"
+url = "https://github.com/golang/mod"
+ref = "f7327ef01283f41ade643437bc8f16d4a9655084"
+licence = "BSD-3-Clause"
+licence_read = "LICENSE"
+licence_file = "LICENSES/go-BSD-3-Clause.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The table of versions with their canonical form, empty for one that isn't valid."
+
+[[source.file]]
+path = "semver/semver_test.go"
+sha256 = "16691b910acbc440d06b37ecd8a14d8ef07e9a459ec3619160d172e99694ab0b"
+tags = ["versions"]
+unit = "line"
+keep = '''extract lines match '^\t\{"''''
+
+[[source]]
+id = "go-mail-tests"
+name = "Go net/mail address tests"
+url = "https://github.com/golang/go"
+ref = "01ca1818d219ff6f997ece77841609dd862382e8"
+licence = "BSD-3-Clause"
+licence_read = "LICENSE"
+licence_file = "LICENSES/go-BSD-3-Clause.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The lines holding an address under a reserved example or test domain. A line naming a real address is left out."
+
+[[source.file]]
+path = "src/net/mail/message_test.go"
+sha256 = "2d6054f70b4f8d2c4a8471a0d2a3592d44f94c0eca87f1cc8af9c226a755aa8c"
+tags = ["emails"]
+unit = "line"
+keep = '''extract lines match '^(?!.*(golang\.org|gmail|ulg|foo\.bar|Asem|asjo|@test\.com)).*@([a-z0-9-]+\.)*(example(\.(com|net|org))?|test)\b''''
+
+[[source]]
+id = "envsubst-tests"
+name = "envsubst template tests"
+url = "https://github.com/a8m/envsubst"
+ref = "8da3c87702d5c649f5f30730ef2e48bb502bb870"
+licence = "MIT"
+licence_read = "LICENSE"
+licence_file = "LICENSES/envsubst-MIT.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The lines of the parser's test table."
+
+[[source.file]]
+path = "parse/parse_test.go"
+sha256 = "82b7968c87513ccbb3ed7af4b254cca83528947b4ad05d64918f88e65aeac951"
+tags = ["env-templates"]
+unit = "line"
+keep = '''extract lines match '^\t\{".*\$''''
+
+[[source]]
+id = "python-dotenv-tests"
+name = "python-dotenv variable tests"
+url = "https://github.com/theskumar/python-dotenv"
+ref = "4fbc6ff07215367ece731006855e732d1405992c"
+licence = "BSD-3-Clause"
+licence_read = "LICENSE"
+licence_file = "LICENSES/python-dotenv-BSD-3-Clause.txt"
+needs_notice = false
+mode = "committed"
+fetch = "git"
+changes = "The lines holding a variable reference."
+
+[[source.file]]
+path = "tests/test_main.py"
+sha256 = "3b2f4bf1ca0d0a87bfac8c14c7236b42b39f444dcc148f751ef7b3f65c89342a"
+tags = ["env-templates"]
+unit = "line"
+keep = "extract lines grep ${"
+
+[[source]]
+id = "sotm34"
+name = "Honeynet Scan of the Month 34 logs, shared by Anton Chuvakin"
+url = "http://log-sharing.dreamhosters.com/"
+ref = "SotM34-anton.tar.gz"
+licence = "LicenseRef-public-use"
+licence_read = 'Page: "License / permission to use: public; use for whatever you want."'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file."
+
+[[source.file]]
+path = "messages"
+url = "https://log-sharing.dreamhosters.com/SotM34-anton.tar.gz"
+member = "SotM34/syslog/messages*"
+sha256 = "93c345ab7645740f579d92296531a599602feaad0005c64a2e0d3a31b7e3c72c"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 150_252
+
+[[source.file]]
+path = "secure"
+url = "https://log-sharing.dreamhosters.com/SotM34-anton.tar.gz"
+member = "SotM34/syslog/secure*"
+sha256 = "93c345ab7645740f579d92296531a599602feaad0005c64a2e0d3a31b7e3c72c"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 142_127
+
+[[source.file]]
+path = "maillog"
+url = "https://log-sharing.dreamhosters.com/SotM34-anton.tar.gz"
+member = "SotM34/syslog/maillog*"
+sha256 = "93c345ab7645740f579d92296531a599602feaad0005c64a2e0d3a31b7e3c72c"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 185_910
+
+[[source.file]]
+path = "access_log"
+url = "https://log-sharing.dreamhosters.com/SotM34-anton.tar.gz"
+member = "SotM34/http/access_log*"
+sha256 = "93c345ab7645740f579d92296531a599602feaad0005c64a2e0d3a31b7e3c72c"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 487_737
+
+[[source.file]]
+path = "iptablesyslog"
+url = "https://log-sharing.dreamhosters.com/SotM34-anton.tar.gz"
+member = "SotM34/iptables/iptablesyslog"
+sha256 = "93c345ab7645740f579d92296531a599602feaad0005c64a2e0d3a31b7e3c72c"
+tags = ["real-firewall"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 892_344
+
+[[source]]
+id = "zenodo-20001206-x"
+name = "Web Server Log Dataset, organisation X, a public sector body in Indonesia"
+url = "https://zenodo.org/records/20001206"
+ref = "10.5281/zenodo.20001206"
+licence = "MIT"
+licence_read = "Record: licence mit-license"
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file."
+
+[[source.file]]
+path = "auth.log"
+url = "https://zenodo.org/api/records/20001206/files/organization-x.zip/content"
+member = "organization-x/log/auth.log*"
+sha256 = "1429caba2803c3e8c90e9fb287bc04f6f8249f8bb34712b39127044e134d631f"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 222_622
+
+[[source.file]]
+path = "syslog"
+url = "https://zenodo.org/api/records/20001206/files/organization-x.zip/content"
+member = "organization-x/log/syslog*"
+sha256 = "1429caba2803c3e8c90e9fb287bc04f6f8249f8bb34712b39127044e134d631f"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 131_372
+
+[[source.file]]
+path = "web-access.log"
+url = "https://zenodo.org/api/records/20001206/files/organization-x.zip/content"
+member = "organization-x/log/apache2/web-access.log*"
+sha256 = "1429caba2803c3e8c90e9fb287bc04f6f8249f8bb34712b39127044e134d631f"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 813_860
+
+[[source]]
+id = "zenodo-20001206-y"
+name = "Web Server Log Dataset, organisation Y, a public sector body in Indonesia"
+url = "https://zenodo.org/records/20001206"
+ref = "10.5281/zenodo.20001206"
+licence = "MIT"
+licence_read = "Record: licence mit-license"
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file."
+
+[[source.file]]
+path = "auth.log.4"
+url = "https://zenodo.org/api/records/20001206/files/organization-y.zip/content"
+range = "75952483-78310522"
+member = "organization-y/log/var/log/auth.log.4.gz"
+sha256 = "d7d3399291751fb29a7bd7b903ab3e0e905bd3079eebfa7f159d7c9dfa6c87db"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 457_788
+
+[[source.file]]
+path = "syslog.3"
+url = "https://zenodo.org/api/records/20001206/files/organization-y.zip/content"
+range = "386138536-388402294"
+member = "organization-y/log/var/log/syslog.3.gz"
+sha256 = "b8976d473e3ba347faedb9ff4f1922d601ff2e2adc314be37d299e2b41e7f276"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 571_308
+
+[[source.file]]
+path = "sub8.access_log"
+url = "https://zenodo.org/api/records/20001206/files/organization-y.zip/content"
+range = "40481407-40894763"
+member = "organization-y/log/home/sub8.domain1.com/logs/*"
+sha256 = "1d9016a5fda61b934ca113de9f08be8e74d42d8ddc89f173bc3cb179e2b3d6b4"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 772_731
+
+[[source.file]]
+path = "sub14.access_log"
+url = "https://zenodo.org/api/records/20001206/files/organization-y.zip/content"
+range = "11923355-12137809"
+member = "organization-y/log/home/sub14.domain1.com/logs/*"
+sha256 = "69e75f9c4216bdd9b8929d27b6d6cba35974f73ff9c5ad089d9b13907ce72f63"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 793_192
+
+[[source.file]]
+path = "sub22.access_log"
+url = "https://zenodo.org/api/records/20001206/files/organization-y.zip/content"
+range = "32398814-32705122"
+member = "organization-y/log/home/sub22.domain1.com/logs/*"
+sha256 = "5f4e7c38c6e0f0060ed59da1bb3f38678f32067774c257f1fdef68bccda2b510"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 788_726
+
+[[source]]
+id = "secrepo"
+name = "Security Repo by Mike Sconzo"
+url = "https://www.secrepo.com/"
+ref = "auth.log.gz"
+licence = "CC-BY-4.0"
+licence_read = 'Page: "licensed under a Creative Commons Attribution 4.0 International License"'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file."
+
+[[source.file]]
+path = "auth.log.gz"
+url = "https://www.secrepo.com/auth.log/auth.log.gz"
+sha256 = "b963369529d0ccda482d373d08fef44eda0f212dd6d8f93906d11f02f830e429"
+tags = ["real-syslog"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 429_636
+
+[[source]]
+id = "zenodo-18895701"
+name = "Access log of an online shop"
+url = "https://zenodo.org/records/18895701"
+ref = "10.5281/zenodo.18895701"
+licence = "CC-BY-4.0"
+licence_read = 'Record: licence cc-by-4.0'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file."
+
+[[source.file]]
+path = "domain.access.log"
+url = "https://zenodo.org/api/records/18895701/files/domain.access.log-20251208.anonymized.txt/content"
+sha256 = "d60f8cf9a907a7d70df201e8d931b5df6d3d384e21ed058551cc154089b84f59"
+tags = ["real-access"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 635_693
+
+[[source]]
+id = "bots-v1"
+name = "Splunk Boss of the SOC dataset, version 1"
+url = "https://github.com/splunk/botsv1"
+ref = "botsv1"
+licence = "CC0-1.0"
+licence_read = 'README.md, Copyright and License: CC0 Public Domain Dedication'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the first bytes of each file."
+
+[[source.file]]
+path = "fgt_traffic"
+url = "https://s3.amazonaws.com/botsdataset/botsv1/json-by-sourcetype/botsv1.fgt_traffic.json.gz"
+range = "0-2999999"
+sha256 = "ac6c94131b6bb59747a55152332b1703764a3da58326e9ec8e308ce5d0a0ec77"
+tags = ["real-firewall"]
+unit = "line"
+keep = "extract splunk-raw spread 4000"
+bytes = 1_912_610
+
+[[source.file]]
+path = "suricata"
+url = "https://s3.amazonaws.com/botsdataset/botsv1/json-by-sourcetype/botsv1.suricata.json.gz"
+range = "0-2999999"
+sha256 = "80fdfc7a6f5dc9b17b5b4146c19a86826c09073847e9faecd2aad7c6c09343fd"
+tags = ["real-json"]
+unit = "line"
+keep = "extract splunk-raw spread 4000"
+bytes = 1_540_390
+
+[[source.file]]
+path = "iis.json.gz"
+url = "https://s3.amazonaws.com/botsdataset/botsv1/json-by-sourcetype/botsv1.iis.json.gz"
+sha256 = "b009878a79061cc3bd1f0c1a732659bfbd67ebd78a7df6985658576ee39f4b71"
+tags = ["real-w3c"]
+unit = "line"
+keep = '''extract splunk-raw match '^\d{4}-' spread 4000'''
+bytes = 900_850
+
+[[source]]
+id = "flypaper"
+name = "flypaper honeypot sessions"
+url = "https://github.com/zer0contextlost/flypaper"
+ref = "493e30ed06c8e5202acda9483421de95232f2552"
+licence = "CC-BY-4.0"
+licence_read = 'README.md: Data: [CC-BY-4.0](LICENSE)'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Lines taken evenly from the whole of each file. A CSV file keeps its header, and none of its records spans lines."
+
+[[source.file]]
+path = "sessions-2026-12-14.jsonl.gz"
+url = "https://raw.githubusercontent.com/zer0contextlost/flypaper/493e30ed06c8e5202acda9483421de95232f2552/sessions/2026-12/sessions-2026-12-14.jsonl.gz"
+sha256 = "9bb68736acd2b5e893ba62ba71e9b4bc5f0e7d788e43cf2fb8445f67ab8fd57a"
+tags = ["real-json"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 13_713_859
+
+[[source.file]]
+path = "campaigns/campaigns.csv"
+url = "https://raw.githubusercontent.com/zer0contextlost/flypaper/493e30ed06c8e5202acda9483421de95232f2552/campaigns/campaigns.csv"
+sha256 = "d316efa9c010e9149aac44f38b1d063d9300b8bb1c58c96ccae9c4653093e231"
+tags = ["real-csv"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 2_888_583
+
+[[source.file]]
+path = "campaigns/campaign_ips.csv.gz"
+url = "https://raw.githubusercontent.com/zer0contextlost/flypaper/493e30ed06c8e5202acda9483421de95232f2552/campaigns/campaign_ips.csv.gz"
+sha256 = "293efadfde76c9ff65efe0bc76f7bdad2a6287489bb457c15ad5c07ffc6be9fc"
+tags = ["real-csv"]
+unit = "line"
+keep = "extract log-lines spread 4000"
+bytes = 356_181
+
+[[source]]
+id = "coreruleset-lists"
+name = "OWASP CRS file-name lists"
+url = "https://github.com/coreruleset/coreruleset"
+ref = "e187daa08ae79bdcfe42ea1c06fdf7c8f40cf914"
+licence = "Apache-2.0"
+licence_read = "LICENSE"
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. Unchanged."
+
+[[source.file]]
+path = "restricted-files.data"
+url = "https://raw.githubusercontent.com/coreruleset/coreruleset/e187daa08ae79bdcfe42ea1c06fdf7c8f40cf914/rules/restricted-files.data"
+sha256 = "e03d772a4607931e9d2060aa8856ac489ed3160f994f18401b9ba22bef1f390f"
+tags = ["word-list"]
+unit = "file"
+keep = "all"
+
+[[source.file]]
+path = "lfi-os-files.data"
+url = "https://raw.githubusercontent.com/coreruleset/coreruleset/e187daa08ae79bdcfe42ea1c06fdf7c8f40cf914/rules/lfi-os-files.data"
+sha256 = "97c643710e88d9ff3ad9bf2464fd1e812550048167d95fadf17bcbc40a7b305d"
+tags = ["word-list"]
+unit = "file"
+keep = "all"
+
+[[source]]
+id = "bots-v3"
+name = "Splunk Boss of the SOC v3"
+url = "https://github.com/splunk/botsv3"
+ref = "botsv3"
+licence = "CC0-1.0"
+licence_read = 'README.md, Copyright and License: CC0 Public Domain Dedication'
+needs_notice = false
+mode = "local"
+fetch = "url"
+changes = "Local only. The Cisco ASA, VPC flow, S3 access and load balancer records of the first two index journals, taken evenly."
+
+[[source.file]]
+path = "cisco-asa-106023"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-firewall"]
+unit = "line"
+keep = '''extract find '%ASA-\d-106023: [\x20-\x7e]+' spread 4000'''
+bytes = 436_605
+
+[[source.file]]
+path = "cisco-asa-other"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-firewall"]
+unit = "line"
+keep = '''extract find '%ASA-\d-(?!106023)\d{6}: [\x20-\x7e]+' spread 4000'''
+bytes = 516_763
+
+[[source.file]]
+path = "vpcflow"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-vpc-flow"]
+unit = "line"
+keep = '''extract find '2 \d{12} eni-[0-9a-f]+(?: \S+){10} (?:OK|NODATA|SKIPDATA)' spread 4000'''
+bytes = 443_604
+
+[[source.file]]
+path = "s3-accesslogs"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-s3"]
+unit = "line"
+keep = '''extract find '[0-9a-f]{64} [\w.-]+ \[[\x20-\x7e]+" -''''
+bytes = 62_210
+
+[[source.file]]
+path = "elb-accesslogs"
+url = "https://botsdataset.s3.amazonaws.com/botsv3/botsv3_data_set.tgz"
+range = "0-102399999"
+member = "*/rawdata/journal.gz"
+sha256 = "4b10c89b826af09809410231f26b8d9aaaa8ce89e07a76053c70aa84410dd555"
+tags = ["real-alb"]
+unit = "line"
+keep = '''extract find 'https? \d{4}-\d\d-\d\dT[\d:.]+Z app/[\x20-\x7e]+"''''
+bytes = 13_065

@@ -12,8 +12,8 @@
 //! time and dispatches to that tier's engine at match time:
 //!
 //! - **Byte** (<= 30 ns) -- direct byte ops: `memchr` / `memchr2` /
-//!   `memchr3` / single-byte `starts_with` / `ends_with` / `==`, and a table
-//!   scan for ASCII class runs at either end (`^\d\d`, `\w+=\S+$`).
+//!   `memchr3` / single-byte `starts_with` / `ends_with` / `==`, and a walk
+//!   along a chain of literals and class runs (`^\d\d`, `([a-z]+)=([0-9]+)`).
 //! - **Literal** (<= 200 ns) -- single multi-byte literal:
 //!   `memmem::Finder` / multi-byte `starts_with` / `ends_with` / `==`.
 //! - **`LiteralSet`** (<= 500 ns) -- `aho-corasick` over >= 2 literals,
@@ -77,21 +77,30 @@
 //! let err = StrMatcher::builder()
 //!     .min_tier(Tier::LiteralSet)
 //!     .on_below_min(OnBelowMin::Reject)
-//!     .build(r"\w+@\w+")
+//!     .build(r"\berror\b")
 //!     .unwrap_err();
 //! assert!(err.to_string().contains("tier"));
 //! # Ok::<(), grippo::strmatch::BuildError>(())
 //! ```
 
+#[cfg(any(
+    feature = "backtracking",
+    feature = "format-kv-patterns",
+    feature = "grok"
+))]
+pub(crate) mod broken;
 mod cached;
+mod chain;
 mod charset;
 mod classify;
 pub(crate) mod dense;
 mod dialect;
 mod direct;
-mod endrun;
+#[cfg(feature = "regex")]
+pub mod drop_in;
 #[cfg(feature = "glob")]
 mod glob;
+mod joined;
 mod js;
 mod literals;
 mod ops;
@@ -104,10 +113,15 @@ pub(crate) mod scan;
 
 use thiserror::Error;
 
+#[cfg(feature = "grok")]
+pub(crate) use classify::repeats_rewritten;
 use classify::{Classified, Groups, Options};
+use dialect::Terminators;
 #[doc(hidden)]
 pub use dialect::ascii_set;
+use joined::Joined;
 use plan::{Matches, Plan};
+use regex_syntax::hir::Hir;
 
 pub use crate::sub::core::Dialect;
 pub use crate::sub::core::Tier;
@@ -116,8 +130,6 @@ pub use crate::sub::signature::signature::{
     MAX_ALL_OF, MAX_VERIFY, Signature, SignatureBuilder, SignatureError, SignatureMatch,
     SignatureScratch, SignatureSet, Specificity, Verify,
 };
-#[cfg(test)]
-pub(crate) use direct::GaveUp;
 /// A regex's lazy DFA pair searched without meta's front door, for the crates
 /// whose regex tiers reject on the hot path.
 #[doc(hidden)]
@@ -125,8 +137,9 @@ pub use direct::{Direct, DirectPlan};
 #[cfg(feature = "glob")]
 pub use glob::{GlobBuilder, GlobMatcher};
 pub use literals::{FindIter, LiteralSet, LiteralSetBuilder};
-pub use ops::{Captures, ReplaceError, ReplaceSyntax, Replacement};
+pub use ops::{Captures, Hold, ReplaceError, ReplaceSyntax};
 pub use plan::BacktrackLimitError;
+pub use replace::Replacement;
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -141,6 +154,15 @@ pub struct Match {
     pub start: usize,
     /// One past the last byte of the match.
     pub end: usize,
+}
+
+impl Match {
+    const fn over(at: std::ops::Range<usize>) -> Self {
+        Self {
+            start: at.start,
+            end: at.end,
+        }
+    }
 }
 
 /// Like [`Match`] but also identifies which input pattern matched in a
@@ -325,6 +347,8 @@ pub struct StrMatcher {
     hint: &'static str,
     /// Iterate with Java's rule for empty matches.
     java_empty: bool,
+    /// See [`Classified::line_end`].
+    line_end: Option<Terminators>,
     dialect: Dialect,
     /// No match is empty, so a match that ends the haystack is the last.
     non_empty: bool,
@@ -338,6 +362,10 @@ pub struct StrMatcher {
     /// This matcher's number, unique in the process, stamped on the
     /// [`Captures`] it makes so `captures_into` knows them in one compare.
     id: u64,
+    /// What this matcher was built with, to build `whole`.
+    builder: StrMatcherBuilder,
+    /// The matcher for [`Hold::Whole`], `None` when it can't be built.
+    whole: std::sync::OnceLock<Option<Box<Self>>>,
 }
 
 /// The number the next [`StrMatcher`] built takes. 0 stamps no matcher.
@@ -433,7 +461,17 @@ impl StrMatcher {
     /// backtracking to search a span.
     #[must_use]
     pub fn find_within(&self, hay: &[u8], from: usize, to: usize) -> Option<Match> {
-        self.plan.find_within(hay, from, to)
+        let end = self.line_end.filter(|_| to < hay.len());
+        let Some(t) = end.and_then(|end| end.final_in(hay)) else {
+            return self.plan.find_within(hay, from, to);
+        };
+        let cut = self.plan.inner().find_within(&hay[..t], from, to);
+        if to <= t {
+            return cut;
+        }
+        // The bound splits the terminator, and a match may take the part before it.
+        let split = self.plan.find_within(hay, from, to);
+        split.into_iter().chain(cut).min_by_key(|m| m.start)
     }
 
     /// The most bytes a literal search that finds a match may read besides
@@ -456,8 +494,7 @@ impl StrMatcher {
     /// Every non-overlapping match in order, each found as the iterator is
     /// advanced. On the Regex tier an iterator holds a search cache from when
     /// it is made to its first `None` or its drop, so iterators alive at once
-    /// each take one from the regex's pool. Under Java's rule for empty matches
-    /// it takes the cache at its first `next`. A count reads only match ends, so
+    /// each take one from the regex's pool. A count reads only match ends, so
     /// the first span read after count-only searches may grow that cache once.
     /// A pattern anchored at the start or the end matches once at most, and
     /// on the Regex tier, under the regex crate's rule for empty matches, it is
@@ -483,7 +520,7 @@ impl StrMatcher {
     )]
     fn matches_all<'h>(&self, hay: &'h [u8]) -> Matches<'_, 'h> {
         #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-        if self.plan.backtracks() {
+        if matches!(self.plan, Plan::Backtrack(_)) {
             return self
                 .matches(hay, None, usize::MAX)
                 .unwrap_or_else(|_| Matches::none());
@@ -536,7 +573,7 @@ impl StrMatcher {
             return Ok(Matches::none());
         }
         #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-        if self.plan.backtracks() {
+        if matches!(self.plan, Plan::Backtrack(_)) {
             let mut found: Vec<Match> = Vec::new();
             let complete = self.each_match(hay, |m| {
                 if text.is_none_or(|t| on_boundaries(t, m)) {
@@ -574,17 +611,7 @@ impl StrMatcher {
     /// `&str`.
     #[must_use]
     pub fn find_str(&self, hay: &str) -> Option<Match> {
-        match self.plan.find(hay.as_bytes()) {
-            Some(m) if !on_boundaries(hay, m) => {
-                let mut first = None;
-                self.each_match_str(hay, |m| {
-                    first = Some(m);
-                    false
-                });
-                first
-            }
-            found => found,
-        }
+        self.try_find_str(hay).ok().flatten()
     }
 
     /// [`Self::is_match_str`], `Err` where the backtracking tier passed its
@@ -608,14 +635,11 @@ impl StrMatcher {
         match self.plan.try_find(hay.as_bytes())? {
             Some(m) if !on_boundaries(hay, m) => {
                 let mut first = None;
-                if self.each_match_str(hay, |m| {
+                let done = self.each_match_str(hay, |m| {
                     first = Some(m);
                     false
-                }) {
-                    Ok(first)
-                } else {
-                    Err(BacktrackLimitError)
-                }
+                });
+                done.then_some(first).ok_or(BacktrackLimitError)
             }
             found => Ok(found),
         }
@@ -624,10 +648,7 @@ impl StrMatcher {
     /// [`Self::find_iter`] over UTF-8 text, with the matches
     /// [`Self::find_str`] keeps.
     pub fn find_iter_str(&self, hay: &str) -> impl Iterator<Item = Match> {
-        let all = self
-            .matches(hay.as_bytes(), Some(hay), usize::MAX)
-            .unwrap_or_else(|_| Matches::none());
-        all.filter(move |m| on_boundaries(hay, *m))
+        self.on_boundaries(hay, usize::MAX)
     }
 
     /// [`Self::find_iter_str`], `Err` where the backtracking tier passed its
@@ -653,14 +674,23 @@ impl StrMatcher {
     /// Call `f` on every non-overlapping match in order until it returns
     /// `false`, by the iteration rule the builder chose. Returns `false` when
     /// the backtracking tier passed its limit.
-    fn each_match(&self, hay: &[u8], f: impl FnMut(Match) -> bool) -> bool {
-        if self.java_empty {
-            self.plan.for_each_match_java(hay, f)
-        } else if self.non_empty {
-            self.plan.for_each_match_non_empty(hay, f)
-        } else {
-            self.plan.for_each_match(hay, f)
+    fn each_match(&self, hay: &[u8], mut f: impl FnMut(Match) -> bool) -> bool {
+        #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+        if let Plan::Backtrack(plan) = &self.plan {
+            let mut run = plan.read_all(hay, 0, self.java_empty);
+            loop {
+                match run.next(broken::Reader::find) {
+                    Ok(Some(m)) if f(m) => {}
+                    done => return done.is_ok(),
+                }
+            }
         }
+        for m in self.matches_all(hay) {
+            if !f(m) {
+                break;
+            }
+        }
+        true
     }
 
     /// The tier this matcher dispatches to. Useful for telemetry and
@@ -733,6 +763,7 @@ pub struct StrMatcherBuilder {
     java_empty_matches: Option<bool>,
     dialect: Dialect,
     crlf: bool,
+    short_texts: bool,
     #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
     backtracking: bool,
 }
@@ -743,6 +774,14 @@ impl StrMatcherBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Never build a dense DFA, for one of many patterns that read a short text each.
+    #[cfg(feature = "ua")]
+    #[must_use]
+    pub(crate) const fn short_texts(mut self) -> Self {
+        self.short_texts = true;
+        self
     }
 
     /// Reject (or warn about) patterns that classify below this tier.
@@ -883,6 +922,8 @@ impl StrMatcherBuilder {
     /// properties and escapes, and the same iteration after an empty match
     /// as Java's. [`Dialect::JavaScript`] reads a `/source/flags` literal, or a
     /// bare source, as `RegExp` does, `\s` and `.` by JavaScript's own sets.
+    /// It counts a character past U+FFFF as one, where JavaScript without the
+    /// `u` flag counts two, so `/^.$/` matches an emoji here and not there.
     /// Both read an allowlist and fail with [`BuildError::Dialect`] on the
     /// rest, and both run the constructs that need backtracking, such as
     /// lookaround, on the backtracking tier alone.
@@ -900,27 +941,15 @@ impl StrMatcherBuilder {
 
     /// The class, line-end, dot and empty-match settings in force: each
     /// the builder's own where one was set, else the dialect's.
-    const fn effective(&self) -> (bool, bool, bool, bool) {
+    fn effective(&self) -> (bool, bool, bool, bool) {
         let java = matches!(self.dialect, Dialect::Java);
         let line_end = java || matches!(self.dialect, Dialect::Pcre | Dialect::Python);
         let empty = line_end || matches!(self.dialect, Dialect::JavaScript);
         (
-            match self.ascii_classes {
-                Some(on) => on,
-                None => java,
-            },
-            match self.java_line_end {
-                Some(on) => on,
-                None => line_end,
-            },
-            match self.java_dot {
-                Some(on) => on,
-                None => java,
-            },
-            match self.java_empty_matches {
-                Some(on) => on,
-                None => empty,
-            },
+            self.ascii_classes.unwrap_or(java),
+            self.java_line_end.unwrap_or(line_end),
+            self.java_dot.unwrap_or(java),
+            self.java_empty_matches.unwrap_or(empty),
         )
     }
 
@@ -931,18 +960,34 @@ impl StrMatcherBuilder {
     /// Returns `Err` if the pattern fails to parse or violates the
     /// `min_tier` policy with `on_below_min = Reject`.
     pub fn build(&self, pattern: &str) -> Result<StrMatcher, BuildError> {
-        self.build_folding(pattern).map(|(m, _)| m)
+        self.build_parsed(pattern, false).map(|(m, _, _)| m)
     }
 
-    /// [`Self::build`], and whether an option folds the pattern: the
-    /// builder's own, or the leading `(?i)` a dialect turns into it.
-    fn build_folding(&self, pattern: &str) -> Result<(StrMatcher, bool), BuildError> {
+    /// [`Self::build`], for a matcher whose every match ends the haystack.
+    fn build_whole(&self, pattern: &str) -> Result<StrMatcher, BuildError> {
+        self.build_parsed(pattern, true).map(|(m, _, _)| m)
+    }
+
+    /// [`Self::build`], whether an option folds the pattern: the builder's
+    /// own, or the leading `(?i)` a dialect turns into it, and
+    /// [`Classified::hir`].
+    fn build_parsed(
+        &self,
+        pattern: &str,
+        whole: bool,
+    ) -> Result<(StrMatcher, bool, Option<Box<Hir>>), BuildError> {
         let refuse = |hint| BuildError::Dialect {
             pattern: pattern.to_owned(),
             hint,
         };
         let java;
         let read;
+        // Neither fancy-regex nor a fold of the text reads a class kept apart from it.
+        #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+        let apart = !self.backtracking && !self.ascii_case_insensitive;
+        #[cfg(not(any(feature = "backtracking", feature = "format-kv-patterns")))]
+        let apart = !self.ascii_case_insensitive;
+        let mut sets: &[_] = &[];
         let (text, fold, backtrack, empty_retry) = match self.dialect {
             Dialect::Rust => (pattern, false, None, false),
             Dialect::Java => {
@@ -950,15 +995,18 @@ impl StrMatcherBuilder {
                 (java.text.as_str(), java.fold, java.backtrack, false)
             }
             Dialect::Pcre => {
-                read = pcre::syntax(pattern, self.crlf).map_err(refuse)?;
+                read = pcre::syntax(pattern, self.crlf, apart).map_err(refuse)?;
+                sets = &read.sets;
                 (read.text.as_str(), false, read.backtrack, read.empty_retry)
             }
             Dialect::JavaScript => {
-                read = js::syntax(pattern).map_err(refuse)?;
+                read = js::syntax(pattern, apart).map_err(refuse)?;
+                sets = &read.sets;
                 (read.text.as_str(), false, read.backtrack, false)
             }
             Dialect::Python => {
-                read = py::syntax(pattern).map_err(refuse)?;
+                read = py::syntax(pattern, apart, self.effective().0).map_err(refuse)?;
+                sets = &read.sets;
                 (read.text.as_str(), false, read.backtrack, read.empty_retry)
             }
             _ => {
@@ -997,21 +1045,32 @@ impl StrMatcherBuilder {
                 _ => dialect::Terminators::Java,
             },
             char_boundaries: self.dialect != Dialect::Rust,
+            short_texts: self.short_texts,
             crlf: self.crlf,
+            whole,
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             backtracking: self.backtracking,
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
             require_backtracking,
         };
-        let classified = classify::classify(pattern, text, opts)?;
+        let mut classified = classify::classify(pattern, text, sets, opts)?;
+        let hir = classified.hir.take();
         let tier = classified.descriptor.tier;
 
+        // The first build applied the tier policy and logged a fallback.
+        if whole {
+            return Ok((
+                StrMatcher::from_classified(pattern, self, classified),
+                folds,
+                hir,
+            ));
+        }
         if let Some(min) = self.min_tier
             && tier.rank() < min.rank()
         {
             return self
                 .apply_below_min(pattern, min, classified)
-                .map(|m| (m, folds));
+                .map(|m| (m, folds, hir));
         }
 
         if is_fallback(tier) {
@@ -1024,8 +1083,9 @@ impl StrMatcherBuilder {
             metrics_inc_fallback();
         }
         Ok((
-            StrMatcher::from_classified(pattern, self.dialect, classified),
+            StrMatcher::from_classified(pattern, self, classified),
             folds,
+            hir,
         ))
     }
 
@@ -1054,13 +1114,11 @@ impl StrMatcherBuilder {
         };
         if reported {
             warn::on_regex_fallback(pattern, reason, hint, warn_always);
+        }
+        if is_fallback(got) {
             metrics_inc_fallback();
         }
-        Ok(StrMatcher::from_classified(
-            pattern,
-            self.dialect,
-            classified,
-        ))
+        Ok(StrMatcher::from_classified(pattern, self, classified))
     }
 }
 
@@ -1070,7 +1128,7 @@ const fn is_fallback(tier: Tier) -> bool {
 }
 
 impl StrMatcher {
-    fn from_classified(pattern: &str, dialect: Dialect, classified: Classified) -> Self {
+    fn from_classified(pattern: &str, builder: &StrMatcherBuilder, classified: Classified) -> Self {
         let group_count = classified
             .groups
             .info
@@ -1081,7 +1139,7 @@ impl StrMatcher {
             .unwrap_or(&classified.groups.info)
             .slot_len();
         Self {
-            dialect,
+            dialect: builder.dialect,
             plan: classified.plan,
             groups: classified.groups,
             tier: classified.descriptor.tier,
@@ -1089,11 +1147,14 @@ impl StrMatcher {
             reason: classified.descriptor.reason,
             hint: classified.descriptor.hint,
             java_empty: classified.java_empty,
+            line_end: classified.line_end,
             non_empty: classified.non_empty,
             boundary_safe: classified.boundary_safe,
             group_count,
             slot_count,
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            builder: builder.clone(),
+            whole: std::sync::OnceLock::new(),
         }
     }
 }
@@ -1111,6 +1172,9 @@ impl StrMatcher {
 ///   `O(M + total_matches)`.
 /// - Anchored patterns (`^foo`, `bar$`, `^baz$`) and `Regex` fall-
 ///   throughs stay as per-pattern matchers.
+/// - With two or more `Regex` patterns, one engine reads the haystack for
+///   every pattern at once, and `find_iter` runs only the matchers it finds.
+///   `Backtracking` patterns stay apart.
 ///
 /// The merged AC runs `MatchKind::LeftmostLongest` -- overlapping
 /// literals like `AKIA` vs `AKIA1234` resolve to the longer match.
@@ -1118,6 +1182,8 @@ impl StrMatcher {
 /// always matches the caller's input order.
 pub struct StrMatcherSet {
     merged: Option<MergedAc>,
+    /// Every pattern but those of `individual`, where several need a regex.
+    joined: Option<Joined>,
     /// Anchored / regex-tier patterns, paired with input index.
     individual: Vec<(usize, StrMatcher)>,
     /// Tier per input pattern, in input order. Used for `tier_counts`.
@@ -1131,24 +1197,35 @@ pub struct StrMatcherSet {
 struct MergedAc {
     scan: scan::LiteralScan,
     pattern_indices: Vec<usize>,
+    /// Two of the literals may start at one place.
+    nested: bool,
 }
 
 impl MergedAc {
-    fn find(&self, hay: &[u8]) -> Option<aho_corasick::Match> {
-        self.scan.find_in(hay, 0, hay.len())
+    /// The first match at or after `from`, named by the caller's pattern index.
+    fn find(&self, hay: &[u8], from: usize) -> Option<SetMatch> {
+        let hit = self.scan.find_in(hay, from, hay.len())?;
+        Some(self.named(hit))
     }
 
-    const fn find_iter<'m, 'h>(&'m self, hay: &'h [u8]) -> scan::ScanIter<'m, 'h> {
-        self.scan.find_iter(hay)
-    }
-
-    /// Every match in `hay`, named by the caller's pattern index.
-    fn hits<'m, 'h>(&'m self, hay: &'h [u8]) -> impl Iterator<Item = SetMatch> + use<'m, 'h> {
-        self.find_iter(hay).map(|hit| SetMatch {
+    /// `hit` with its pattern's index in the set.
+    fn named(&self, hit: aho_corasick::Match) -> SetMatch {
+        SetMatch {
             start: hit.start(),
             end: hit.end(),
             index: self.pattern_indices[hit.pattern().as_usize()],
-        })
+        }
+    }
+
+    /// Every match in `hay`, named by the caller's pattern index. None is
+    /// before `from`.
+    fn hits<'m, 'h>(
+        &'m self,
+        hay: &'h [u8],
+        from: usize,
+    ) -> impl Iterator<Item = SetMatch> + use<'m, 'h> {
+        let hits = self.scan.find_iter(hay).starting(from);
+        hits.map(|hit| self.named(hit))
     }
 }
 
@@ -1190,12 +1267,17 @@ impl StrMatcherSet {
     /// `true` if any pattern matches anywhere in the haystack.
     #[must_use]
     pub fn is_match(&self, hay: &[u8]) -> bool {
-        if let Some(m) = &self.merged
-            && m.find(hay).is_some()
-        {
-            return true;
-        }
-        self.individual.iter().any(|(_, m)| m.is_match(hay))
+        let apart = |all: &[(usize, StrMatcher)]| all.iter().any(|(_, m)| m.is_match(hay));
+        let words = || {
+            let words = self.merged.as_ref();
+            words.is_some_and(|m| m.scan.find_in(hay, 0, hay.len()).is_some())
+        };
+        let shared = self.joined.as_ref().map_or_else(words, |joined| {
+            let one_by_one = |_| words() || apart(&joined.matchers);
+            let read = || joined.first.is_match(hay);
+            joined.ask(read).unwrap_or_else(one_by_one)
+        });
+        shared || apart(&self.individual)
     }
 
     /// Find the earliest match across all patterns.
@@ -1211,14 +1293,13 @@ impl StrMatcherSet {
     ///   lower `index` wins -- input-order preserved.
     #[must_use]
     pub fn find(&self, hay: &[u8]) -> Option<SetMatch> {
-        let mut best: Option<SetMatch> = self.merged.as_ref().and_then(|m| {
-            m.find(hay).map(|hit| SetMatch {
-                start: hit.start(),
-                end: hit.end(),
-                index: m.pattern_indices[hit.pattern().as_usize()],
-            })
-        });
-        for (idx, matcher) in &self.individual {
+        let words = self.merged.as_ref();
+        let joined = self.joined.as_ref();
+        let found = joined.and_then(|joined| joined.find(hay, words).ok());
+        let mut best = found.unwrap_or_else(|| words.and_then(|m| m.find(hay, 0)));
+        let apart = joined.filter(|_| found.is_none());
+        let apart = apart.map_or(&[][..], |joined| &joined.matchers);
+        for (idx, matcher) in self.individual.iter().chain(apart) {
             if let Some(found) = matcher.find(hay) {
                 let cand = SetMatch {
                     start: found.start,
@@ -1249,11 +1330,14 @@ impl StrMatcherSet {
     /// Matches across different patterns may overlap.
     pub fn find_iter(&self, hay: &[u8]) -> impl Iterator<Item = SetMatch> {
         // One source alone yields in `(start, index)` order already.
-        match (&self.merged, self.individual.as_slice()) {
-            (Some(m), []) => SetIter::Merged(m.hits(hay)),
-            (None, [(index, lone)]) => SetIter::One(hits_of(*index, lone, hay)),
-            (m, individual) => {
-                let mut all: Vec<SetMatch> = m.iter().flat_map(|m| m.hits(hay)).collect();
+        match (&self.merged, &self.joined, self.individual.as_slice()) {
+            (Some(m), None, []) => SetIter::Merged(m.hits(hay, 0)),
+            (None, None, [(index, lone)]) => SetIter::One(hits_of(*index, lone, hay)),
+            (m, joined, individual) => {
+                let mut all: Vec<SetMatch> = joined.as_ref().map_or_else(
+                    || m.iter().flat_map(|m| m.hits(hay, 0)).collect(),
+                    |joined| joined.hits(hay, m.as_ref()),
+                );
                 all.extend(
                     individual
                         .iter()
@@ -1293,7 +1377,8 @@ impl StrMatcherBuilder {
     ///
     /// `min_tier` + `on_below_min` apply per pattern. First failure
     /// short-circuits the build. Unanchored literals fold into a
-    /// merged AC. Anchored / regex patterns stay individual.
+    /// merged AC. Two or more regex patterns build one engine over the
+    /// whole set, or stay individual where that engine is too big.
     ///
     /// # Errors
     ///
@@ -1307,11 +1392,23 @@ impl StrMatcherBuilder {
         let mut merge_lits: Vec<Vec<u8>> = Vec::new();
         let mut pattern_indices: Vec<usize> = Vec::new();
         let mut tiers: Vec<Tier> = Vec::new();
+        // What one engine can read: every pattern with a parsed form, and the
+        // matchers of those that aren't words.
+        let (mut hirs, mut indices) = (Vec::new(), Vec::new());
+        let mut joins: Vec<(usize, StrMatcher)> = Vec::new();
 
         for (idx, pat) in patterns.into_iter().enumerate() {
-            let (m, option_folds) = self.build_folding(pat.as_ref())?;
+            let (m, option_folds, hir) = self.build_parsed(pat.as_ref(), false)?;
             tiers.push(m.tier);
-            let merged = match m.plan.merge_literals() {
+            let literals = m.plan.merge_literals();
+            // A pattern the shared engine could match inside a character stays out.
+            let out = |hir: &Hir| self.dialect != Dialect::Rust && classify::splits(hir);
+            let hir = hir.map(|hir| *hir).filter(|hir| !out(hir)).or_else(|| {
+                let words = literals.as_ref()?.0.iter();
+                let words = words.map(|w| Hir::literal(w.as_slice()));
+                Some(Hir::alternation(words.collect()))
+            });
+            let merged = match literals {
                 // The merged automaton follows the regex crate's iteration.
                 Some(_) if m.java_empty => None,
                 Some((lits, ci)) if ci == self.ascii_case_insensitive => Some(lits),
@@ -1330,9 +1427,31 @@ impl StrMatcherBuilder {
                         merge_lits.push(lit);
                     }
                 }
+                None if hir.is_some() => joins.push((idx, m)),
                 None => individual.push((idx, m)),
             }
+            if let Some(hir) = hir {
+                hirs.push(hir);
+                indices.push(idx);
+            }
         }
+
+        // A chain searches as far as a regex does, unless it is fixed at an end.
+        let far = |m: &StrMatcher| m.plan.chain().map(|chain| !chain.is_once());
+        let regexes = joins
+            .iter()
+            .filter(|(_, m)| far(m).unwrap_or(m.tier == Tier::Regex));
+        let joined = if regexes.count() < 2 {
+            Err(joins)
+        } else {
+            Joined::new(&hirs, indices, joins)
+        };
+        let joined = joined
+            .map_err(|apart| {
+                individual.extend(apart);
+                individual.sort_by_key(|(idx, _)| *idx);
+            })
+            .ok();
 
         // Each pattern's literals passed LITERAL_SET_CAP alone, but the merged
         // set has no cap, so the automaton can still refuse it.
@@ -1345,6 +1464,7 @@ impl StrMatcherBuilder {
                     hint: "split the set into smaller sets",
                 })?;
             Some(MergedAc {
+                nested: self.ascii_case_insensitive || nested(&merge_lits),
                 scan,
                 pattern_indices,
             })
@@ -1352,6 +1472,7 @@ impl StrMatcherBuilder {
 
         Ok(StrMatcherSet {
             merged,
+            joined,
             individual,
             tiers,
         })
@@ -1370,32 +1491,17 @@ fn nested(literals: &[Vec<u8>]) -> bool {
 /// Every ASCII case of each of `literals`, or `None` when they number more
 /// than [`classify::LITERAL_SET_CAP`].
 fn case_variants(literals: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
-    let letters = |lit: &[u8]| -> Vec<usize> {
-        lit.iter()
-            .enumerate()
-            .filter(|(_, b)| b.is_ascii_alphabetic())
-            .map(|(i, _)| i)
-            .collect()
-    };
+    let letters = |lit: &[u8]| lit.iter().filter(|b| b.is_ascii_alphabetic()).count();
     let mut total: usize = 0;
     for lit in literals {
-        let n = 1_usize.checked_shl(u32::try_from(letters(lit).len()).ok()?)?;
+        let n = 1_usize.checked_shl(u32::try_from(letters(lit)).ok()?)?;
         total = total
             .checked_add(n)
             .filter(|&t| t <= classify::LITERAL_SET_CAP)?;
     }
     let mut out: Vec<Vec<u8>> = Vec::with_capacity(total);
     for lit in literals {
-        let at = letters(lit);
-        for mask in 0..1_usize << at.len() {
-            let mut variant = lit.to_ascii_lowercase();
-            for (bit, &i) in at.iter().enumerate() {
-                if (mask >> bit) & 1 == 1 {
-                    variant[i].make_ascii_uppercase();
-                }
-            }
-            out.push(variant);
-        }
+        out.extend(scan::cases_of(lit));
     }
     Some(out)
 }
@@ -1418,19 +1524,11 @@ mod warn {
     /// Distinct patterns that log a WARN before later ones drop to DEBUG.
     pub(super) const WARN_CAP: usize = 10;
 
-    /// What the log has counted, behind one lock so the cap holds when
-    /// patterns build on many threads at once.
-    #[derive(Default)]
-    struct Counted {
-        /// The patterns counted. Past the cap nothing is added, so it holds at
-        /// most `WARN_CAP` + 1 hashes.
-        hashes: HashSet<u64>,
-        summary_logged: bool,
-    }
+    /// The hashes of the patterns counted, behind one lock so the cap holds when patterns build on
+    /// many threads at once. Past the cap nothing is added, so it holds at most `WARN_CAP` + 1.
+    static COUNTED: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
 
-    static COUNTED: LazyLock<Mutex<Counted>> = LazyLock::new(|| Mutex::new(Counted::default()));
-
-    fn counted() -> std::sync::MutexGuard<'static, Counted> {
+    fn counted() -> std::sync::MutexGuard<'static, HashSet<u64>> {
         COUNTED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1449,17 +1547,13 @@ mod warn {
     /// before.
     fn count(pattern: &str) -> Option<(bool, bool)> {
         let mut seen = counted();
-        if seen.hashes.len() > WARN_CAP {
+        if seen.len() > WARN_CAP {
             return Some((false, false));
         }
-        if !seen.hashes.insert(hash_pattern(pattern)) {
+        if !seen.insert(hash_pattern(pattern)) {
             return None;
         }
-        let n = seen.hashes.len();
-        Some((
-            n <= WARN_CAP,
-            n == WARN_CAP + 1 && !std::mem::replace(&mut seen.summary_logged, true),
-        ))
+        Some((seen.len() <= WARN_CAP, seen.len() > WARN_CAP))
     }
 
     /// Log a regex fall-through once per distinct pattern, up to
@@ -1489,7 +1583,7 @@ mod warn {
                 pattern,
                 reason,
                 hint,
-                "pattern falls through to regex engine on hot path"
+                "pattern runs on the regex engine or below the tier asked for"
             );
         } else {
             tracing::debug!(
@@ -1515,13 +1609,13 @@ mod warn {
 
     #[cfg(test)]
     pub(super) fn reset_for_tests() {
-        *counted() = Counted::default();
+        counted().clear();
     }
 
     /// The patterns counted.
     #[cfg(test)]
     pub(super) fn distinct_for_tests() -> usize {
-        counted().hashes.len()
+        counted().len()
     }
 }
 

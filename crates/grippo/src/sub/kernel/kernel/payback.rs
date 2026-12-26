@@ -66,7 +66,6 @@ impl<T> Default for Payback<T> {
 }
 
 impl<T> Payback<T> {
-    /// The upgrade if it is built.
     #[inline]
     pub(crate) fn get(&self) -> Option<&T> {
         self.built.get().and_then(Option::as_ref)
@@ -132,13 +131,10 @@ impl<T> Payback<T> {
         self.state()
     }
 
-    /// The upgrade, built now if it isn't.
-    #[cfg(test)]
     pub(crate) fn force(&self, build: impl FnOnce() -> Option<T>) -> Option<&T> {
         self.built.get_or_init(build).as_ref()
     }
 
-    /// What a caller finds of the upgrade, with one read.
     #[inline]
     pub(crate) fn state(&self) -> State<'_, T> {
         match self.built.get() {

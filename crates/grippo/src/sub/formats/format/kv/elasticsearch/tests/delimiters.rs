@@ -34,266 +34,245 @@ fn settings(pair_pattern: Option<&str>, separator_pattern: Option<&str>) -> KvCo
 }
 
 const REGEXES: [Regexes; 24] = [
-    // A comma before a key and a colon, with a value_split of a colon and spaces.
+    // A comma-free `|` before a key and a `>`. The class range `A-z` also takes `[ \ ] ^ _` and a backtick.
     Regexes {
         pair: None,
-        pair_pattern: Some(r",(?=[A-za-z1-9\s]+:)"),
-        separator_pattern: Some(r":\s*"),
-        trim: "",
+        pair_pattern: Some(r"\|(?=[0-9A-z\s]+>)"),
+        separator_pattern: Some(r">\s*"),
+        trim: r"",
         strip_brackets: false,
         rows: &[
             (
-                "Group: 7, Interface: eth1, Reason: slow, then stalled, Peer: 192.0.2.9",
+                "Zone> 4| Link> ge-0| Cause> down| up again| Host> 198.51.100.4",
                 Some(&[
-                    ("Group", "7"),
-                    (" Interface", "eth1"),
-                    (" Reason", "slow, then stalled"),
-                    (" Peer", "192.0.2.9"),
+                    ("Zone", "4"),
+                    (" Link", "ge-0"),
+                    (" Cause", "down| up again"),
+                    (" Host", "198.51.100.4"),
                 ]),
             ),
-            ("A: 1, Zone0: 2", Some(&[("A", "1, Zone0: 2")])),
+            ("K> 1| Unit0> 2", Some(&[("K", "1"), (" Unit0", "2")])),
             (
-                "a: 1, x_y: 2, [k]: 3",
-                Some(&[("a", "1"), (" x_y", "2"), (" [k]", "3")]),
+                "k> 1| x_y> 2| [n]> 3",
+                Some(&[("k", "1"), (" x_y", "2"), (" [n]", "3")]),
             ),
-            ("Note: none", Some(&[("Note", "none")])),
-            ("Note: none,", Some(&[("Note", "none,")])),
+            ("Memo> none", Some(&[("Memo", "none")])),
+            ("Memo> none|", Some(&[("Memo", "none|")])),
             (
-                "Name: x, Id: 5, , Z: 6",
-                Some(&[("Name", "x"), (" Id", "5, "), (" Z", "6")]),
+                "Tag> y| Seq> 8| | W> 9",
+                Some(&[("Tag", "y"), (" Seq", "8| "), (" W", "9")]),
             ),
-            ("a: 1,b: 2", Some(&[("a", "1"), ("b", "2")])),
-            ("Reason: a, b: c", Some(&[("Reason", "a"), (" b", "c")])),
+            ("k> 1|m> 2", Some(&[("k", "1"), ("m", "2")])),
+            ("Cause> k| m> n", Some(&[("Cause", "k"), (" m", "n")])),
         ],
     },
-    // A comma and a space before a key and an equals sign.
+    // A `; ` before a key that holds neither delimiter.
     Regexes {
         pair: None,
-        pair_pattern: Some(r", (?=[^,=]+=)"),
+        pair_pattern: Some(r"; (?=[^;=]+=)"),
         separator_pattern: None,
-        trim: "",
+        trim: r"",
         strip_brackets: false,
         rows: &[
             (
-                "Node=alpha, Peer Address=192.0.2.3, Reason=no answer, retry later, Code=5",
+                "Unit=beta; Far End=198.51.100.7; Cause=no reply; tried twice; Rc=9",
                 Some(&[
-                    ("Node", "alpha"),
-                    ("Peer Address", "192.0.2.3"),
-                    ("Reason", "no answer, retry later"),
-                    ("Code", "5"),
+                    ("Unit", "beta"),
+                    ("Far End", "198.51.100.7"),
+                    ("Cause", "no reply; tried twice"),
+                    ("Rc", "9"),
                 ]),
             ),
-            ("a=1, b=2, c=3", Some(&[("a", "1"), ("b", "2"), ("c", "3")])),
-            ("a=1, b, c=3", Some(&[("a", "1, b"), ("c", "3")])),
-            ("a=1,  b=2", Some(&[("a", "1"), (" b", "2")])),
-            ("a=1, =2", Some(&[("a", "1, =2")])),
-            ("a=1,b=2", Some(&[("a", "1,b=2")])),
+            ("p=1; q=2; r=3", Some(&[("p", "1"), ("q", "2"), ("r", "3")])),
+            ("p=1; q; r=3", Some(&[("p", "1; q"), ("r", "3")])),
+            ("p=1;  q=2", Some(&[("p", "1"), (" q", "2")])),
+            ("p=1; =2", Some(&[("p", "1; =2")])),
+            ("p=1;q=2", Some(&[("p", "1;q=2")])),
         ],
     },
-    // Whitespace or a group separator before a key, and an equals sign no backslash escapes.
+    // Blanks or a record separator before a key, and an equals sign no caret escapes.
     Regexes {
         pair: None,
-        pair_pattern: Some(r"(?:\s+|\x1d)(?=[^\s\x1d]+=)"),
-        separator_pattern: Some(r"(?<!\\)="),
-        trim: "",
+        pair_pattern: Some(r"(?:[ \t]+|\x1e)(?=[^ \t\x1e]+=)"),
+        separator_pattern: Some(r"(?<!\^)="),
+        trim: r"",
         strip_brackets: false,
         rows: &[
             (
-                "type=SYSCALL msg=audit(1700000000.123:42): arch=c000003e syscall=59 success=yes comm=\"ls\" key=(null)",
+                "kind=EXEC ref=rec(1800000000.456:7): cpu=x86_64 call=59 ok=yes cmd=\"ps\" tag=(none)",
                 Some(&[
-                    ("type", "SYSCALL"),
-                    ("msg", "audit(1700000000.123:42):"),
-                    ("arch", "c000003e"),
-                    ("syscall", "59"),
-                    ("success", "yes"),
-                    ("comm", "\"ls\""),
-                    ("key", "(null)"),
+                    ("kind", "EXEC"),
+                    ("ref", "rec(1800000000.456:7):"),
+                    ("cpu", "x86_64"),
+                    ("call", "59"),
+                    ("ok", "yes"),
+                    ("cmd", "\"ps\""),
+                    ("tag", "(none)"),
                 ]),
             ),
             (
-                "a=1\u{1d}b=2 c=3",
-                Some(&[("a", "1"), ("b", "2"), ("c", "3")]),
+                "p=1\u{1e}q=2 r=3",
+                Some(&[("p", "1"), ("q", "2"), ("r", "3")]),
             ),
-            ("a=1   b=2", Some(&[("a", "1"), ("b", "2")])),
-            ("a=1 b 2 c=3", Some(&[("a", "1 b 2"), ("c", "3")])),
-            ("msg=a\\=b c=d", Some(&[("msg", "a\\=b"), ("c", "d")])),
-            ("a\\=b=c d=e", Some(&[("a\\=b", "c"), ("d", "e")])),
-            ("a=1  ", Some(&[("a", "1  ")])),
-            ("a=1\tb=2", Some(&[("a", "1"), ("b", "2")])),
-            ("a=1 é=2", Some(&[("a", "1"), ("é", "2")])),
+            ("p=1   q=2", Some(&[("p", "1"), ("q", "2")])),
+            ("p=1 q 2 r=3", Some(&[("p", "1 q 2"), ("r", "3")])),
+            ("note=p^=q r=s", Some(&[("note", "p^=q"), ("r", "s")])),
+            ("p^=q=r s=t", Some(&[("p^=q", "r"), ("s", "t")])),
+            ("p=1  ", Some(&[("p", "1  ")])),
+            ("p=1\tq=2", Some(&[("p", "1"), ("q", "2")])),
+            ("p=1 é=2", Some(&[("p", "1"), ("é", "2")])),
         ],
     },
     // Whitespace before a key.
     Regexes {
         pair: None,
-        pair_pattern: Some(r"\s+(?=[^\s]+=)"),
-        separator_pattern: Some(r"(?<!\\)="),
-        trim: "",
+        pair_pattern: Some(r"\s+(?=\S+=)"),
+        separator_pattern: Some(r"(?<!\^)="),
+        trim: r"",
         strip_brackets: false,
         rows: &[
             (
-                "type=SYSCALL msg=audit(1700000000.123:42): arch=c000003e syscall=59 success=yes comm=\"ls\" key=(null)",
+                "kind=EXEC ref=rec(1800000000.456:7): cpu=x86_64 call=59 ok=yes cmd=\"ps\" tag=(none)",
                 Some(&[
-                    ("type", "SYSCALL"),
-                    ("msg", "audit(1700000000.123:42):"),
-                    ("arch", "c000003e"),
-                    ("syscall", "59"),
-                    ("success", "yes"),
-                    ("comm", "\"ls\""),
-                    ("key", "(null)"),
+                    ("kind", "EXEC"),
+                    ("ref", "rec(1800000000.456:7):"),
+                    ("cpu", "x86_64"),
+                    ("call", "59"),
+                    ("ok", "yes"),
+                    ("cmd", "\"ps\""),
+                    ("tag", "(none)"),
                 ]),
             ),
-            ("a=1   b=2", Some(&[("a", "1"), ("b", "2")])),
-            ("a=1 b 2 c=3", Some(&[("a", "1 b 2"), ("c", "3")])),
-            ("msg=a\\=b c=d", Some(&[("msg", "a\\=b"), ("c", "d")])),
-            ("a=1  ", Some(&[("a", "1  ")])),
-            ("a=1", Some(&[("a", "1")])),
-            ("b=2", Some(&[("b", "2")])),
+            ("p=1   q=2", Some(&[("p", "1"), ("q", "2")])),
+            ("p=1 q 2 r=3", Some(&[("p", "1 q 2"), ("r", "3")])),
+            ("note=p^=q r=s", Some(&[("note", "p^=q"), ("r", "s")])),
+            ("p=1  ", Some(&[("p", "1  ")])),
+            ("p=1", Some(&[("p", "1")])),
+            ("q=2", Some(&[("q", "2")])),
         ],
     },
-    // A `; ` after a closing quote that no backslash escapes, and one or two colons between a key and a quote.
+    // A `, ` after a single quote that no caret escapes, and one or two `>` between a key and a quote.
     Regexes {
         pair: None,
-        pair_pattern: Some(r#"(?<!\\")(?<="); (?=\w)"#),
-        separator_pattern: Some(r#"(?i)(?<=[0-9a-z]):{1,2}(?=")"#),
-        trim: "",
+        pair_pattern: Some(r"(?<!\^')(?<='), (?=\w)"),
+        separator_pattern: Some(r"(?i)(?<=[0-9a-z])>{1,2}(?=')"),
+        trim: r"",
         strip_brackets: false,
         rows: &[
             (
-                "action:\"Drop\"; rule::\"12\"; msg:\"a; b\"; src:\"192.0.2.9\"",
+                "verb>'Deny', id>>'40', text>'x, y', from>'198.51.100.7'",
                 Some(&[
-                    ("action", "\"Drop\""),
-                    ("rule", "\"12\""),
-                    ("msg", "\"a; b\""),
-                    ("src", "\"192.0.2.9\""),
+                    ("verb", "'Deny'"),
+                    ("id", "'40'"),
+                    ("text", "'x, y'"),
+                    ("from", "'198.51.100.7'"),
                 ]),
             ),
             (
-                "msg:\"say \\\"x\\\"; ok\"; src:\"1\"",
-                Some(&[("msg", "\"say \\\"x\\\"; ok\""), ("src", "\"1\"")]),
+                "text>'say ^'z^', ok', from>'2'",
+                Some(&[("text", "'say ^'z^', ok'"), ("from", "'2'")]),
             ),
-            ("A:\"x\"; B:\"y\"", Some(&[("A", "\"x\""), ("B", "\"y\"")])),
-            (
-                "action:\"Drop\";rule:\"12\"",
-                Some(&[("action", "\"Drop\";rule:\"12\"")]),
-            ),
-            ("action:\"Drop\"; ", Some(&[("action", "\"Drop\"; ")])),
-            (
-                "KEY:\"v\"; k2:\"w\"",
-                Some(&[("KEY", "\"v\""), ("k2", "\"w\"")]),
-            ),
-            (
-                "a-b:\"x\"; c:\"y\"",
-                Some(&[("a-b", "\"x\""), ("c", "\"y\"")]),
-            ),
-            ("a:::\"x\"", None),
+            ("P>'u', Q>'v'", Some(&[("P", "'u'"), ("Q", "'v'")])),
+            ("verb>'Deny',id>'40'", Some(&[("verb", "'Deny',id>'40'")])),
+            ("verb>'Deny', ", Some(&[("verb", "'Deny', ")])),
+            ("NAME>'n', k3>'m'", Some(&[("NAME", "'n'"), ("k3", "'m'")])),
+            ("p-q>'u', r>'v'", Some(&[("p-q", "'u'"), ("r", "'v'")])),
+            ("p>>>'u'", None),
         ],
     },
-    // The same pair delimiter, with an equals sign before a quote.
+    // The same pair delimiter, with a `~` before a quote.
     Regexes {
         pair: None,
-        pair_pattern: Some(r#"(?<!\\")(?<="); (?=\w)"#),
-        separator_pattern: Some(r#"(?i)(?<=[0-9a-z])=(?=")"#),
-        trim: "",
+        pair_pattern: Some(r"(?<!\^')(?<='), (?=\w)"),
+        separator_pattern: Some(r"(?i)(?<=[0-9a-z])~(?=')"),
+        trim: r"",
         strip_brackets: false,
         rows: &[
-            ("action=\"Drop\"; rule=\"12\"; msg=\"a=b\"; k=v", None),
+            ("verb~'Deny', id~'40', text~'a~b', k~v", None),
             (
-                "action=\"Drop\"; rule=\"12\"",
-                Some(&[("action", "\"Drop\""), ("rule", "\"12\"")]),
+                "verb~'Deny', id~'40'",
+                Some(&[("verb", "'Deny'"), ("id", "'40'")]),
             ),
-            ("A=\"x\"; B=\"y\"", Some(&[("A", "\"x\""), ("B", "\"y\"")])),
+            ("P~'u', Q~'v'", Some(&[("P", "'u'"), ("Q", "'v'")])),
         ],
     },
-    // A colon after a letter only.
+    // A `>` after a letter only.
     Regexes {
         pair: None,
-        pair_pattern: Some(r#"(?<!\\")(?<="); (?=\w)"#),
-        separator_pattern: Some(r#"(?i)(?<=[a-z]):{1,2}(?=")"#),
-        trim: "",
+        pair_pattern: Some(r"(?<!\^')(?<='), (?=\w)"),
+        separator_pattern: Some(r"(?i)(?<=[a-z])>{1,2}(?=')"),
+        trim: r"",
         strip_brackets: false,
         rows: &[
-            (
-                "ab:\"x\"; cd::\"y\"",
-                Some(&[("ab", "\"x\""), ("cd", "\"y\"")]),
-            ),
-            ("a1:\"x\"", None),
-            (
-                "AB:\"x\"; Cd:\"y\"",
-                Some(&[("AB", "\"x\""), ("Cd", "\"y\"")]),
-            ),
+            ("mn>'u', op>>'v'", Some(&[("mn", "'u'"), ("op", "'v'")])),
+            ("m1>'u'", None),
+            ("MN>'u', Op>'v'", Some(&[("MN", "'u'"), ("Op", "'v'")])),
         ],
     },
-    // An equals sign after a letter only.
+    // A `~` after a letter only.
     Regexes {
         pair: None,
-        pair_pattern: Some(r#"(?<!\\")(?<="); (?=\w)"#),
-        separator_pattern: Some(r#"(?i)(?<=[a-z])=(?=")"#),
-        trim: "",
+        pair_pattern: Some(r"(?<!\^')(?<='), (?=\w)"),
+        separator_pattern: Some(r"(?i)(?<=[a-z])~(?=')"),
+        trim: r"",
         strip_brackets: false,
         rows: &[
-            (
-                "ab=\"x\"; cd=\"y\"",
-                Some(&[("ab", "\"x\""), ("cd", "\"y\"")]),
-            ),
-            ("a1=\"x\"", None),
-            (
-                "AB=\"x\"; Cd=\"y\"",
-                Some(&[("AB", "\"x\""), ("Cd", "\"y\"")]),
-            ),
+            ("mn~'u', op~'v'", Some(&[("mn", "'u'"), ("op", "'v'")])),
+            ("m1~'u'", None),
+            ("MN~'u', Op~'v'", Some(&[("MN", "'u'"), ("Op", "'v'")])),
         ],
     },
-    // A key and its value apart at a colon, a bracketed number and a space before a quote.
+    // A key and its value apart at a `>`, a bracketed number and a space before a tag.
     Regexes {
         pair: None,
-        pair_pattern: Some(r"\|"),
-        separator_pattern: Some(r":\S\d+\S(?= ')"),
-        trim: "",
+        pair_pattern: Some(r"\^"),
+        separator_pattern: Some(r">\S\d+\S(?= <)"),
+        trim: r"",
         strip_brackets: false,
         rows: &[
             (
-                "name:[123] 'abc'|id:(45) 'x'",
-                Some(&[("name", " 'abc'"), ("id", " 'x'")]),
+                "host>{204} <db>^port>(77) <y>",
+                Some(&[("host", " <db>"), ("port", " <y>")]),
             ),
-            ("name:a1234 'q'", Some(&[("name", " 'q'")])),
-            ("name:[abc] 'x'", None),
-            ("name:a12 34 'x'", None),
-            ("name:[1]  'x'", None),
-            ("name:[12x] 'abc'", None),
+            ("host>b5678 <r>", Some(&[("host", " <r>")])),
+            ("host>{xyz} <y>", None),
+            ("host>b56 78 <y>", None),
+            ("host>{2}  <y>", None),
+            ("host>{34y} <db>", None),
         ],
     },
     // The same, with the space inside the match.
     Regexes {
         pair: None,
-        pair_pattern: Some(r"\|"),
-        separator_pattern: Some(r#":\S\d+\S (?=")"#),
-        trim: "",
+        pair_pattern: Some(r"\^"),
+        separator_pattern: Some(r">\S\d+\S (?=<)"),
+        trim: r"",
         strip_brackets: false,
         rows: &[
             (
-                "name:[123] \"abc\"|id:(45) \"x\"",
-                Some(&[("name", "\"abc\""), ("id", "\"x\"")]),
+                "host>{204} <db>^port>(77) <y>",
+                Some(&[("host", "<db>"), ("port", "<y>")]),
             ),
-            ("name:a1234 \"q\"", Some(&[("name", "\"q\"")])),
-            ("name:[abc] \"x\"", None),
-            ("name:[12]  \"x\"", None),
+            ("host>b5678 <r>", Some(&[("host", "<r>")])),
+            ("host>{xyz} <y>", None),
+            ("host>{34}  <y>", None),
         ],
     },
     // Either separator, with the spaces around it.
     Regexes {
-        pair: Some(r","),
+        pair: Some(r";"),
         pair_pattern: None,
-        separator_pattern: Some(r"\s*=\s*|:\s*"),
+        separator_pattern: Some(r"\s*>\s*|~\s*"),
         trim: r" ",
         strip_brackets: false,
         rows: &[
             (
-                "a = 1,b : 2,c=3:4",
-                Some(&[("a", "1"), ("b", "2"), ("c", "3:4")]),
+                "p > 1;q ~ 2;r>3~4",
+                Some(&[("p", "1"), ("q", "2"), ("r", "3~4")]),
             ),
-            ("a:1,b=2", Some(&[("a", "1"), ("b", "2")])),
-            (" a = 1 , b = 2 ", Some(&[("a", "1"), ("b", "2")])),
-            ("a=1,b", None),
+            ("p~1;q>2", Some(&[("p", "1"), ("q", "2")])),
+            (" p > 1 ; q > 2 ", Some(&[("p", "1"), ("q", "2")])),
+            ("p>1;q", None),
         ],
     },
     // A colon or an equals sign.
@@ -594,14 +573,13 @@ fn the_regex_reading_takes_its_own_settings() {
 #[test]
 fn searches_stay_linear_on_long_lines() {
     let patterns = [
-        ", (?=[^,=]+=)",
-        r"(?:\s+|\x1d)(?=[^\s\x1d]+=)",
-        r"\s+(?=[^\s]+=)",
-        r"(?<=\w), (?=\w+=)",
+        ("; (?=[^;=]+=)", "; "),
+        (r"(?:[ \t]+|\x1e)(?=[^ \t\x1e]+=)", " "),
+        (r"\s+(?=\S+=)", " "),
+        (r"(?<=\w), (?=\w+=)", ", "),
     ];
-    for pattern in patterns {
+    for (pattern, joiner) in patterns {
         let parser = Kv::from_config(&settings(Some(pattern), None)).expect("it builds");
-        let joiner = if pattern.contains(',') { ", " } else { " " };
         let (mut small, mut large) = (0, 0);
         for (n, work) in [(2_000, &mut small), (20_000, &mut large)] {
             let line = (0..n)
@@ -626,25 +604,43 @@ fn searches_stay_linear_on_long_lines() {
 
 #[test]
 fn a_match_that_reads_to_the_end_each_time_fails_the_line_with_a_limit() {
-    let line = format!("{}b=1", "a=1 ".repeat(50_000));
     for pattern in [r"\s+(?=.*=)", r"\s(?=.*=)", r"(?<=1)\s(?=.*=)"] {
         let parser = Kv::from_config(&settings(Some(pattern), None)).expect("it builds");
-        let mut out = Fields::new();
-        let started = std::time::Instant::now();
-        let got = parser.parse(line.as_bytes(), &mut out);
-        assert!(
-            matches!(got, Err(ParseError::Limit { .. })),
-            "{pattern}: {got:?}"
-        );
-        assert_eq!(out.len(), 0, "{pattern} wrote fields and failed");
-        assert!(started.elapsed().as_secs() < 5, "{pattern}");
+        let mut counts = Vec::new();
+        for pairs in [500, 2_000] {
+            let line = format!("{}b=1", "a=1 ".repeat(pairs));
+            let mut out = Fields::new();
+            WORK.with(|w| w.set((0, 0)));
+            let got = parser.parse(line.as_bytes(), &mut out);
+            let work = WORK.with(std::cell::Cell::get).0;
+            assert!(
+                matches!(got, Err(ParseError::Limit { .. })),
+                "{pattern}: {got:?}"
+            );
+            assert_eq!(out.len(), 0, "{pattern} wrote fields and failed");
+            assert!(
+                work <= (SEARCH_BUDGET + 1) * line.len(),
+                "{pattern}: {work} bytes for {}",
+                line.len()
+            );
+            match grippo_testkit::instructions::user_instructions(|| {
+                let _ = parser.parse(line.as_bytes(), &mut out);
+            }) {
+                Ok(n) => counts.push(n),
+                Err(why) => grippo_testkit::instructions::not_counted(pattern, &why),
+            }
+        }
+        // The charge is what a search says it reads, so the instructions hold it to that.
+        if let [small, large] = counts[..] {
+            assert!(large <= 6 * small, "{pattern}: {small} then {large}");
+        }
     }
 }
 
 /// A run of the delimiter with no key after it reads once.
 #[test]
 fn a_long_run_of_blanks_with_no_key_after_it_is_one_value() {
-    let parser = Kv::from_config(&settings(Some(r"\s+(?=[^\s]+=)"), None)).expect("it builds");
+    let parser = Kv::from_config(&settings(Some(r"\s+(?=\S+=)"), None)).expect("it builds");
     let line = format!("a=1{}bx", " ".repeat(200_000));
     let mut out = Fields::new();
     let got = parser.parse(line.as_bytes(), &mut out);
@@ -664,7 +660,7 @@ fn a_record_is_written_where_the_patterns_read_it_back() {
         .write_into([("a", b"1".as_slice()), ("b", b"2".as_slice())], &mut out)
         .expect("it reads back");
     assert_eq!(out, b"a=1; b=2");
-    let mut config = settings(Some(", (?=[^,=]+=)"), None);
+    let mut config = settings(Some("; (?=[^;=]+=)"), None);
     config.pair = Some(" ".to_owned());
     let parser = Kv::from_config(&config).expect("it builds");
     let mut out = Vec::new();

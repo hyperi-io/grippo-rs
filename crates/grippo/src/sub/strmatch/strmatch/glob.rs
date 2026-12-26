@@ -98,8 +98,8 @@ impl GlobBuilder {
     ///
     /// # Errors
     ///
-    /// [`BuildError::Empty`] for an empty glob, [`BuildError::Glob`] for one
-    /// that doesn't parse, and any [`StrMatcher`] error for its regex.
+    /// [`BuildError::Empty`] for an empty glob, [`BuildError::Glob`] or
+    /// [`BuildError::GlobSyntax`] for one that doesn't parse, and any [`StrMatcher`] error for its regex.
     pub fn build(&self, glob: &str) -> Result<GlobMatcher, BuildError> {
         if glob.is_empty() {
             return Err(BuildError::Empty);
@@ -152,21 +152,77 @@ impl GlobBuilder {
     }
 }
 
+/// The regexes for what a glob has read since its readings last ended alike: those that end where a
+/// path component starts, and those that end inside one.
+#[derive(Default)]
+struct Ends {
+    at: Vec<String>,
+    inside: Vec<String>,
+}
+
+/// `texts` as one regex.
+fn either(texts: &[String]) -> String {
+    match texts {
+        [one] => one.clone(),
+        many => format!("(?:{})", many.join("|")),
+    }
+}
+
+impl Ends {
+    fn new(start: bool) -> Self {
+        let mut ends = Self::inside(String::new());
+        if start {
+            std::mem::swap(&mut ends.at, &mut ends.inside);
+        }
+        ends
+    }
+
+    fn inside(text: String) -> Self {
+        Self {
+            at: Vec::new(),
+            inside: vec![text],
+        }
+    }
+
+    /// What was read either way.
+    fn text(&self) -> String {
+        either(&[self.at.as_slice(), &self.inside].concat())
+    }
+
+    /// `at` read on from each start of a component, and `inside` from each place within one.
+    fn then(&self, at: &Self, inside: &Self) -> Self {
+        let mut all = Self::default();
+        for (head, next) in [(&self.at, at), (&self.inside, inside)] {
+            if !head.is_empty() {
+                let head = either(head);
+                let on = |tail: &[String]| (!tail.is_empty()).then(|| head.clone() + &either(tail));
+                all.at.extend(on(&next.at));
+                all.inside.extend(on(&next.inside));
+            }
+        }
+        all
+    }
+
+    /// One more character, which `one` writes for a component's start or for inside one.
+    fn step(&self, one: impl Fn(bool) -> String) -> Self {
+        self.then(&Self::inside(one(true)), &Self::inside(one(false)))
+    }
+}
+
 /// A glob translated to a regex with glob 0.3's readings.
 struct Translate {
     chars: Vec<(usize, char)>,
     i: usize,
-    out: String,
     b: GlobBuilder,
     /// The separators, written as they go inside a regex class.
     sep: &'static str,
-    /// How many `*{` bodies enclose this one, each translated twice.
-    doubled: usize,
+    /// The regex text the braces have come to.
+    braced: usize,
 }
 
-/// `*{` bodies that may enclose one another under `literal_leading_dot`: each level
-/// translates its body twice, so the regex holds 2^N copies of the innermost.
-const DOUBLED_BRACE_DEPTH: usize = 4;
+/// The most regex text the braces of a glob under `literal_leading_dot` may come to in all: one
+/// after another may hold what is before it twice.
+const BRACE_CAP: usize = 1 << 21;
 
 /// Where reading stopped, and what to change.
 type Stop = (usize, &'static str);
@@ -176,10 +232,9 @@ impl Translate {
         Self {
             chars: glob.char_indices().collect(),
             i: 0,
-            out: String::from("^"),
             b,
             sep: if b.either_separator { r"/\\" } else { "/" },
-            doubled: 0,
+            braced: 0,
         }
     }
 
@@ -187,9 +242,7 @@ impl Translate {
         if self.b.literal_leading_dot && !self.b.literal_separator {
             return Err((0, "literal_leading_dot needs literal_separator"));
         }
-        self.seq(0, true)?;
-        self.out.push('$');
-        Ok(self.out)
+        Ok(format!("^{}$", self.seq(0, true)?.text()))
     }
 
     fn peek(&self) -> Option<char> {
@@ -229,164 +282,133 @@ impl Translate {
         }
     }
 
-    /// Any run of characters inside one component.
-    fn run_in(&self, start: bool) -> String {
+    /// Any run of characters from a component's start. An empty one leaves the start to what follows.
+    fn run_in(&self) -> Ends {
         let any = self.one(false);
-        if start && self.b.literal_leading_dot {
-            format!("(?:{}{any}*)?", self.one(true))
-        } else {
-            format!("{any}*")
+        if !self.b.literal_leading_dot {
+            return Ends::inside(any + "*");
         }
-    }
-
-    fn literal(&mut self, c: char) {
-        self.out
-            .push_str(&regex_syntax::escape(c.encode_utf8(&mut [0; 4])));
+        Ends {
+            at: vec![String::new()],
+            inside: vec![format!("{}{any}*", self.one(true))],
+        }
     }
 
     /// Reads to the end, or to the `,` or `}` that ends an alternative when
     /// `depth` is past 0. `start` is set where a path component begins.
-    fn seq(&mut self, depth: usize, mut start: bool) -> Result<(), Stop> {
+    fn seq(&mut self, depth: usize, start: bool) -> Result<Ends, Stop> {
+        let mut out = String::new();
+        let mut ends = Ends::new(start);
+        // Whether the start or a separator is just before.
+        let mut fresh = start;
         while let Some(c) = self.peek() {
+            let starts = std::mem::take(&mut fresh);
             match c {
-                ',' | '}' if depth > 0 => return Ok(()),
-                '{' => self.alternatives(depth, start)?,
+                ',' | '}' if depth > 0 => break,
+                '{' => ends = self.braces(depth, &ends)?,
                 '?' => {
                     self.i += 1;
-                    let one = self.one(start);
-                    self.out.push_str(&one);
+                    ends = ends.step(|start| self.one(start));
+                }
+                '[' => {
+                    let set = self.read_class()?;
+                    ends = ends.step(|start| self.class_at(&set, start));
                 }
                 '*' => {
-                    if self.stars(depth, start)? {
-                        continue;
+                    let rest = &self.chars[self.i..];
+                    let count = rest.iter().take_while(|&&(_, c)| c == '*').count();
+                    self.i += count;
+                    let next = self.peek();
+                    let sep = next.is_some_and(|n| self.is_sep(n));
+                    // One that is all of a branch is two `*`, as globset reads it.
+                    let tail = depth > 0 && !out.is_empty() && matches!(next, Some(',' | '}'));
+                    let last = next.is_none() || tail;
+                    // `**` that is a whole component spans components, and takes the separator after it.
+                    if count > 1 && starts && (sep || last) {
+                        // A `**/` that ends the glob reads as a final `**`, as glob 0.3 reads it.
+                        let middle = sep && self.chars.get(self.i + 1).is_some();
+                        self.i += usize::from(sep);
+                        out.extend(["(?:", &self.run_in().text(), "[", self.sep, "])*"]);
+                        if middle {
+                            fresh = true;
+                            continue;
+                        }
                     }
-                }
-                '[' => self.class(start)?,
-                c if self.is_sep(c) => {
-                    self.i += 1;
-                    let sep = format!("[{}]", self.sep);
-                    self.out.push_str(&sep);
-                    start = true;
-                    continue;
-                }
-                '\\' if !self.b.backslash_literal => {
-                    self.i += 1;
-                    let Some(escaped) = self.peek() else {
-                        return Err((self.at(), "a character after `\\`"));
-                    };
-                    self.i += 1;
-                    self.literal(escaped);
+                    ends = ends.then(&self.run_in(), &Ends::inside(self.one(false) + "*"));
                 }
                 c => {
                     self.i += 1;
-                    self.literal(c);
+                    let mut c = c;
+                    if c == '\\' && !self.is_sep(c) && !self.b.backslash_literal {
+                        let Some(escaped) = self.peek() else {
+                            return Err((self.at(), "a character after `\\`"));
+                        };
+                        self.i += 1;
+                        c = escaped;
+                    }
+                    out.push_str(&ends.text());
+                    fresh = self.is_sep(c);
+                    ends = Ends::new(fresh);
+                    if fresh {
+                        out.extend(["[", self.sep, "]"]);
+                    } else {
+                        out.push_str(&regex_syntax::escape(c.encode_utf8(&mut [0; 4])));
+                    }
+                    continue;
                 }
             }
-            start = false;
+            // What follows asks nothing of a wildcard or a brace that ends one way.
+            let dot = self.b.literal_leading_dot;
+            if !dot || ends.at.is_empty() || ends.inside.is_empty() {
+                out.push_str(&ends.text());
+                ends = Ends::new(dot && ends.inside.is_empty());
+            }
         }
-        if depth > 0 {
+        if depth > 0 && self.peek().is_none() {
             return Err((self.at(), "a `}` to close `{`"));
         }
-        Ok(())
+        Ok(Ends::inside(out).then(&Ends::default(), &ends))
     }
 
-    fn alternatives(&mut self, depth: usize, start: bool) -> Result<(), Stop> {
-        let open = self.at();
+    /// The brace at `self.i` read on from `ends`, once for each way it ends.
+    fn braces(&mut self, depth: usize, ends: &Ends) -> Result<Ends, Stop> {
+        let (open, at) = (self.i, self.at());
+        let mut bodies = [Ends::default(), Ends::default()];
+        for (body, (from, start)) in bodies
+            .iter_mut()
+            .zip([(&ends.at, true), (&ends.inside, false)])
+        {
+            if !from.is_empty() {
+                self.i = open;
+                *body = self.alternatives(depth, start)?;
+            }
+        }
+        let all = ends.then(&bodies[0], &bodies[1]);
+        let size: usize = all.at.iter().chain(&all.inside).map(String::len).sum();
+        self.braced += size;
+        if self.b.literal_leading_dot && BRACE_CAP < self.braced {
+            return Err((
+                at,
+                "too many `{` under literal_leading_dot, where one after another doubles the \
+                 regex: flatten the braces",
+            ));
+        }
+        Ok(all)
+    }
+
+    fn alternatives(&mut self, depth: usize, start: bool) -> Result<Ends, Stop> {
         if depth >= NEST_LIMIT {
-            return Err((open, "`{` nested no more than 128 deep"));
+            return Err((self.at(), "`{` nested no more than 128 deep"));
         }
-        self.i += 1;
-        self.out.push_str("(?:");
-        loop {
-            self.seq(depth + 1, start)?;
-            match self.peek() {
-                Some(',') => self.out.push('|'),
-                Some('}') => break,
-                _ => return Err((open, "a `}` to close `{`")),
-            }
+        let mut all = Ends::default();
+        while self.peek() != Some('}') {
             self.i += 1;
+            let branch = self.seq(depth + 1, start)?;
+            all.at.extend(branch.at);
+            all.inside.extend(branch.inside);
         }
         self.i += 1;
-        self.out.push(')');
-        Ok(())
-    }
-
-    /// A run of `*`. `**` that is a whole component spans components, and
-    /// takes the separator after it. `true` when the next component starts
-    /// where the run ends.
-    fn stars(&mut self, depth: usize, start: bool) -> Result<bool, Stop> {
-        let count = self.chars[self.i..]
-            .iter()
-            .take_while(|&&(_, c)| c == '*')
-            .count();
-        self.i += count;
-        let next = self.peek();
-        let whole = count > 1 && start && next.is_none_or(|n| self.is_sep(n));
-        if !whole {
-            // A `*` that matches nothing puts the brace after it at the component start.
-            if start && self.b.literal_leading_dot && next == Some('{') {
-                if self.doubled == DOUBLED_BRACE_DEPTH {
-                    return Err((
-                        self.at(),
-                        "a `*{` nested more than four deep under literal_leading_dot, where \
-                         each level doubles its body: flatten the braces",
-                    ));
-                }
-                let body = self.i;
-                let mark = self.out.len();
-                self.doubled += 1;
-                self.alternatives(depth, true)?;
-                let at_start = self.out.split_off(mark);
-                self.i = body;
-                self.alternatives(depth, false)?;
-                self.doubled -= 1;
-                let inside = self.out.split_off(mark);
-                let lead = self.one(true);
-                let inner = self.one(false);
-                self.out
-                    .extend(["(?:", &lead, &inner, "*", &inside, "|", &at_start, ")"]);
-                return Ok(false);
-            }
-            // A `*` that matches nothing leaves the component start to the `?` or class after it.
-            if start && self.b.literal_leading_dot && matches!(next, Some('?' | '[')) {
-                let (any, first) = if next == Some('?') {
-                    self.i += 1;
-                    (self.one(false), self.one(true))
-                } else {
-                    let set = self.read_class()?;
-                    (self.class_at(&set, false), self.class_at(&set, true))
-                };
-                let lead = self.one(true);
-                let inner = self.one(false);
-                self.out
-                    .extend(["(?:", &lead, &inner, "*", &any, "|", &first, ")"]);
-                return Ok(false);
-            }
-            let run = self.run_in(start);
-            self.out.push_str(&run);
-            return Ok(false);
-        }
-        let part = self.run_in(true);
-        let sep = format!("[{}]", self.sep);
-        // A `**/` that ends the glob reads as a final `**`, as glob 0.3 reads it.
-        let middle = next.is_some() && self.chars.get(self.i + 1).is_some();
-        self.i += usize::from(next.is_some());
-        let pieces: &[&str] = if middle {
-            &["(?:", &part, &sep, ")*"]
-        } else {
-            &["(?:", &part, "(?:", &sep, &part, ")*)?"]
-        };
-        self.out.extend(pieces.iter().copied());
-        Ok(middle)
-    }
-
-    /// `[...]` or `[!...]`, with ranges, never matching what
-    /// [`Self::excluded`] leaves out.
-    fn class(&mut self, start: bool) -> Result<(), Stop> {
-        let set = self.read_class()?;
-        let class = self.class_at(&set, start);
-        self.out.push_str(&class);
-        Ok(())
+        Ok(all)
     }
 
     /// The regex class for `set`, less what [`Self::excluded`] leaves out.
@@ -626,10 +648,35 @@ mod tests {
             (dot, "**/b", ".a/b", false),
             (dot, "**/b", "a/c/b", true),
             (dot, "**", "a/.c", false),
+            (dot, r"a\/*", "a/.b", false),
+            (dot, r"a\/?b", "a/.b", false),
+            (dot, "{a/,b/}*", "a/.b", false),
+            (dot, "{a/,b/}*", "a/b", true),
+            (dot, "{a/,b/}?b", "b/.b", false),
+            (dot, "{a/,b/}[.]b", "b/.b", false),
+            (dot, "{a/,b/}{*,c}", "a/.b", false),
+            (dot, "{a/,b}*", "a/.b", false),
+            (dot, "{a/,b}*", "b.b", true),
+            (dot, "{,a}*", ".b", false),
+            (dot, "{,a}*", "a.b", true),
+            (dot, "{*,a}?b", ".b", false),
+            (dot, "{*,a}?b", "a.b", true),
+            (dot, "{**,a}?b", "a/.b", false),
+            (dot, "{**,a}?b", "a/bb", false),
+            (
+                literal.literal_separator(true),
+                "{**,a}.log",
+                "x/y.log",
+                false,
+            ),
+            (literal.literal_separator(true), "{x,**}", "x/y", false),
+            (dot, "{a/**,c}", "a/b/c", true),
+            (dot, "{a/}**", "a/b/c", false),
             (sep, "**/b", "b", true),
             (sep, "a/**", "a/b/c", true),
             (sep, "*.log", "a/b.log", false),
             (sep, "**.log", "b.log", true),
+            (literal, "{a/**,c}", "a/b/c", true),
             (sep, "[!a]", "/", false),
             (either, "a/b", r"a\b", true),
             (either, r"a\b", "a/b", true),
@@ -666,7 +713,7 @@ mod tests {
     }
 
     #[test]
-    fn leading_dot_braces_translate_in_linear_size() {
+    fn leading_dot_braces_translate_in_bounded_size() {
         let dot = GlobMatcher::builder()
             .literal_separator(true)
             .literal_leading_dot(true);
@@ -675,8 +722,22 @@ mod tests {
         let sequential = translate(&"*{a,b}/".repeat(50)).unwrap().len();
         assert!(sequential <= 50 * one, "{sequential} > 50 x {one}");
         let nested = |n: usize| format!("{}a{}", "*{".repeat(n), "}".repeat(n));
-        assert!(translate(&nested(DOUBLED_BRACE_DEPTH)).is_ok());
-        assert!(translate(&nested(20)).is_err_and(|(_, hint)| hint.contains("nested")));
+        let deep = translate(&nested(100)).unwrap().len();
+        assert!(deep <= 100 * 100 * one, "{deep} > 100 x 100 x {one}");
+        // Each `?` and each group of braces past the last adds its own text alone.
+        assert_eq!(
+            translate(&"?".repeat(100_000)).unwrap().len(),
+            r"^[^/\.]$".len() + 4 * 99_999
+        );
+        let group = format!("{}c", "{a/,b}".repeat(12));
+        for glob in [
+            "{,a,b/}".repeat(40),
+            group.repeat(1000),
+            "{*}".repeat(100_000),
+        ] {
+            let refused = translate(&glob);
+            assert!(refused.is_err_and(|(_, hint)| hint.contains("too many `{`")));
+        }
     }
 
     #[test]
@@ -745,6 +806,55 @@ mod tests {
                 theirs.matches_with(&hay, options),
                 "glob {:?} on {:?}, separator {} dot {} fold {}", glob, hay, sep, dot, fold
             );
+        }
+    }
+
+    fn few_pieces() -> impl Strategy<Value = String> {
+        let piece = prop::sample::select(vec!["a", ".", "/", "a/", "*", "?", "[!a]"]);
+        prop::collection::vec(piece, 0..3).prop_map(|p| p.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(4096))]
+        /// A brace reads as the globs it stands for, each as glob 0.3 reads it.
+        #[test]
+        fn braces_agree_with_glob_03_on_each_branch(
+            head in few_pieces(),
+            braces in prop::collection::vec(prop::collection::vec(few_pieces(), 1..4), 1..3),
+            tail in few_pieces(),
+            hay in glob_03_hay_strategy(),
+            dot in any::<bool>(),
+        ) {
+            let mut each = vec![head.clone()];
+            let mut glob = head;
+            for branches in &braces {
+                each = each.iter().flat_map(|e| branches.iter().map(move |b| format!("{e}{b}"))).collect();
+                glob.extend(["{", &branches.join(","), "}"]);
+            }
+            glob.push_str(&tail);
+            let options = glob03::MatchOptions {
+                case_sensitive: true,
+                require_literal_separator: true,
+                require_literal_leading_dot: dot,
+            };
+            let mut want = false;
+            for one in each {
+                // A `**` beside a brace's edge is two `*`, as globset reads it.
+                let mut one = one + &tail;
+                while one.contains("**") {
+                    one = one.replace("**", "*");
+                }
+                want |= glob03::Pattern::new(&one).unwrap().matches_with(&hay, options);
+            }
+            // glob 0.3 reads `\` as a separator too on Windows.
+            let ours = GlobMatcher::builder()
+                .backslash_literal(true)
+                .either_separator(cfg!(windows))
+                .literal_separator(true)
+                .literal_leading_dot(dot)
+                .build(&glob)
+                .unwrap();
+            prop_assert_eq!(ours.is_match(hay.as_bytes()), want, "{:?} on {:?}, dot {}", glob, hay, dot);
         }
     }
 

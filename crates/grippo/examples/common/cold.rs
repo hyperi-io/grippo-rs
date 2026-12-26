@@ -76,8 +76,10 @@ pub fn push_with(
             Box::new(move |_| call())
         }
     }));
-    arms.push(Arm::new(format!("{name}-first"), move || -> Iteration {
+    let mut first = Arm::new(format!("{name}-first"), move || -> Iteration {
         let call = first();
         Box::new(move |_| call())
-    }));
+    });
+    first.first = true;
+    arms.push(first);
 }

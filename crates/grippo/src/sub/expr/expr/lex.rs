@@ -11,22 +11,20 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-/// One token and the byte range of the text it was read from.
+use super::parse::too_long;
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Token<'a> {
     pub(super) tok: Tok<'a>,
     pub(super) span: Range<usize>,
 }
 
-/// What a token is.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Tok<'a> {
-    /// An identifier.
     Ident(&'a str),
     /// The text inside a backtick-quoted identifier, which cel takes only as
     /// a field selected after a `.`.
     Quoted(&'a str),
-    /// A string literal's value.
     Str(Cow<'a, str>),
     /// A bytes literal, which no lowered form takes.
     Bytes,
@@ -52,11 +50,43 @@ pub(super) enum Tok<'a> {
     Question,
     Colon,
     Plus,
-    /// Any other operator or punctuation: `*`, `/`, `%`, `{` and `}`.
+    /// `*`, `/` or `%`.
+    Mul,
+    LBrace,
+    RBrace,
+    /// A span cel's lexer rejects.
     Other,
 }
 
-/// Text cel's lexer rejects, and where.
+impl Tok<'_> {
+    /// Whether it opens a bracket of any kind or closes one, `None` for neither.
+    pub(super) const fn opens(&self) -> Option<bool> {
+        match self {
+            Self::LParen | Self::LBracket | Self::LBrace => Some(true),
+            Self::RParen | Self::RBracket | Self::RBrace => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Whether it ends a value, so a `.` after it selects and a `-` subtracts.
+    pub(super) fn ends_value(&self) -> bool {
+        match self {
+            Self::Ident(word) => *word != "in",
+            Self::Quoted(_)
+            | Self::Str(_)
+            | Self::Bytes
+            | Self::Int(_)
+            | Self::Uint(_)
+            | Self::Double(_) => true,
+            _ => self.opens() == Some(false),
+        }
+    }
+}
+
+pub(super) fn tok<'t, 'a>(tokens: &'t [Token<'a>], at: usize) -> Option<&'t Tok<'a>> {
+    tokens.get(at).map(|t| &t.tok)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LexError {
     pub(super) span: Range<usize>,
@@ -73,47 +103,21 @@ pub(super) struct Lexed<'a> {
     pub(super) error: Option<LexError>,
 }
 
-impl<'a> Lexed<'a> {
-    /// The tokens cel's lexer reads, or the error it stops at.
-    pub(super) fn strict(&self) -> Result<&[Token<'a>], &LexError> {
-        self.error.as_ref().map_or(Ok(&self.tokens), Err)
-    }
-}
-
-/// Every token of `text`, or the first error.
 pub(super) fn tokens(text: &str) -> Result<Vec<Token<'_>>, LexError> {
     let lexed = lex(text);
     lexed.error.map_or(Ok(lexed.tokens), Err)
 }
 
-/// A run of names joined by dots, `Ident(.Ident)*`, as in `a.b.c`.
-pub(super) struct DottedRun {
-    /// The index of the token after the run.
-    pub(super) end: usize,
-    /// Whether a `{` follows it, which makes the run a message's type name,
-    /// reserved words in it or not.
-    pub(super) message: bool,
-}
-
-/// The run of names from the identifier at `at`.
+/// The index after the run of names joined by dots, as in `a.b.c`, that starts at `at`, and
+/// whether a `{` follows it, which makes the run a message's type name, reserved words in it or
+/// not.
 #[inline]
-pub(super) fn dotted_run(tokens: &[Token<'_>], at: usize, bytes: &[u8]) -> DottedRun {
+pub(super) fn dotted_run(tokens: &[Token<'_>], at: usize) -> (usize, bool) {
     let mut end = at + 1;
-    while let Some(
-        [
-            Token { tok: Tok::Dot, .. },
-            Token {
-                tok: Tok::Ident(_), ..
-            },
-        ],
-    ) = tokens.get(end..end + 2)
-    {
+    while let (Some(Tok::Dot), Some(Tok::Ident(_))) = (tok(tokens, end), tok(tokens, end + 1)) {
         end += 2;
     }
-    let message = tokens
-        .get(end)
-        .is_some_and(|t| t.tok == Tok::Other && bytes[t.span.start] == b'{');
-    DottedRun { end, message }
+    (end, tok(tokens, end) == Some(&Tok::LBrace))
 }
 
 /// The `{` of a text still open, each a message literal's or a map's.
@@ -125,12 +129,10 @@ impl Braces {
     /// type name, as [`dotted_run`] reads one, and a map's after anything
     /// else, the operator `in` included. A `}` closes the last.
     #[inline]
-    pub(super) fn note(&mut self, tokens: &[Token<'_>], text: &str, at: usize) {
-        match other_byte(tokens, text, at) {
-            Some(b'{') => self.0.push(follows_type_name(tokens, at)),
-            Some(b'}') => {
-                self.0.pop();
-            }
+    pub(super) fn note(&mut self, tokens: &[Token<'_>], at: usize) {
+        match tok(tokens, at) {
+            Some(Tok::LBrace) => self.0.push(follows_type_name(tokens, at)),
+            Some(Tok::RBrace) => _ = self.0.pop(),
             _ => {}
         }
     }
@@ -139,17 +141,12 @@ impl Braces {
     /// literal it's in: it follows that literal's `{` or a comma, and a colon
     /// follows it.
     #[inline]
-    pub(super) fn labels(&self, tokens: &[Token<'_>], text: &str, at: usize) -> bool {
+    pub(super) fn labels(&self, tokens: &[Token<'_>], at: usize) -> bool {
+        let before = at.checked_sub(1).and_then(|j| tok(tokens, j));
         self.0.last() == Some(&true)
-            && matches!(
-                tokens.get(at).map(|t| &t.tok),
-                Some(Tok::Ident(_) | Tok::Quoted(_))
-            )
-            && tokens.get(at + 1).is_some_and(|t| t.tok == Tok::Colon)
-            && at.checked_sub(1).is_some_and(|j| {
-                tokens.get(j).is_some_and(|t| t.tok == Tok::Comma)
-                    || other_byte(tokens, text, j) == Some(b'{')
-            })
+            && matches!(tok(tokens, at), Some(Tok::Ident(_) | Tok::Quoted(_)))
+            && tok(tokens, at + 1) == Some(&Tok::Colon)
+            && matches!(before, Some(Tok::Comma | Tok::LBrace))
     }
 }
 
@@ -158,28 +155,27 @@ impl Braces {
 /// it's the operator and the `{` opens a map.
 #[inline]
 fn follows_type_name(tokens: &[Token<'_>], at: usize) -> bool {
-    let before = |back: usize| at.checked_sub(back).and_then(|j| tokens.get(j));
+    let before = |back: usize| at.checked_sub(back).and_then(|j| tok(tokens, j));
     match before(1) {
-        Some(Token {
-            tok: Tok::Ident(w), ..
-        }) if *w != "in" => true,
-        Some(Token {
-            tok: Tok::Ident(_), ..
-        }) => before(2).is_some_and(|t| t.tok == Tok::Dot),
-        _ => false,
+        Some(Tok::Ident("in")) => before(2) == Some(&Tok::Dot),
+        name => matches!(name, Some(Tok::Ident(_))),
     }
 }
 
-/// The byte of the [`Tok::Other`] at `at`.
-fn other_byte(tokens: &[Token<'_>], text: &str, at: usize) -> Option<u8> {
-    tokens
-        .get(at)
-        .filter(|t| t.tok == Tok::Other)
-        .map(|t| text.as_bytes()[t.span.start])
+/// `text` lexed once. No tokens for text too long to parse.
+pub(super) fn lex(text: &str) -> Lexed<'_> {
+    if too_long(text) {
+        return Lexed {
+            text,
+            tokens: Vec::new(),
+            error: None,
+        };
+    }
+    lex_whole(text)
 }
 
-/// `text` lexed once.
-pub(super) fn lex(text: &str) -> Lexed<'_> {
+/// [`lex`] with no length limit, for text grippo wrote itself.
+pub(super) fn lex_whole(text: &str) -> Lexed<'_> {
     let bytes = text.as_bytes();
     // Most texts have under one token per two bytes, so one allocation holds them.
     let mut out = Vec::with_capacity((text.len() / 2 + 1).min(256));
@@ -294,20 +290,20 @@ fn punct(rest: &[u8]) -> Option<(Tok<'static>, usize)> {
         b'?' => Tok::Question,
         b':' => Tok::Colon,
         b'+' => Tok::Plus,
-        b'*' | b'/' | b'%' | b'{' | b'}' => Tok::Other,
+        b'*' | b'/' | b'%' => Tok::Mul,
+        b'{' => Tok::LBrace,
+        b'}' => Tok::RBrace,
         _ => return None,
     };
     Some((tok, 1))
 }
 
-/// Whether a literal's backslashes are escapes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Quoting {
     Escaped,
     Raw,
 }
 
-/// Whether a literal is a string or bytes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Text,
@@ -364,11 +360,11 @@ fn string<'a>(
         }
     };
     let end = body_end + open;
-    if kind == Kind::Bytes {
-        return Ok((Tok::Bytes, end));
-    }
     let body = &text[body_start..body_end.min(bytes.len())];
     if !escaped {
+        if kind == Kind::Bytes {
+            return Ok((Tok::Bytes, end));
+        }
         let value = if body.contains('\r') {
             Cow::Owned(body.replace("\r\n", "\n").replace('\r', "\n"))
         } else {
@@ -376,7 +372,8 @@ fn string<'a>(
         };
         return Ok((Tok::Str(value), end));
     }
-    match unescape(body, body_start) {
+    match unescape(body, body_start, kind) {
+        Ok(_) if kind == Kind::Bytes => Ok((Tok::Bytes, end)),
         Ok(s) => Ok((Tok::Str(Cow::Owned(s)), end)),
         Err(e) => {
             error.get_or_insert(e);
@@ -386,8 +383,9 @@ fn string<'a>(
 }
 
 /// A string literal's body with CEL's escapes decoded, and each CRLF or lone
-/// CR written as LF, as cel writes a line break in a literal.
-fn unescape(body: &str, offset: usize) -> Result<String, LexError> {
+/// CR written as LF, as cel writes a line break in a literal. Of a bytes
+/// literal's only the error counts, since no form reads its value.
+fn unescape(body: &str, offset: usize, kind: Kind) -> Result<String, LexError> {
     let mut out = String::with_capacity(body.len());
     let mut chars = body.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
@@ -410,11 +408,7 @@ fn unescape(body: &str, offset: usize) -> Result<String, LexError> {
             return Err(bad("a backslash at the end of a string literal"));
         };
         let simple = match e {
-            '\\' => Some('\\'),
-            '?' => Some('?'),
-            '"' => Some('"'),
-            '\'' => Some('\''),
-            '`' => Some('`'),
+            '\\' | '?' | '"' | '\'' | '`' => Some(e),
             'a' => Some('\x07'),
             'b' => Some('\x08'),
             'f' => Some('\x0c'),
@@ -430,8 +424,8 @@ fn unescape(body: &str, offset: usize) -> Result<String, LexError> {
         }
         let (digits, radix, mut value) = match e {
             'x' | 'X' => (2, 16, 0),
-            'u' => (4, 16, 0),
-            'U' => (8, 16, 0),
+            'u' if kind == Kind::Text => (4, 16, 0),
+            'U' if kind == Kind::Text => (8, 16, 0),
             '0'..='3' => (2, 8, e.to_digit(8).unwrap_or(0)),
             _ => return Err(bad("an escape CEL doesn't define")),
         };

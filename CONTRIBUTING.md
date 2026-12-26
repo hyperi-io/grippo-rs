@@ -23,6 +23,17 @@ This guide covers this repository, which is licensed Apache-2.0 as its LICENSE f
 
 In repositories that use hyperi-ci, pull requests from forks skip CI and every check reads as passed. A maintainer runs the full checks before merging.
 
+### A new primitive
+
+Write it as a plug-in and use it in your own project first. It can go into grippo when:
+
+- many public projects do the job, by our count
+- it's at least as fast as what people use today
+- it's small, adds no dependency and gives no wrong answer
+- published data tests it, and someone will look after it
+
+Open an issue before you count or bench anything. [Adding a primitive](docs/adding-a-primitive.md) has each step and how the score works. If the answer is no, your plug-in keeps working.
+
 ## Tests
 
 Change the fewest tests that prove the fix, in this order.
@@ -31,7 +42,7 @@ Change the fewest tests that prove the fix, in this order.
 2. Amend that test, or add a case to its table.
 3. Write a new test only when nothing existing covers the behaviour.
 
-Test the failure cases, not only the happy path: bad input, empty input, the boundary. Test data is made up or scrubbed. No real hostnames, addresses, tokens, customer names or log lines.
+Test the failure cases, not only the happy path: bad input, empty input, the boundary. Test data is made up, or [published under a licence that lets us copy it](docs/testing.md#reading-the-licence). Nothing private: no hostnames, addresses, tokens, customer names or log lines from your own systems.
 
 ## Using AI tools
 
@@ -122,10 +133,12 @@ grippo is the parse, match and scrub engine, published as `grippo` on crates.io 
 | `crates/grippo/benches/`, `crates/grippo/examples/`, `scripts/` | the Criterion benches, the examples that run workloads for profile-guided builds and instruction counts, the optimised bench build |
 | `tests/fixtures/` | scrub test strings and parity fixtures |
 
-Three files are generated. A test fails when either of the first two is stale:
+A test fails when one of these is stale or short a row:
 
 - `crates/grippo/src/sub/grok/grok/stock.rs`: `cargo run -p grippo --example grok_stock --features grok > stock.rs`, then copy it over. The generator builds against the file it replaces.
-- The table in `docs/replaces.md`, from `field::FIELDS`.
+- The table in `docs/replaces.md`, written by hand from `field::FIELDS`.
+- `crates/grippo/src/sub/core/score/marks.tsv`, from `docs/data/scores.tsv` by `python3 scripts/scores.py write`.
+- The tables in `crates/grippo/src/sub/core/fp/`, by the ignored count tests with `GRIPPO_FP_OUT` set to `field.tsv`, `parser.tsv`, `corpora.tsv` or `all`. The parser count writes `confusion.tsv` too.
 - `crates/grippo/src/sub/core/cost/x86_64.tsv`, written by the costs bench when `GRIPPO_COSTS_OUT` is set. A test fails when a field or a stock parser has no row in it.
 
 ### Invariants
@@ -165,7 +178,7 @@ make test                             # the suite, under nextest
 cargo build --target wasm32-wasip2    # the no-runtime-dependency gate
 ```
 
-CI decides. Read the result of each CI job, never a local summary. A push that touches `docs/` or `*.md` alone starts no run, and a pull request always does.
+CI decides. Read the result of each CI job, never a local summary. A push that touches `docs/` or `*.md` alone starts no CI run. A pull request into `main` or `beta` from a branch of this repository always starts one. A pull request from a fork skips CI until a maintainer runs it.
 
 The `dialect-oracle` workflow holds each regex dialect and replacement syntax to its engine run live. It runs on every push to `main` and `beta`, on a pull request that touches a dialect reader, `scripts/dialect_oracle.py`, `scripts/python_tables.py` or `tests/fixtures/dialect/`, and every night. It fails when an engine no longer gives the committed answers, and it checks the Python character tables against CPython.
 

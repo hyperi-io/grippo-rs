@@ -9,10 +9,10 @@
 //! `grippo.domain`: a host name split into suffix, registrable domain and subdomain.
 
 use grippo::domain::{self, Case, DomainRules, DomainSplit, NameIsSuffix, SuffixKind, TrailingDot};
-use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString};
+use pyo3::types::{PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyResult, Python, pyfunction, wrap_pyfunction};
 
-use super::{choice, row};
+use crate::arguments::{Row, named};
 use crate::errors::guarded;
 use crate::fields::readable;
 
@@ -29,7 +29,9 @@ fn split_row<'py>(py: Python<'py>, found: &DomainSplit<'_>) -> PyResult<Bound<'p
         SuffixKind::Private => "private",
         _ => "unlisted",
     };
-    row(py, "DomainSplit")?.call1((found.suffix, found.registrable, found.subdomain, kind))
+    static SPLIT: Row = Row::new("grippo._text_types", "DomainSplit");
+    let fields = (found.suffix, found.registrable, found.subdomain, kind);
+    SPLIT.of(py, fields)
 }
 
 /// `name` split at its public suffix, `case` `fold` to fold ASCII letters for the lookup or
@@ -43,10 +45,8 @@ fn split<'py>(
     case: &str,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     guarded(|| {
-        let case = match choice("case", case, &["fold", "as_given"])? {
-            0 => Case::Fold,
-            _ => Case::AsGiven,
-        };
+        let cases = [("fold", Case::Fold), ("as_given", Case::AsGiven)];
+        let case = named(&cases, "case", case)?;
         let name = readable(name)?;
         domain::split(&name, case)
             .map(|found| split_row(py, &found))
@@ -66,21 +66,18 @@ fn split_with<'py>(
     trailing_dot: &str,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     guarded(|| {
-        let name_is_suffix = match choice(
-            "name_is_suffix",
-            name_is_suffix,
-            &["suffix_only", "whole", "error"],
-        )? {
-            0 => NameIsSuffix::SuffixOnly,
-            1 => NameIsSuffix::Whole,
-            _ => NameIsSuffix::Error,
-        };
-        let trailing_dot = match choice("trailing_dot", trailing_dot, &["strip", "keep", "error"])?
-        {
-            0 => TrailingDot::Strip,
-            1 => TrailingDot::Keep,
-            _ => TrailingDot::Error,
-        };
+        let suffixes = [
+            ("suffix_only", NameIsSuffix::SuffixOnly),
+            ("whole", NameIsSuffix::Whole),
+            ("error", NameIsSuffix::Error),
+        ];
+        let dots = [
+            ("strip", TrailingDot::Strip),
+            ("keep", TrailingDot::Keep),
+            ("error", TrailingDot::Error),
+        ];
+        let name_is_suffix = named(&suffixes, "name_is_suffix", name_is_suffix)?;
+        let trailing_dot = named(&dots, "trailing_dot", trailing_dot)?;
         let rules = DomainRules::DEFAULT
             .with_name_is_suffix(name_is_suffix)
             .with_trailing_dot(trailing_dot);

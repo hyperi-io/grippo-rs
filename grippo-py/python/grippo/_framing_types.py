@@ -44,10 +44,6 @@ class FrameError(GrippoError, ValueError):
         self.length = length
         self.limit = limit
 
-    def __str__(self) -> str:
-        """Return the message."""
-        return str(self.args[0])
-
 
 class WriteError(GrippoError, ValueError):
     """A writer refused a record a reader wouldn't read back as itself.
@@ -62,10 +58,6 @@ class WriteError(GrippoError, ValueError):
     def __init__(self, message: str, kind: str) -> None:
         super().__init__(message, kind)
         self.kind = kind
-
-    def __str__(self) -> str:
-        """Return the message."""
-        return str(self.args[0])
 
 
 class TranscodeError(GrippoError, ValueError):
@@ -94,10 +86,6 @@ class TranscodeError(GrippoError, ValueError):
         self.offset = offset
         self.partial = partial
 
-    def __str__(self) -> str:
-        """Return the message."""
-        return str(self.args[0])
-
 
 class DecodeError(GrippoError, ValueError):
     """Input a decoder couldn't take.
@@ -121,7 +109,3 @@ class DecodeError(GrippoError, ValueError):
         self.kind = kind
         self.offset = offset
         self.reason = reason
-
-    def __str__(self) -> str:
-        """Return the message."""
-        return str(self.args[0])

@@ -115,6 +115,7 @@ fn syslog_line() -> Part {
         .then(field("GREEDYDATA").named("message"))
 }
 
+// The access line is after Apache's example: <https://httpd.apache.org/docs/2.4/logs.html>.
 const ACCESS_LINES: &[&str] = &[
     r#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#,
     r#"10.0.0.1 - - [10/Oct/2000:13:55:36 -0700] "M-SEARCH * HTTP/1.1" 200 - "-" "-""#,
@@ -366,6 +367,12 @@ fn primitives() -> Vec<(&'static str, Part, &'static str, &'static [&'static str
             &["hello", " ", ""],
         ),
         (
+            "a field name with a quoted key",
+            field("WORD").named(r#"["a.b"].c"#),
+            "%{WORD:[a.b][c]}",
+            &["hello", ""],
+        ),
+        (
             "a run of everything but a quote",
             literal("\"")
                 .then(run(Chars::but("\"")).named("q"))
@@ -549,6 +556,21 @@ fn parts_that_cant_make_a_parser_say_why() {
         (one_of(Vec::<String>::new()), "one_of with no literals"),
         (start().named("s"), "a name on an anchor"),
         (literal(""), "a part that matches nothing"),
+        (literal("").named("x"), "a part that matches nothing"),
+        (
+            literal("a").then(literal("").then(literal("")).named("x")),
+            "a part that matches nothing",
+        ),
+        (one_of([""]), "a part that matches nothing"),
+        (one_of([""]).named("x"), "a part that matches nothing"),
+        (
+            literal("").or(literal("")).named("x"),
+            "a part that matches nothing",
+        ),
+        (
+            literal("a").then(one_of(["", ""]).optional().named("x")),
+            "a part that matches nothing",
+        ),
         (
             literal("a").or(field("BAD").named("x")).optional(),
             r#"no field scanner is named "BAD""#,
@@ -631,4 +653,15 @@ fn the_page_example_parses_a_syslog_line() {
         Some(4)
     );
     assert_eq!(parse(&parser, b"Nov 27 08:00:01 host01 cron x"), None);
+}
+
+/// `SEMVER` is a scanner like the rest, though `FIELDS` leaves it out.
+#[cfg(feature = "semver")]
+#[test]
+fn the_semver_scanner_is_a_part() {
+    let p = field("SEMVER").named("v").build("compose:semver").unwrap();
+    let mut out = crate::sub::grok::parse::Fields::new();
+    p.parse(b"at 1.2.3-rc.1 now", &mut out).unwrap();
+    let got: Vec<_> = out.iter().map(|(n, v)| (n, v.bytes.into_owned())).collect();
+    assert_eq!(got, [("v", b"1.2.3-rc.1".to_vec())]);
 }

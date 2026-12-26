@@ -18,32 +18,24 @@
 
 #[path = "common/instr.rs"]
 mod instr;
+#[path = "common/numbers.rs"]
+mod numbers;
 
 use std::hint::black_box;
 use std::process::ExitCode;
 
 use grippo::expr::Program;
 use instr::{Arm, Iteration};
+use numbers::numbers;
 
 /// The digit counts the arms read.
 const LENGTHS: [usize; 11] = [1, 2, 3, 4, 6, 7, 8, 10, 13, 16, 18];
 
 /// 64 records with `len` digits and no leading zero, from a fixed generator.
 fn records(len: usize) -> Vec<Vec<u8>> {
-    let mut state = 0x9E37_79B9_7F4A_7C15_u64 ^ len as u64;
-    (0..64)
-        .map(|_| {
-            let digits: String = (0..len)
-                .map(|at| {
-                    state = state
-                        .wrapping_mul(6_364_136_223_846_793_005)
-                        .wrapping_add(1_442_695_040_888_963_407);
-                    let r = u8::try_from((state >> 33) % 10).unwrap();
-                    char::from(b'0' + if at == 0 { 1 + r % 9 } else { r })
-                })
-                .collect();
-            format!("{{\"v\":\"{digits}\",\"w\":1}}").into_bytes()
-        })
+    numbers(64, len)
+        .iter()
+        .map(|digits| format!("{{\"v\":\"{digits}\",\"w\":1}}").into_bytes())
         .collect()
 }
 
@@ -51,6 +43,18 @@ fn arm(name: String, filter: &'static str, len: usize) -> Arm {
     Arm::new(name, move || -> Iteration {
         let program = Program::compile(filter).unwrap();
         let rows = records(len);
+        // std reads the digits, so a number misread on the same side of 5 still shows.
+        for row in &rows {
+            let digits = std::str::from_utf8(&row[6..6 + len]).unwrap();
+            let want = filter.starts_with("int") && digits.parse::<i64>().unwrap() > 5;
+            assert_eq!(
+                program.matches(row),
+                want,
+                "instr_int: {filter} on {digits}"
+            );
+            let same = Program::compile(&format!("int(v) == {digits}")).unwrap();
+            assert!(same.matches(row), "instr_int: int(v) doesn't read {digits}");
+        }
         Box::new(move |i| u64::from(program.matches(black_box(&rows[i % rows.len()]))))
     })
 }

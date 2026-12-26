@@ -170,6 +170,12 @@ fn patterns_lower_only_when_each_boundary_is_decided() {
         ("\\b\\d+", "an unanchored pattern that starts with a run"),
         ("(?x)%{INT:n}", "regex syntax outside a reference"),
         ("(?:%{INT:n},)+", "a repeated group with a capture"),
+        (r"a(?:\b)+", "a repeated group that can match nothing"),
+        (r"a(?:b|$)+", "a repeated group that can match nothing"),
+        (
+            r"a(?:(?:\b)?-?)+",
+            "a repeated group that can match nothing",
+        ),
     ] {
         assert_eq!(grok(p).blocked(), [Some(why)], "{p}");
     }
@@ -217,6 +223,30 @@ fn known_lines_take_the_regex_answer() {
         g.native_outcome(b"10.1.2.3:x").map(|o| o.0),
         Some(Outcome::NoMatch)
     );
+}
+
+/// A greedy run steps back over the bytes the rest can't start with, by table and by vector.
+#[test]
+fn a_greedy_run_ends_where_the_regex_ends_it() {
+    let patterns = [
+        "k=%{WORD:k} .*S=%{INT:n} ",
+        "k=%{WORD:k} .+S=%{INT:n} ",
+        "k=%{WORD:k} (?<t>[^=]*)=%{INT:n} ",
+        "k=%{WORD:k} .*S=%{INT:n} .*D=%{INT:m}",
+    ];
+    let mut decided = 0;
+    for g in patterns.map(grok) {
+        for gap in [0, 1, 31, 32, 33, 64, 100] {
+            for fill in ["x", "S", "\u{e9}", "a\u{4e2d}"] {
+                let gap = fill.repeat(gap);
+                for tail in ["S=7 ", "S=x S=7 ", "S=7 S=x ", "=7 ", "S=7 D=8", "S=x "] {
+                    let line = format!("k=v {gap}{tail}{gap}S{gap}");
+                    decided += usize::from(agrees(&g, line.as_bytes()).unwrap().is_some());
+                }
+            }
+        }
+    }
+    assert_eq!(decided, 4 * 7 * 4 * 6, "the steps answer every line");
 }
 
 fn pieces() -> Vec<&'static str> {
@@ -722,10 +752,7 @@ fn strict_refuses_a_pattern_on_the_regex_and_explain_says_why() {
         .build()
         .unwrap();
     let text = g.explain();
-    assert!(
-        text.starts_with("0: lowers, but the list runs on the regex: another of its patterns does"),
-        "{text}"
-    );
+    assert!(text.starts_with("0: native steps"), "{text}");
     assert!(
         text.contains("1: regex: regex syntax outside a reference"),
         "{text}"
@@ -763,6 +790,11 @@ fn the_steps_never_read_a_pattern_or_a_line_differently_from_the_regex() {
             "{p}"
         );
     }
+    // A literal written as its code says so, for the message a developer reads.
+    assert_eq!(
+        grok("\\x73%{INT:n}").blocked(),
+        [Some("a character written as its code")]
+    );
     assert_eq!(grok("\\[%{INT:n}\\]").blocked(), [None]);
     let rows: [(&str, &[u8]); 6] = [
         ("%{QS:q}", b"\"\xFF\""),
@@ -1214,6 +1246,12 @@ fn a_plan_counts_what_its_hit_runs() {
     let steps = terms(&format!("^{}", "[a-z]-".repeat(16)));
     assert_eq!(base.steps, 1, "{base:?}");
     assert_eq!(steps.steps - base.steps, 31, "{base:?} {steps:?}");
+    let nested = r"^(?:(?:(?:ab){10000000}){10000000}){10000000}";
+    assert_eq!(
+        terms(nested).steps,
+        usize::MAX,
+        "a count that stops at the top"
+    );
     assert_eq!(terms("^%{TIMESTAMP_ISO8601:t} ").settled, 1);
     assert_eq!(terms("^%{TIMESTAMP_ISO8601:t}[|]").settled, 0);
     assert_eq!(terms("^[a-z ]+$").tail, Some(Tail::Class));
@@ -1645,7 +1683,7 @@ type Listed = Vec<(fancy_regex::Regex, Vec<Capture>)>;
 fn first_listed(list: &[&str], aliases: &Library) -> Listed {
     let mut lib = Library::default();
     let owned: Vec<String> = list.iter().map(|p| (*p).to_owned()).collect();
-    super::layer_aliases(&owned, aliases, &mut lib)
+    super::layer_aliases(&owned, aliases, &mut lib, Dialect::Oniguruma)
         .iter()
         .map(|p| {
             let e = expand_as(
@@ -2380,6 +2418,18 @@ fn the_tables_go_off_on_a_stream_they_never_refuse_and_back_on_when_they_do() {
     assert!(needs.refuses(json));
 }
 
+/// Lines that fail after a long first field are refused by the tables, and
+/// keep them on.
+#[test]
+fn the_tables_refuse_a_line_past_its_timestamp() {
+    let g = grok("^%{TIMESTAMP_ISO8601:ts} %{LOGLEVEL:level} %{GREEDYDATA:msg}");
+    let needs = g.needs().unwrap();
+    let late = b"2026-11-27T08:00:00.123+11:00 chatty request_id=req_abc123";
+    let refused = (0..200).filter(|_| needs.refuses(late)).count();
+    assert_eq!(refused, 161, "every line from the 40th, which builds them");
+    assert!(!needs.refuses(b"2026-11-27T08:00:00.123+11:00 critical disk"));
+}
+
 /// The rare literal's find turns the first JSON line away and becomes the
 /// pivot, which the chain then tries on its own, so a stream of lines that
 /// lack it costs one find a line. A stream that holds the literal pays the
@@ -2430,6 +2480,7 @@ fn the_chain_looks_for_its_rarest_literal_first() {
     const OTHER: &[u8] =
         br#"{"ts":"2026-11-27T08:00:00Z","level":"info","msg":"cache warm","n":42}"#;
     const SYSLOG: &[u8] = b"Nov 27 08:00:01 host01 sshd[1234]: Accepted publickey for alice from 10.0.0.5 port 50522 ssh2";
+    // The access line is after Apache's example: <https://httpd.apache.org/docs/2.4/logs.html>.
     const LATE_MISS: &[u8] =
         br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" OK 2326"#;
     const HIT: &[u8] = br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#;
@@ -2550,6 +2601,64 @@ fn every_stock_format_agrees_with_the_regex_on_real_lines() {
     tally.finish("grok");
 }
 
+/// The rules `benches/vs_crates.rs` times, on every fetched line it draws from: grippo
+/// writes what the regex writes. The bench leaves out `SotM34`'s few lines that aren't UTF-8,
+/// as the other engines take a `str`, and here they are read as bytes.
+#[test]
+fn the_timed_rules_agree_with_the_regex_on_real_lines() {
+    use crate::sub::grok::shared_tests::corpus::for_each_record;
+    let logs: [(&str, &[&str]); 3] = [
+        ("real-syslog", &["%{SYSLOGLINE}", "^%{SYSLOGLINE}$"]),
+        (
+            "real-access",
+            &["%{COMBINEDAPACHELOG}", "^%{COMBINEDAPACHELOG}$"],
+        ),
+        (
+            "real-firewall",
+            &[
+                "%{CISCOFW106023}",
+                r#"srcip=%{IP:srcip} srcport=%{INT:srcport} srcintf="%{DATA:srcintf}" dstip=%{IP:dstip} dstport=%{INT:dstport} dstintf="%{DATA:dstintf}""#,
+                "IN=%{WORD:in} .*SRC=%{IP:src} DST=%{IP:dst} LEN=%{INT:len} .*PROTO=%{WORD:proto} SPT=%{INT:spt} DPT=%{INT:dpt}",
+            ],
+        ),
+    ];
+    for (tag, patterns) in logs {
+        for pattern in patterns {
+            let g = grok(pattern);
+            let mut hits = 0;
+            let lines = for_each_record(tag, |r| {
+                let fields = parse_fields(&g, r.bytes);
+                assert_eq!(fields, regex_fields(&g, r.bytes), "{pattern}: {}", r.at());
+                hits += usize::from(fields.is_some());
+                if tag == "real-syslog" && std::str::from_utf8(r.bytes).is_err() {
+                    assert_eq!(fields.is_some(), !pattern.starts_with('^'), "{}", r.at());
+                }
+            });
+            assert!(lines == 0 || hits > 0, "{pattern} takes no {tag} line");
+            println!("{pattern}: {hits} of {lines} lines");
+        }
+    }
+}
+
+/// A `.` takes a character, so a message ends at its first byte that isn't UTF-8, and a
+/// pattern that has to reach the line's end refuses the line. The bytes are of the attack on
+/// rpc.statd that `SotM34`'s lines hold.
+#[test]
+fn a_syslog_line_that_is_not_utf8_reads_up_to_its_raw_bytes() {
+    let line = b"Nov 27 08:00:01 host01 rpc.statd[1234]: gethostbyname error for \xf7\xff\xbf%8x";
+    let open = grok("%{SYSLOGLINE}");
+    let fields = parse_fields(&open, line).expect("the line parses");
+    assert_eq!(Some(&fields), regex_fields(&open, line).as_ref());
+    let (name, message) = fields.last().expect("a field");
+    assert_eq!(
+        (name.as_str(), message.as_slice()),
+        ("message", &b"gethostbyname error for "[..])
+    );
+    let whole = grok("^%{SYSLOGLINE}$");
+    assert_eq!(parse_fields(&whole, line), None);
+    assert_eq!(regex_fields(&whole, line), None);
+}
+
 /// The file of lenient-corpus rows to tally. An environment string can't hold
 /// more than 128 KiB, which a corpus of thousands of patterns passes.
 const LENIENT_CORPUS_FILE: &str = "GRIPPO_GROK_CORPUS_FILE";
@@ -2628,27 +2737,6 @@ fn find_stops_at_the_last_start() {
     }
 }
 
-/// The end of the slice a scan from `at` may be given: one byte past the run
-/// of the field's alphabet, and the rest of that character.
-fn charged_slice(h: &[u8], at: usize, alphabet: super::spec::Class) -> &[u8] {
-    let member = |b: u8| {
-        if b < 0x80 {
-            (alphabet.ascii >> b) & 1 == 1
-        } else {
-            alphabet.other
-        }
-    };
-    let mut end = at;
-    while h.get(end).is_some_and(|&b| member(b)) {
-        end += 1;
-    }
-    end = (end + 1).min(h.len());
-    while h.get(end).is_some_and(|&b| b & 0xC0 == 0x80) {
-        end += 1;
-    }
-    &h[..end]
-}
-
 /// Every field's scanner gives the same answer on a slice cut at what a miss
 /// is charged for as on the whole line, at every position of the real lines of
 /// the corpus and of long near-match runs. A scanner that read further would
@@ -2669,7 +2757,10 @@ fn a_scanner_gives_the_same_answer_on_the_slice_it_is_charged_for() {
         for &(field, alphabet) in &fields {
             for at in 0..=h.len() {
                 let whole = (field.scan)(h, at);
-                let cut = (field.scan)(charged_slice(h, at, alphabet), at);
+                // SEMVER also looks at the byte after a `_`.
+                let far = usize::from(field.name == "SEMVER");
+                let end = (super::spec::reach(h, at, alphabet) + far).min(h.len());
+                let cut = (field.scan)(&h[..end], at);
                 assert_eq!(
                     cut,
                     whole,
@@ -2731,6 +2822,7 @@ fn every_scanner_reads_within_the_run_it_is_charged_for() {
         ("IPV6", 1),
         ("LOGLEVEL", 5),
         ("MONTH", 4),
+        ("SEMVER", 1),
         ("SYSLOGTIMESTAMP", 4),
     ];
     let lookahead = |name: &str| {
@@ -2748,7 +2840,7 @@ fn every_scanner_reads_within_the_run_it_is_charged_for() {
             for &(field, alphabet) in &fields {
                 reach_reset();
                 let _ = (field.scan)(h, at);
-                let charged = charged_slice(h, at, alphabet).len();
+                let charged = super::spec::reach(h, at, alphabet);
                 let excess = reach_high().saturating_sub(charged);
                 assert!(
                     excess <= lookahead(field.name),
@@ -2801,6 +2893,13 @@ fn every_scanner_reads_within_the_run_it_is_charged_for() {
     reach_reset();
     let _ = (base10.0.scan)(line.as_bytes(), 0);
     assert!(reach_high() <= 3, "BASE10NUM read to {}", reach_high());
+    // An address with no `%` after it never reads the rest of its line.
+    let line = format!("::1 {}", "x".repeat(20_000));
+    for field in every().filter(|f| f.name == "IPV6") {
+        reach_reset();
+        let _ = (field.scan)(line.as_bytes(), 0);
+        assert!(reach_high() <= 8, "IPV6 read to {}", reach_high());
+    }
     // A long-s prefix whose suffix compare fails: the compare's extent is
     // recorded before it runs, so the failed compare is seen.
     let level = every().find(|f| f.name == "LOGLEVEL").unwrap();
@@ -2845,7 +2944,7 @@ fn every_scanner_reads_within_the_run_it_is_charged_for() {
         reach_reset();
         if let crate::sub::grok::field::Scan::Match(_) = (field.scan)(run.as_bytes(), 0) {
             let excess =
-                reach_high().saturating_sub(charged_slice(run.as_bytes(), 0, alphabet).len());
+                reach_high().saturating_sub(super::spec::reach(run.as_bytes(), 0, alphabet));
             assert!(
                 excess <= lookahead(field.name),
                 "{} read {excess} past",
@@ -2967,18 +3066,30 @@ fn a_line_the_stock_code_cant_settle_never_fits_a_first_try() {
 }
 
 /// Each stock field's regex, the option variants' too, is parsed once for the process, and every
-/// read of it gets that tree, equal to a fresh parse.
+/// read of it on any thread gets that tree, equal to a fresh parse.
 #[test]
 fn a_field_regex_is_parsed_once_for_the_process() {
     for field in crate::sub::grok::field::every() {
         let fresh = regex_syntax::parse(&crate::sub::grok::field::Edge::relaxed(field.regex)).ok();
-        let first = super::plan::field_hir(field.regex).ok();
-        let again = super::plan::field_hir(field.regex).ok();
-        assert_eq!(first.as_deref(), fresh.as_ref(), "{}", field.name);
-        match (first, again) {
-            (Some(a), Some(b)) => assert!(std::sync::Arc::ptr_eq(&a, &b), "{}", field.name),
-            (None, None) => {}
-            _ => panic!("{} parsed once and not again", field.name),
+        let start = std::sync::Barrier::new(4);
+        let read = || {
+            start.wait();
+            match super::plan::field_hir(field) {
+                Ok(std::borrow::Cow::Borrowed(tree)) => Some(tree),
+                _ => None,
+            }
+        };
+        let trees = std::thread::scope(|s| {
+            let readers = [(); 4].map(|()| s.spawn(read));
+            readers.map(|r| r.join().unwrap())
+        });
+        for tree in &trees {
+            assert_eq!(*tree, fresh.as_ref(), "{}", field.name);
+            let same = match (tree, &trees[0]) {
+                (Some(a), Some(b)) => std::ptr::eq(*a, *b),
+                (a, b) => a.is_none() && b.is_none(),
+            };
+            assert!(same, "{} is parsed twice", field.name);
         }
     }
 }

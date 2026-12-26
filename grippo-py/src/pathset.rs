@@ -10,21 +10,23 @@
 //! reads one, from raw JSON in one pass or from a parsed `Mapping`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt::Display;
 
 use grippo::json::{MAX_DEPTH, Paths, Slot, Wanted, depth_within, read_keys};
 use grippo::path::{Path, PathStep, push_key};
 use memchr::{memchr, memmem};
-use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString, PyTuple};
-use pyo3::{Bound, IntoPyObject, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
+use pyo3::{Bound, IntoPyObject, PyAny, PyResult, Python, pyclass, pymethods};
 
+use crate::arguments::{as_kind, each};
 use crate::errors::guarded;
 use crate::expr::json_bytes;
 use crate::fields::readable;
 use crate::gil::detached_over;
-use crate::mapping::{Step, found_leaf, mapping_root, walk};
-use crate::paths::{Fault, Read, into_found, read_raw};
-use crate::records::Path as PyPath;
+use crate::mapping::{Step as Look, found_leaf, mapping_root, walk};
+use crate::paths::{Fault, Read, into_found, quoted, read_raw};
+use crate::records::{Path as PyPath, path_of};
 
 /// Add `PathSet` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -36,7 +38,25 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 struct PathSet {
     paths: Paths,
     steps: Vec<Vec<Step>>,
+    /// `steps` as a `Mapping` is looked up by them.
+    looks: Vec<Vec<Look>>,
     guard: Guard,
+}
+
+/// One step of a path.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Step {
+    Key(String),
+    Index(usize),
+}
+
+impl Step {
+    fn look(&self, py: Python<'_>) -> Look {
+        match self {
+            Self::Key(key) => Look::Key(PyString::new(py, key).unbind()),
+            Self::Index(at) => Look::Index(*at),
+        }
+    }
 }
 
 /// A key as a record spells it, built once so a read doesn't build it again.
@@ -49,17 +69,9 @@ struct Spelling {
 
 impl Spelling {
     fn new(name: &str) -> Self {
-        let needs_escape = name.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20);
-        let quoted = (!needs_escape).then(|| {
-            let mut quoted = Vec::with_capacity(name.len() + 2);
-            quoted.push(b'"');
-            quoted.extend_from_slice(name.as_bytes());
-            quoted.push(b'"');
-            memmem::Finder::new(&quoted).into_owned()
-        });
         Self {
             name: name.to_owned(),
-            quoted,
+            quoted: quoted(name).map(|key| memmem::Finder::new(&key).into_owned()),
         }
     }
 
@@ -100,7 +112,10 @@ impl Guard {
         }];
         let mut prefixes: Vec<Path> = Vec::new();
         let mut places = Vec::with_capacity(steps.len());
+        let mut known: HashMap<(usize, &str), usize> = HashMap::new();
         for path in steps {
+            // A record nests no deeper, so it holds none of the keys past here.
+            let path = &path[..path.len().min(MAX_DEPTH)];
             let mut at = Vec::with_capacity(path.len());
             for (n, step) in path.iter().enumerate() {
                 let id = if n == 0 {
@@ -120,15 +135,11 @@ impl Guard {
                 };
                 at.push(match step {
                     Step::Key(key) => {
-                        let level = &mut levels[id];
-                        let place = level
-                            .keys
-                            .iter()
-                            .position(|spelling| spelling.name == *key)
-                            .unwrap_or_else(|| {
-                                level.keys.push(Spelling::new(key));
-                                level.keys.len() - 1
-                            });
+                        let keys = &mut levels[id].keys;
+                        let place = *known.entry((id, key)).or_insert_with(|| {
+                            keys.push(Spelling::new(key));
+                            keys.len() - 1
+                        });
                         Some((id, place))
                     }
                     Step::Index(_) => None,
@@ -136,11 +147,11 @@ impl Guard {
             }
             places.push(at);
         }
-        let mut seen = BTreeSet::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
         let keys = levels
             .iter()
             .flat_map(|level| &level.keys)
-            .filter(|spelling| seen.insert(spelling.name.clone()))
+            .filter(|spelling| seen.insert(&spelling.name))
             .cloned()
             .collect();
         Ok(Self {
@@ -212,30 +223,16 @@ fn spelled(steps: &[Step]) -> String {
     out
 }
 
-/// The path `text` spells, split at each `.` when `dots_only`.
-fn parse(text: &str, dots_only: bool) -> PyResult<(Path, Vec<Step>)> {
-    let bad = |why: String| PyValueError::new_err(format!("path {text:?}: {why}"));
-    let path = if dots_only {
-        if text.split('.').any(str::is_empty) {
-            return Err(bad("an empty segment".to_owned()));
-        }
-        Path::from_keys(text.split('.')).map_err(|e| bad(e.to_string()))?
-    } else {
-        Path::parse(text).map_err(|e| bad(e.to_string()))?
-    };
-    let steps = steps_of(&path, &bad)?;
-    Ok((path, steps))
-}
-
-/// The steps of `path`, `bad` raising where it has no one list of them.
-fn steps_of(path: &Path, bad: &dyn Fn(String) -> PyErr) -> PyResult<Vec<Step>> {
+/// The steps of `path`, a `ValueError` that calls it `name` where it has no one list of them.
+fn steps_of(path: &Path, name: &dyn Display) -> PyResult<Vec<Step>> {
+    let bad = |why: &str| PyValueError::new_err(format!("path {name}: {why}"));
     path.to_steps()
-        .ok_or_else(|| bad("no one list of steps".to_owned()))?
+        .ok_or_else(|| bad("no one list of steps"))?
         .into_iter()
         .map(|step| match step {
             PathStep::Key(key) => Ok(Step::Key(key.to_owned())),
             PathStep::Index(at) => Ok(Step::Index(at)),
-            _ => Err(bad("a step this binding can't read".to_owned())),
+            _ => Err(bad("a step this binding can't read")),
         })
         .collect()
 }
@@ -301,31 +298,31 @@ impl PathSet {
     /// a `Path`.
     #[new]
     #[pyo3(signature = (paths, *, dots_only=false))]
-    fn new(paths: &Bound<'_, PyAny>, dots_only: bool) -> PyResult<Self> {
+    fn new(py: Python<'_>, paths: &Bound<'_, PyAny>, dots_only: bool) -> PyResult<Self> {
         guarded(|| {
-            // One `str` would read as its characters, each a path.
-            if paths.is_instance_of::<PyString>() {
-                return Err(PyTypeError::new_err(
-                    "paths is a sequence of str, not one str",
-                ));
-            }
-            let mut parsed: Vec<(Path, Vec<Step>)> = Vec::new();
-            for item in paths.try_iter()? {
+            let (mut parsed, mut steps) = (Vec::new(), Vec::new());
+            for item in each(paths, "paths is a sequence of str, not one str")? {
                 let item = item?;
-                if let Ok(path) = item.cast::<PyPath>() {
+                if let Some(path) = as_kind::<PyPath>(&item) {
                     let path = path.get().inner();
-                    let bad = |why: String| PyValueError::new_err(format!("path {path}: {why}"));
-                    parsed.push((path.clone(), steps_of(path, &bad)?));
+                    steps.push(steps_of(path, path)?);
+                    parsed.push(path.clone());
                 } else {
-                    parsed.push(parse(&readable(item.cast::<PyString>()?)?, dots_only)?);
+                    let text = readable(item.cast::<PyString>()?)?;
+                    let path = path_of(&text, dots_only)?;
+                    steps.push(steps_of(&path, &format_args!("{text:?}"))?);
+                    parsed.push(path);
                 }
             }
-            let steps: Vec<Vec<Step>> = parsed.iter().map(|(_, steps)| steps.clone()).collect();
-            let guard = Guard::new(&steps)?;
+            let looks = steps
+                .iter()
+                .map(|steps| steps.iter().map(|step| step.look(py)).collect())
+                .collect();
             Ok(Self {
-                paths: Paths::new(parsed.into_iter().map(|(path, _)| path)),
+                guard: Guard::new(&steps)?,
+                paths: Paths::new(parsed),
                 steps,
-                guard,
+                looks,
             })
         })
     }
@@ -367,13 +364,7 @@ impl PathSet {
         guarded(|| {
             let py = record.py();
             let mut keep = vec![false; self.steps.len()];
-            // One `str` would read as its characters.
-            if wanted.is_instance_of::<PyString>() {
-                return Err(PyTypeError::new_err(
-                    "wanted is a sequence of int, not a str",
-                ));
-            }
-            for at in wanted.try_iter()? {
+            for at in each(wanted, "wanted is a sequence of int, not a str")? {
                 let at: isize = at?.extract()?;
                 let slot = usize::try_from(at)
                     .ok()
@@ -414,7 +405,7 @@ impl PathSet {
     fn read_mapping<'py>(&self, record: &Bound<'py, PyAny>) -> PyResult<Vec<Bound<'py, PyAny>>> {
         guarded(|| {
             let root = mapping_root(record)?;
-            self.steps
+            self.looks
                 .iter()
                 .map(|steps| {
                     let found = walk(root, steps)?;
@@ -431,14 +422,14 @@ impl PathSet {
         guarded(|| {
             let steps = usize::try_from(i)
                 .ok()
-                .and_then(|at| self.steps.get(at))
+                .and_then(|at| self.looks.get(at))
                 .ok_or_else(|| PyIndexError::new_err("path index out of range"))?;
             let items = steps
                 .iter()
                 .map(|step| -> PyResult<Bound<'py, PyAny>> {
                     Ok(match step {
-                        Step::Key(key) => PyString::new(py, key).into_any(),
-                        Step::Index(at) => at.into_pyobject(py)?.into_any(),
+                        Look::Key(key) => key.bind(py).clone().into_any(),
+                        Look::Index(at) => at.into_pyobject(py)?.into_any(),
                     })
                 })
                 .collect::<PyResult<Vec<_>>>()?;

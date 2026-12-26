@@ -1,0 +1,4 @@
+description: Full username (including @domain) of Entra user w/ AppRoleassignment.ReadWrite.All and Application.ReadWrite.All Scope (eg, Global Administrator Role) and sign-in method is password
+password:
+description: Entra user password
+$ss = ConvertTo-SecureString "#{password}" -AsPlainText -Force

@@ -42,9 +42,6 @@ use std::path::PathBuf;
 ))]
 use serde_json::Value;
 
-/// The answer a row gets where grippo has no function for the transform.
-#[cfg(feature = "ua")]
-const UNSUPPORTED: &str = "!unsupported";
 /// The answer a row gets where the call fails or writes nothing.
 #[cfg(any(feature = "uri", feature = "domain", feature = "convert"))]
 const ERROR: &str = "!error";
@@ -622,7 +619,7 @@ mod ua {
     use grippo::ua::{Rules, UaParser};
     use serde_json::{Map, Value, json};
 
-    use super::{Cells, UNSUPPORTED, check};
+    use super::{Cells, check};
 
     static UAP: LazyLock<UaParser> = LazyLock::new(|| {
         let path = grippo_testkit::corpus::root().join("uap-core/regexes.yaml");
@@ -685,11 +682,6 @@ mod ua {
     }
 
     #[test]
-    fn parity_ua_elastic_device() {
-        check("ua/elastic-device", Cells::Json, |_| UNSUPPORTED.to_owned());
-    }
-
-    #[test]
     fn parity_ua_vrl_browser() {
         check("ua/vrl-browser", Cells::Json, |ua| {
             let (family, version) = browser(ua);
@@ -703,11 +695,6 @@ mod ua {
             let (family, version) = os(ua);
             json!({ "family": family, "version": version }).to_string()
         });
-    }
-
-    #[test]
-    fn parity_ua_vrl_device() {
-        check("ua/vrl-device", Cells::Json, |_| UNSUPPORTED.to_owned());
     }
 }
 

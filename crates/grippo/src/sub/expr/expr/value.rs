@@ -28,11 +28,13 @@ pub enum EvalError {
     /// The record is malformed where a field was read.
     #[error("the record is malformed where a field was read")]
     Malformed,
-    /// An int or uint sum, or an `int()` conversion, past its type's range.
-    #[error("an int or uint is past its type's range")]
+    /// Arithmetic or a conversion whose result is past its type's range: an int,
+    /// a uint, and on the cel fallback a timestamp or a duration.
+    #[error("a result is past its type's range")]
     Overflow,
-    /// `int()` met a string that isn't an int.
-    #[error("int() met a string that isn't an int")]
+    /// `int()` met a string that isn't an int, or on the cel fallback `uint()` or
+    /// `double()` one that isn't its number.
+    #[error("a conversion met a string that isn't its number")]
     Conversion,
     /// A division or remainder by zero, an index past a list's end, or a
     /// double with no JSON number, raised by the cel fallback.

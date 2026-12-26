@@ -922,14 +922,26 @@ fn container_pieces_join_as_their_spec_says() {
 {"log":1,"stream":"stdout"}
 {"msg":"x"}
 {"log":"a","stream":"stdin"}
-{"log":"a" "stream":"stdout"}"#],
+{"log":"a" "stream":"stdout"}
+{"log":"a","stream":"stdout"} x
+{"log":"a","stream":"stdout",}"#],
             &[
                 b"not json",
                 br#"{"log":1,"stream":"stdout"}"#,
                 br#"{"msg":"x"}"#,
                 br#"{"log":"a","stream":"stdin"}"#,
                 br#"{"log":"a" "stream":"stdout"}"#,
+                br#"{"log":"a","stream":"stdout"} x"#,
+                br#"{"log":"a","stream":"stdout",}"#,
             ],
+            &[],
+        ),
+        (
+            "json-file: a value past `log` and `stream` isn't checked, so its line joins",
+            container(JsonFile, MB),
+            &[br#"{"log":"a","stream":"stdout"}
+{"log":"b\n","stream":"stdout","n":tru}"#],
+            &[br#"{"log":"ab\n","stream":"stdout"}"#],
             &[],
         ),
         (
@@ -1154,9 +1166,12 @@ fn a_json_pointer_finds_the_records_in_a_document() {
                 br#"{"items":[1]"#,
                 br#"{"items":[1], "b" 2}"#,
                 br#"{"items":[1],]"#,
+                br#"{"items":[1,]}"#,
+                br#"{"items":[1],}"#,
+                br#"{"items":[1 , ] }"#,
             ],
             &[],
-            &["malformed"; 8],
+            &["malformed"; 11],
         ),
     ]);
     let mut out = Vec::new();
@@ -2518,17 +2533,24 @@ fn the_w3c_framer_and_the_w3c_reader_write_the_same_fields() {
         ("#Fields: a a", "1 2"),
         ("#Fields: a.b c[d]", "1 2"),
         ("#Fields: a", r#""""#),
+        (
+            "#Software: Microsoft Internet Information Services 10.0\n#Fields: a b c",
+            r#"";print(md5(x));$a=" "y z""#,
+        ),
     ];
     let ndjson = ParsePlan::from_chain("ndjson", &Formats::stock()).unwrap();
     for (header, line) in rows {
-        let got = run(&FramingConfig::W3c, &[header.as_bytes(), line.as_bytes()]);
+        let lines: Vec<&[u8]> = (header.lines().chain([*line])).map(str::as_bytes).collect();
+        let got = run(&FramingConfig::W3c, &lines);
         assert_eq!(got.records.len(), 1, "{line}: {got:?}");
         let mut framed = Fields::new();
         ndjson.parse(&got.records[0], &mut framed);
 
         let mut reader = W3c::new();
         let mut read = Fields::new();
-        reader.line(header.as_bytes(), &mut read).unwrap();
+        for directive in header.lines() {
+            reader.line(directive.as_bytes(), &mut read).unwrap();
+        }
         assert_eq!(
             reader
                 .line(line.as_bytes(), &mut read)

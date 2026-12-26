@@ -11,23 +11,39 @@
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::ops::Range;
 
 use memchr::memmem;
 
+use crate::sub::core::escape::push_quoted_lossy;
+use crate::sub::core::path::keys;
 use crate::sub::record::parse::{FieldBuffers, Fields, Parsed, Parser};
-use crate::sub::record::record::fields::Spot;
+use crate::sub::record::record::fields::{Spot, by_field, splice_inside};
 use crate::sub::record::record::{json, spot};
 
 #[cfg(feature = "xml")]
 use super::XmlAt;
-use super::{Layered, LayeredAt, Miss, Opened, Place, Read, Record, Source, SourceAt, Src, SrcAt};
+use super::{
+    Kind, Layered, LayeredAt, Miss, Opened, Place, Read, Record, Source, SourceAt, Src, SrcAt,
+};
 
 /// A value's new bytes, and whether they go in as they are rather than as
 /// the layer before's string.
 struct Put {
     bytes: Vec<u8>,
     raw: bool,
+}
+
+impl Put {
+    fn json(&self) -> Vec<u8> {
+        if self.raw {
+            return self.bytes.clone();
+        }
+        let mut text = Vec::with_capacity(self.bytes.len() + 2);
+        push_quoted_lossy(&mut text, &self.bytes);
+        text
+    }
 }
 
 impl<'a> Layered<'a, Source<'a>> {
@@ -45,7 +61,7 @@ impl<'a> Layered<'a, Source<'a>> {
     ///
     /// # Errors
     ///
-    /// [`Miss::Malformed`] when an `At` isn't from this record, two overlap,
+    /// [`Miss::Malformed`] when an `At` names nothing in this record, two overlap,
     /// a parser refuses to escape a value, or a parser's layer doesn't read
     /// back as written, with `out` left as it was.
     pub fn splice<B: AsRef<[u8]>>(
@@ -74,7 +90,11 @@ impl<'a> Layered<'a, Source<'a>> {
             match at.place {
                 Place::Base(at) => puts[0].push((at, put)),
                 Place::Root(k) => {
-                    *whole.get_mut(usize::from(k)).ok_or(Miss::Malformed)? = Some(put.bytes);
+                    self.source(k)?;
+                    let whole = whole.get_mut(usize::from(k)).ok_or(Miss::Malformed)?;
+                    if whole.replace(put.bytes).is_some() {
+                        return Err(Miss::Malformed);
+                    }
                 }
                 Place::Inner(k, at) => {
                     puts.get_mut(usize::from(k))
@@ -87,6 +107,10 @@ impl<'a> Layered<'a, Source<'a>> {
             #[cfg(feature = "xml")]
             let replaced = whole[k].is_some();
             let put = if let Some(bytes) = whole[k].take() {
+                // An edit inside a layer replaced whole would be lost.
+                if !puts[k].is_empty() || bodies[k].is_some() {
+                    return Err(Miss::Malformed);
+                }
                 Put { bytes, raw: false }
             } else if puts[k].is_empty() && bodies[k].is_none() {
                 continue;
@@ -115,7 +139,8 @@ impl<'a> Layered<'a, Source<'a>> {
                 }
             }
             // A layer read from a JSON string goes back as one, and from raw JSON as it is.
-            let raw = put.raw && matches!(anchor.0, SrcAt::Json(text) if !text.starts_with('"'));
+            let raw =
+                put.raw && matches!(Source(parent.source).kind(anchor)?, Kind::Map | Kind::List);
             puts[k - 1].push((
                 anchor,
                 Put {
@@ -145,14 +170,8 @@ impl<'a> Layered<'a, Source<'a>> {
                     let SrcAt::Json(raw) = at.0 else {
                         return Err(Miss::Malformed);
                     };
-                    let span = within(opened.bytes, raw.as_bytes()).ok_or(Miss::Malformed)?;
-                    let mut text = Vec::with_capacity(put.bytes.len() + 2);
-                    if put.raw {
-                        text.extend_from_slice(&put.bytes);
-                    } else {
-                        json::push_string(&mut text, &put.bytes);
-                    }
-                    spans.push((span, text));
+                    let span = json::span_in(opened.bytes, raw).ok_or(Miss::Malformed)?;
+                    spans.push((span, put.json()));
                 }
                 splice(opened.bytes, &mut spans, out)
             }
@@ -200,56 +219,61 @@ impl<'a> Layered<'a, Source<'a>> {
         let located = OnceCell::new();
         let mut spans: Vec<(Range<usize>, Vec<u8>)> = Vec::new();
         let mut reads: Vec<(usize, Cow<'_, [u8]>)> = Vec::new();
-        let mut insides: Vec<(usize, Range<usize>, &[u8])> = Vec::new();
+        let mut insides: Vec<(usize, Range<usize>, Vec<u8>)> = Vec::new();
+        let mut repeated: HashMap<Vec<Cow<'_, str>>, &[u8], ahash::RandomState> =
+            HashMap::default();
         for (at, put) in puts {
             let SrcAt::Fields(at) = at.0 else {
                 return Err(Miss::Malformed);
             };
             match spot(fields, at)? {
                 Spot::One(i) => reads.push((i, Cow::Borrowed(&put.bytes))),
-                Spot::Many(first) => {
+                Spot::Many(first) if !put.raw => {
                     let name = fields.name_at(first).ok_or(Miss::Malformed)?;
-                    for (i, (n, _)) in fields.iter().enumerate() {
-                        if n == name {
-                            reads.push((i, Cow::Borrowed(&put.bytes)));
-                        }
+                    if repeated.insert(keys(name).collect(), &put.bytes).is_some() {
+                        return Err(Miss::Malformed);
                     }
                 }
-                Spot::Inside { field, span } => insides.push((field, span, &put.bytes)),
-                Spot::Object { .. } => return Err(Miss::Malformed),
+                Spot::Inside { field, span } => insides.push((field, span, put.json())),
+                // The fields hold a list's or an object's values apart, not its JSON.
+                Spot::Many(_) | Spot::Object { .. } => return Err(Miss::Malformed),
             }
         }
+        if !repeated.is_empty() {
+            for (i, (name, _)) in fields.iter().enumerate() {
+                if let Some(bytes) = repeated.get(&keys(name).collect::<Vec<_>>()) {
+                    reads.push((i, Cow::Borrowed(*bytes)));
+                }
+            }
+        }
+        reads.sort_by_key(|(i, _)| *i);
+        if reads.array_windows().any(|[a, b]| a.0 == b.0) {
+            return Err(Miss::Malformed);
+        }
+        let mut passed = (0, 0);
         for (i, bytes) in &reads {
-            let span = field_span(parser, opened.bytes, fields, *i, &located)?;
+            let span = field_span(parser, opened.bytes, fields, *i, &located, &mut passed)?;
             let mut text = Vec::with_capacity(bytes.len() + 2);
             let span = parser
                 .escape_value(opened.bytes, *i, span, bytes, &mut text)
                 .ok_or(Miss::Malformed)?;
             spans.push((span, text));
         }
-        // A JSON field's text goes back as it was lent, so a string inside it
-        // is spliced in place and the field keeps its JSON type.
-        insides.sort_unstable_by_key(|(field, span, _)| (*field, span.start));
-        for group in insides.chunk_by(|a, b| a.0 == b.0) {
-            let field = group[0].0;
+        // A string inside a JSON field is spliced where it was lent, so the field
+        // keeps its JSON type and another field may be lent the bytes beside it.
+        for group in by_field(&mut insides) {
+            let (field, ..) = group[0];
             let raw = fields.bytes_at(field).ok_or(Miss::Malformed)?;
-            let at = within(opened.bytes, raw).ok_or(Miss::Malformed)?;
-            let mut joined = Vec::with_capacity(raw.len() + 16 * group.len());
-            let mut copied = 0;
-            for (_, span, bytes) in group {
-                joined.extend_from_slice(raw.get(copied..span.start).ok_or(Miss::Malformed)?);
-                let mut string = Vec::with_capacity(bytes.len() + 2);
-                json::push_string(&mut string, bytes);
-                joined.extend_from_slice(&string);
-                spans.push((at.start + span.start..at.start + span.end, string));
-                copied = span.end;
+            let at = json::span_in(opened.bytes, raw).ok_or(Miss::Malformed)?;
+            let joined = splice_inside(raw, group)?;
+            for (_, span, text) in group {
+                spans.push((at.start + span.start..at.start + span.end, text.clone()));
             }
-            joined.extend_from_slice(raw.get(copied..).ok_or(Miss::Malformed)?);
             reads.push((field, Cow::Owned(joined)));
         }
         if let Some(body) = body {
             let lent = opened.body.ok_or(Miss::Malformed)?;
-            let at = within(opened.bytes, lent).ok_or(Miss::Malformed)?;
+            let at = json::span_in(opened.bytes, lent).ok_or(Miss::Malformed)?;
             spans.push((at, body.to_vec()));
         }
         let mark = out.len();
@@ -287,16 +311,19 @@ fn reads_back(
 
 /// Where field `i`'s value is written in `bytes`: where its bytes are, when
 /// the parser lent them, else where the parser says it read them, else its
-/// escaped form after the last lent value before it.
+/// escaped form after the last value before it whose place is known. `passed`
+/// holds how many fields earlier calls placed or passed, and where the last
+/// of them ends, so calls in field order read the record once.
 fn field_span(
     parser: &dyn Parser,
     bytes: &[u8],
     fields: &Fields<'_>,
     i: usize,
     located: &OnceCell<Option<Vec<Range<usize>>>>,
+    passed: &mut (usize, usize),
 ) -> Result<Range<usize>, Miss> {
     let value = fields.bytes_at(i).ok_or(Miss::Malformed)?;
-    if let Some(span) = within(bytes, value) {
+    if let Some(span) = json::span_in(bytes, value) {
         return Ok(span);
     }
     if let Some(span) = located
@@ -306,10 +333,15 @@ fn field_span(
     {
         return Ok(span.clone());
     }
-    let from = (0..i)
-        .rev()
-        .find_map(|j| within(bytes, fields.bytes_at(j)?))
-        .map_or(0, |span| span.end);
+    let (first, mut from) = *passed;
+    let mut same = 0;
+    for before in (first..i).rev().filter_map(|j| fields.bytes_at(j)) {
+        if let Some(span) = json::span_in(bytes, before) {
+            from = span.end;
+            break;
+        }
+        same += usize::from(before == value);
+    }
     let mut escaped = Vec::with_capacity(value.len());
     parser
         .escape_value(&[], i, 0..0, value, &mut escaped)
@@ -317,32 +349,22 @@ fn field_span(
     if escaped.is_empty() {
         return Err(Miss::Malformed);
     }
-    let at = memmem::find(&bytes[from..], &escaped).ok_or(Miss::Malformed)? + from;
-    Ok(at..at + escaped.len())
+    // Each field between that holds the same value takes one place before this one's.
+    let at = memmem::find_iter(&bytes[from..], &escaped)
+        .take(same + 1)
+        .last()
+        .ok_or(Miss::Malformed)?;
+    let end = from + at + escaped.len();
+    *passed = (i + 1, end);
+    Ok(from + at..end)
 }
 
-/// Where `inner` sits in `outer`, `None` when it isn't inside it.
-fn within(outer: &[u8], inner: &[u8]) -> Option<Range<usize>> {
-    outer.subslice_range(inner).map(Range::from)
-}
-
-/// Appends `bytes` with each span replaced by its text.
 fn splice(
     bytes: &[u8],
     spans: &mut [(Range<usize>, Vec<u8>)],
     out: &mut Vec<u8>,
 ) -> Result<(), Miss> {
     spans.sort_unstable_by_key(|(span, _)| span.start);
-    let mut copied = 0;
-    for (span, text) in spans.iter() {
-        let before = bytes
-            .get(copied..span.start)
-            .filter(|_| span.start <= span.end && span.end <= bytes.len())
-            .ok_or(Miss::Malformed)?;
-        out.extend_from_slice(before);
-        out.extend_from_slice(text);
-        copied = span.end;
-    }
-    out.extend_from_slice(bytes.get(copied..).unwrap_or_default());
-    Ok(())
+    let edits = spans.iter().map(|(span, text)| Some((span.clone(), text)));
+    json::splice(bytes, edits, out, |out, text| out.extend_from_slice(text))
 }

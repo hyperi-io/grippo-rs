@@ -29,12 +29,9 @@ pub(super) struct Written {
     /// The report rows of held values a later edit masked, each still left
     /// by its own rule.
     pub spent: Vec<usize>,
-    /// Whether the call's text may hold a terminal code, so the secret and
-    /// PII layers read it through a shadow.
-    pub coded: bool,
-    /// What the shadow of the layer in progress stands in for, each where it
-    /// sits in the latest text and its bytes in the text the layer read. A
-    /// code an edit overlaps went into the mask.
+    /// What the call's shadow stands in for, each where it sits in the latest
+    /// text and its bytes in the text read. A code an edit covers went into
+    /// the mask, and the part an edit leaves of one stands for all of it.
     pub codes: Vec<(Range<usize>, Range<usize>)>,
     /// The pass in progress: each input range replaced, and what replaced it
     /// in the pass's output, both in order.
@@ -68,16 +65,17 @@ impl Written {
         self.edits.push((from, at..at));
     }
 
+    /// Where input `at` sits in the output of the pass in progress, one inside a token after it.
+    pub fn placed(&self, at: usize) -> usize {
+        let after = self.edits.partition_point(|(from, _)| from.start < at);
+        let last = after.checked_sub(1).map(|last| &self.edits[last]);
+        last.map_or(at, |(from, to)| to.end + at.saturating_sub(from.end))
+    }
+
     /// Hold `span`, left by an exemption on report row `row`. A value held
     /// twice counts once, from [`Written::tidy`].
     pub fn hold(&mut self, span: Range<usize>, row: usize) {
         self.held.push(Held { span, row });
-    }
-
-    /// The places of the tokens and the held values.
-    pub fn places(&mut self) -> impl Iterator<Item = &mut Range<usize>> {
-        let held = self.held.iter_mut().map(|h| &mut h.span);
-        self.spans.iter_mut().chain(held)
     }
 
     /// Sort the held values by place and drop each held twice.
@@ -108,8 +106,30 @@ impl Written {
             h.span = span;
             true
         });
-        self.codes
-            .retain_mut(|(span, _)| moved(edits, span).map(|to| *span = to).is_some());
+        let mut split = Vec::new();
+        self.codes.retain_mut(|(span, code)| {
+            if let Some(to) = moved(edits, span) {
+                *span = to;
+                return true;
+            }
+            let (mut at, end) = (span.start, span.end..span.end);
+            let i = edits.partition_point(|(from, _)| from.end <= at);
+            let cuts = edits[i..].iter().map(|(from, _)| from);
+            for cut in cuts.take_while(|cut| cut.start < span.end).chain([&end]) {
+                if at < cut.start
+                    && let Some(left) = moved(edits, &(at..cut.start))
+                {
+                    let rest = code.end..code.end;
+                    split.push((left, std::mem::replace(code, rest)));
+                }
+                at = cut.end;
+            }
+            false
+        });
+        if !split.is_empty() {
+            self.codes.append(&mut split);
+            self.codes.sort_by_key(|(span, _)| (span.start, span.end));
+        }
         let mut out = Vec::with_capacity(self.spans.len() + self.edits.len());
         let mut edits = std::mem::take(&mut self.edits).into_iter().peekable();
         // The input and output ends of the last edit taken, which every later

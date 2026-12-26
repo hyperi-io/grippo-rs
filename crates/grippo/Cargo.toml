@@ -30,11 +30,11 @@ features = [
     "format-kv", "format-kv-patterns", "format-dissect", "format-cri", "format-w3c", "format-xml", "format-access",
     "format-uri", "format-query", "format-prometheus", "format-cloud", "format-ini", "format-yaml",
     "format-toml", "format-http", "format-msgpack", "format-protobuf", "format-otlp",
-    "grok", "compose", "backtracking", "framing", "tokio",
+    "grok", "check", "compose", "backtracking", "framing", "tokio",
     "decode-base64", "decode-hex", "decode-gzip", "decode-zlib", "decode-zstd", "decode-snappy",
     "decode-text", "decode-rsyslog", "scrub", "scrub-json", "scrub-phone", "json", "json-compare-number", "charset",
-    "xml", "strmatch", "record", "expr", "expr-cel", "domain", "convert", "html", "ua", "uri", "uri-whatwg", "windows",
-    "macros", "tracing", "metrics",
+    "xml", "strmatch", "regex", "record", "expr", "expr-cel", "domain", "convert", "html", "ua", "uri", "uri-whatwg", "windows",
+    "semver", "macros", "tracing", "metrics",
 ]
 rustdoc-args = ["--cfg", "docsrs"]
 
@@ -67,7 +67,7 @@ format-ndjson = ["parse", "dep:ahash", "dep:wide", "dep:sonic-rs", "serde_json/r
 format-gelf = ["format-ndjson"]
 format-hec = ["format-ndjson"]
 format-beats = ["format-ndjson"]
-format-csv = ["parse"]
+format-csv = ["parse", "dep:wide"]
 format-kv = ["parse"]
 format-kv-patterns = ["format-kv", "dep:fancy-regex"]
 format-dissect = ["parse"]
@@ -83,11 +83,11 @@ format-cloud = ["parse"]
 format-ini = ["parse", "dep:configparser"]
 format-yaml = ["parse", "dep:noyalib"]
 format-toml = ["parse", "dep:toml"]
-format-http = ["parse", "dep:httparse"]
-format-msgpack = ["parse", "dep:rmp", "dep:rmpv"]
+format-http = ["parse", "dep:httparse", "dep:wide"]
+format-msgpack = ["parse", "dep:base64", "dep:rmp", "dep:rmpv"]
 format-protobuf = ["parse", "dep:base64", "dep:prost", "dep:prost-reflect"]
 format-otlp = ["format-protobuf"]
-# The formats that pull in no crate of their own.
+# The formats grippo parses without a parser crate.
 formats-native = [
     "format-cef", "format-syslog", "format-leef", "format-csv", "format-kv", "format-dissect",
     "format-cri", "format-w3c", "format-access", "format-uri", "format-query",
@@ -101,6 +101,8 @@ formats-common = [
 grok = ["parse", "field", "dep:fancy-regex"]
 # Typed primitives composed into a parser, with no pattern text.
 compose = ["grok"]
+# For your tests: grippo::check holds a field or a CEL function of your own to its regex or examples.
+check = ["grok"]
 # Patterns the linear engine refuses, lookaround and backreferences, on fancy-regex.
 backtracking = ["strmatch", "dep:fancy-regex"]
 # Framers for byte streams, container log lines and JSON record streams, and their I/O helpers.
@@ -134,7 +136,7 @@ full = [
 ]
 # Secret and PII redaction, over text and over any record that walks.
 scrub = [
-    "strmatch", "record", "windows", "dep:hmac", "dep:iban_validate", "dep:sha2", "dep:toml", "dep:unicode-security", "dep:zeroize",
+    "strmatch", "record", "windows", "dep:hmac", "dep:iban_validate", "dep:sha2", "dep:toml", "dep:zeroize",
 ]
 scrub-json = ["scrub"]
 scrub-phone = ["scrub", "dep:rlibphonenumber"]
@@ -146,9 +148,11 @@ json-compare-number = ["json", "dep:serde_json"]
 charset = ["dep:encoding_rs"]
 xml = ["charset", "dep:quick-xml", "dep:ahash", "dep:hashbrown"]
 strmatch = ["dep:aho-corasick", "dep:regex-automata", "dep:regex-syntax"]
+# The regex crate's API on strmatch, as grippo::regex. The regex crate stays a dev-dependency.
+regex = ["strmatch"]
 # A record read by field path: raw JSON, a raw line, or parse::Fields with `parse`.
 record = ["dep:ahash", "dep:hashbrown", "dep:wide", "dep:sonic-rs", "dep:serde_json", "serde_json/raw_value"]
-expr = ["strmatch", "record", "json"]
+expr = ["strmatch", "record", "json", "dep:indexmap"]
 # CEL text expr refuses run on cel-rust, the interpreter the expr oracle tests pin.
 expr-cel = ["expr", "dep:cel", "dep:jiff", "jiff/tzdb-bundle-always", "dep:jiff-core", "dep:jiff-tzdb", "dep:stacker"]
 # The fallback reads all its CEL through cel's Pratt parser with the environment's macros.
@@ -168,6 +172,9 @@ uri = []
 uri-whatwg = ["uri", "dep:url"]
 # A Windows command line split into arguments as the C runtime and PowerShell read it. No dependency.
 windows = []
+# Semantic versions, read by the semver crate: grok's %{SEMVER} with `grok`, and Kubernetes' CEL
+# functions for them with `expr-cel`.
+semver = ["field", "dep:semver"]
 # grippo::pattern!, glob! and grok!, checked or compiled while your crate builds. They expand
 # through grippo-macros, which your crate adds beside grippo. Each needs its runtime feature:
 # strmatch, glob and grok.
@@ -197,6 +204,7 @@ futures-core = { workspace = true, optional = true }
 futures-sink = { workspace = true, optional = true }
 globset = { workspace = true, optional = true }
 hashbrown = { workspace = true, optional = true }
+indexmap = { workspace = true, optional = true }
 hmac = { workspace = true, features = ["zeroize"], optional = true }
 httparse = { workspace = true, optional = true }
 iban_validate = { workspace = true, optional = true }
@@ -215,6 +223,7 @@ rlibphonenumber = { workspace = true, features = ["global_static", "regex"], opt
 rmp = { workspace = true, optional = true }
 rmpv = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
+semver = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 snap = { workspace = true, optional = true }
@@ -223,7 +232,6 @@ tokio = { workspace = true, optional = true }
 tokio-util = { workspace = true, features = ["codec"], optional = true }
 toml = { workspace = true, features = ["parse", "serde", "std"], optional = true }
 tracing = { workspace = true, features = ["std"], optional = true }
-unicode-security = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 wide = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
@@ -239,7 +247,8 @@ grippo-macros = { path = "../grippo-macros" }
 # The engines and crates the benches and the cross-crate tests compare against or build with.
 aho-corasick = { workspace = true }
 fancy-regex = { workspace = true, features = ["std", "unicode", "perf"] }
-jiff = { workspace = true, features = ["std"] }
+# perf-inline is on by default, and the timing rows race jiff.
+jiff = { workspace = true, features = ["std", "perf-inline"] }
 memchr = { workspace = true }
 metrics = { workspace = true }
 noyalib = { workspace = true, features = ["std"] }
@@ -299,8 +308,11 @@ rmp-serde = { workspace = true }
 toml = { workspace = true, features = ["parse", "serde", "std"] }
 # Digests what the Rust API answers over the corpus, for the Python binding's parity test.
 sha2 = { workspace = true }
-# The reader the chrono dialect's tests compare against, and the time bench. `now` is for the consumer's copy in it, which reads the clock.
-chrono = { workspace = true, features = ["std", "now"] }
+# The reader the chrono dialect's tests compare against, and the time bench.
+chrono = { workspace = true, features = ["std"] }
+# What the text jobs' tests and bench compare against.
+heck = { workspace = true }
+shellexpand = { workspace = true }
 # The other readers the time bench runs grippo against.
 time03 = { workspace = true, features = ["std", "parsing"] }
 speedate = { workspace = true }
@@ -317,6 +329,10 @@ required-features = ["grok"]
 [[example]]
 name = "grok_lines"
 required-features = ["grok"]
+
+[[example]]
+name = "extend"
+required-features = ["grok", "expr-cel"]
 
 # Instruction-count workloads: docs/benchmarks.md, scripts/bench_optimised.py --instructions.
 [[example]]
@@ -341,6 +357,10 @@ required-features = ["format-msgpack"]
 [[example]]
 name = "instr_lines"
 required-features = ["format-ndjson", "json"]
+
+[[example]]
+name = "instr_extend"
+required-features = ["grok", "expr-cel"]
 
 [[example]]
 name = "instr_find_agree"
@@ -379,12 +399,28 @@ name = "instr_open"
 required-features = ["format-ndjson", "xml", "record"]
 
 [[example]]
+name = "instr_literalset"
+required-features = ["strmatch"]
+
+[[example]]
 name = "instr_strmatch"
 required-features = ["strmatch"]
 
 [[example]]
+name = "instr_strmatch_set"
+required-features = ["strmatch"]
+
+[[example]]
+name = "instr_regex"
+required-features = ["regex"]
+
+[[example]]
 name = "instr_line_end_d"
 required-features = ["backtracking"]
+
+[[example]]
+name = "instr_real"
+required-features = ["grok"]
 
 [[example]]
 name = "instr_grok_list"
@@ -423,6 +459,14 @@ name = "instr_text"
 required-features = ["html", "domain"]
 
 [[example]]
+name = "instr_text_jobs"
+required-features = ["format-kv"]
+
+[[example]]
+name = "instr_fields"
+required-features = ["field", "convert", "uri"]
+
+[[example]]
 name = "instr_toml"
 required-features = ["format-toml"]
 
@@ -436,7 +480,7 @@ required-features = ["framing", "format-msgpack"]
 
 [[example]]
 name = "instr_protobuf"
-required-features = ["format-otlp"]
+required-features = ["format-otlp", "format-ndjson"]
 
 [[example]]
 name = "instr_ua"
@@ -627,7 +671,11 @@ required-features = ["grok"]
 
 [[test]]
 name = "macros_ui"
-required-features = ["strmatch", "glob", "grok", "macros"]
+required-features = ["strmatch", "glob", "grok", "macros", "regex"]
+
+[[test]]
+name = "regex_drop_in"
+required-features = ["regex"]
 
 [[test]]
 name = "scan_pool"
@@ -635,6 +683,14 @@ required-features = ["format-syslog", "format-cef", "format-leef"]
 
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dev-dependencies]
 sonic-rs = { workspace = true }
+
+[[test]]
+name = "own_parts"
+required-features = ["grok", "expr-cel", "backtracking"]
+
+[[test]]
+name = "semver"
+required-features = ["semver", "expr-cel", "check"]
 
 [[test]]
 name = "macros_doc"
@@ -682,6 +738,13 @@ required-features = ["scrub", "parse"]
 [[test]]
 name = "scrub_clean_allocs"
 required-features = ["scrub", "record"]
+
+[[test]]
+name = "scrub_labels"
+required-features = [
+    "scrub", "scrub-json", "scrub-phone", "record", "xml", "format-cef", "format-cri", "format-kv",
+    "format-leef", "format-syslog", "format-yaml",
+]
 
 [[test]]
 name = "sink_in_place_alloc"

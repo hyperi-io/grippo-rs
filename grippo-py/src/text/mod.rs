@@ -19,9 +19,8 @@ mod ua;
 mod uri;
 mod windows;
 
-use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyAnyMethods, PyModule};
-use pyo3::{Bound, Py, PyAny, PyResult, Python};
+use pyo3::types::PyModule;
+use pyo3::{Bound, PyResult};
 
 pyo3::import_exception!(grippo._text_types, ConvertError);
 pyo3::import_exception!(grippo._text_types, IpNetworkError);
@@ -39,25 +38,4 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ua::register(m)?;
     uri::register(m)?;
     windows::register(m)
-}
-
-/// The named tuple `name` from `grippo._text_types`.
-pub fn row<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-    static TYPES: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
-    TYPES
-        .get_or_try_init(py, || {
-            PyResult::Ok(py.import("grippo._text_types")?.unbind())
-        })?
-        .bind(py)
-        .getattr(name)
-}
-
-/// The index of `word` among `allowed`, or a `ValueError` naming the choices.
-pub fn choice(name: &str, word: &str, allowed: &[&str]) -> PyResult<usize> {
-    allowed.iter().position(|&a| a == word).ok_or_else(|| {
-        pyo3::exceptions::PyValueError::new_err(format!(
-            "{name} is one of {}, not {word:?}",
-            allowed.join(", ")
-        ))
-    })
 }

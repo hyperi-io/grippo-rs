@@ -37,12 +37,15 @@
 //! # Ok::<(), grippo::record::Miss>(())
 //! ```
 
+use std::hash::{BuildHasher, Hash, Hasher};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use hashbrown::HashTable;
+
 use crate::sub::core::Value;
 
-use super::{Miss, ReadPlan, Record, Wanted, find_or_add};
+use super::{Miss, ReadPlan, Record, Wanted};
 
 /// The id the next set takes. It only tells two sets apart, so a slot of one
 /// isn't read as a slot of another.
@@ -71,8 +74,8 @@ pub type Found<At> = Option<Result<At, Miss>>;
 pub struct ReadsBuilder {
     set: u64,
     paths: Vec<Box<[String]>>,
-    /// The positions in `paths`, in key order.
-    sorted: Vec<usize>,
+    places: HashTable<usize>,
+    hasher: ahash::RandomState,
 }
 
 impl Default for ReadsBuilder {
@@ -80,25 +83,39 @@ impl Default for ReadsBuilder {
         Self {
             set: NEXT_SET.fetch_add(1, Ordering::Relaxed),
             paths: Vec::new(),
-            sorted: Vec::new(),
+            places: HashTable::new(),
+            hasher: ahash::RandomState::new(),
         }
     }
+}
+
+fn hashed<'k>(hasher: &ahash::RandomState, keys: impl Iterator<Item = &'k str>) -> u64 {
+    let mut hash = hasher.build_hasher();
+    keys.for_each(|key| key.hash(&mut hash));
+    hash.finish()
 }
 
 impl ReadsBuilder {
     /// The slot of `path`, a list of keys from the record's root, adding it
     /// when it is new. The same path gives the same slot.
     pub fn path<K: AsRef<str>>(&mut self, path: &[K]) -> Slot {
-        let index = find_or_add(
-            &mut self.paths,
-            &mut self.sorted,
-            |keys| {
-                keys.iter()
-                    .map(String::as_str)
-                    .cmp(path.iter().map(AsRef::as_ref))
-            },
-            || path.iter().map(|k| k.as_ref().to_owned()).collect(),
-        );
+        let (paths, hasher) = (&mut self.paths, &self.hasher);
+        let new = paths.len();
+        let index = *self
+            .places
+            .entry(
+                hashed(hasher, path.iter().map(AsRef::as_ref)),
+                |&at| {
+                    let keys = paths[at].iter().map(String::as_str);
+                    keys.eq(path.iter().map(AsRef::as_ref))
+                },
+                |&at| hashed(hasher, paths[at].iter().map(String::as_str)),
+            )
+            .or_insert(new)
+            .get();
+        if index == new {
+            paths.push(path.iter().map(|k| k.as_ref().to_owned()).collect());
+        }
         Slot {
             index,
             set: self.set,
@@ -147,7 +164,6 @@ impl Reads {
         self.plan.paths_keys().iter().map(|p| &**p)
     }
 
-    /// The path at position `i`, `None` past the end.
     pub(super) fn path_at(&self, i: usize) -> Option<&[String]> {
         self.plan.paths_keys().get(i).map(|p| &**p)
     }
@@ -180,7 +196,6 @@ impl Reads {
         }
     }
 
-    /// The JSON reader's compiled form of the set.
     pub(super) const fn plan(&self) -> &ReadPlan {
         &self.plan
     }

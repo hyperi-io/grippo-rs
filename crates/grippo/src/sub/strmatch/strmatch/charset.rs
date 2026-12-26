@@ -20,13 +20,9 @@ use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, HirKind};
 pub(super) type Set = ClassUnicode;
 
 /// The set of `ranges`, each an inclusive pair of characters.
-pub(super) fn set<const N: usize>(ranges: [(char, char); N]) -> Set {
-    ClassUnicode::new(ranges.map(|(a, b)| ClassUnicodeRange::new(a, b)))
-}
-
-/// The set of `ranges`, each an inclusive pair of characters.
-pub(super) fn from_ranges(ranges: &[(char, char)]) -> Set {
-    ClassUnicode::new(ranges.iter().map(|(a, z)| ClassUnicodeRange::new(*a, *z)))
+pub(super) fn set(ranges: impl AsRef<[(char, char)]>) -> Set {
+    let ranges = ranges.as_ref().iter();
+    ClassUnicode::new(ranges.map(|&(a, z)| ClassUnicodeRange::new(a, z)))
 }
 
 /// The set holding `c` alone.
@@ -42,6 +38,15 @@ pub(super) fn digits() -> Set {
 /// The ASCII letters, digits and `_`.
 pub(super) fn word() -> Set {
     set([('0', '9'), ('A', 'Z'), ('_', '_'), ('a', 'z')])
+}
+
+/// Adds `more` to `set`. A union reads every range over, so an empty `set` takes `more` whole.
+pub(super) fn add(set: &mut Set, more: Set) {
+    if set.ranges().is_empty() {
+        *set = more;
+    } else {
+        set.union(&more);
+    }
 }
 
 /// `set` without what it holds, the rest of Unicode.
@@ -95,6 +100,21 @@ pub(super) fn render(set: &Set) -> String {
 /// `set` as a class that no `(?i)` around it folds.
 pub(super) fn render_exact(set: &Set) -> String {
     format!("(?-i:{})", render(set))
+}
+
+/// Write `set` to `out` as its number in `sets`, or whole with no `sets`, where `exact` keeps a
+/// `(?i)` around it from folding it. `\w` has 770 ranges, which take longer to write out and parse
+/// than the rest of its build.
+pub(super) fn write_set(out: &mut String, sets: &mut Option<Vec<Set>>, set: Set, exact: bool) {
+    match sets {
+        // The number is written as a character, and one that is empty reads as none.
+        Some(sets) if sets.len() < 0xD800 && !set.ranges().is_empty() => {
+            let _ = write!(out, "\\u{:04X}", sets.len());
+            sets.push(set);
+        }
+        _ if exact => out.push_str(&render_exact(&set)),
+        _ => out.push_str(&render(&set)),
+    }
 }
 
 /// The characters of the POSIX class `name`, ASCII alone.

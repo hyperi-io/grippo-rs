@@ -10,28 +10,53 @@ use proptest::prelude::*;
 
 use super::ByteClass;
 
+/// The tiers of `[avx2, ssse3]` this CPU can run, by name.
+#[cfg(target_arch = "x86_64")]
+fn on_this_cpu<T>([avx2, ssse3]: [T; 2]) -> Vec<(&'static str, T)> {
+    [
+        ("avx2", avx2, is_x86_feature_detected!("avx2")),
+        ("ssse3", ssse3, is_x86_feature_detected!("ssse3")),
+    ]
+    .into_iter()
+    .filter_map(|(name, tier, has)| has.then_some((name, tier)))
+    .collect()
+}
+
+/// One tier's run, by a class's low-nibble table.
+type Tier = fn(&[u8; 16], &[u8]) -> usize;
+
+/// Each vector tier this CPU can run, by name: its steps over members, and those up to the first.
+#[allow(
+    unsafe_code,
+    reason = "a #[target_feature] function is called only after its feature is detected"
+)]
+fn tiers() -> Vec<(&'static str, [Tier; 2])> {
+    cfg_select! {
+        target_arch = "x86_64" => {
+            use super::x86::{avx2, ssse3};
+            // SAFETY: `on_this_cpu` keeps a tier only where this CPU has its feature.
+            on_this_cpu::<[Tier; 2]>([
+                [|l, h| unsafe { avx2::<true>(l, h) }, |l, h| unsafe { avx2::<false>(l, h) }],
+                [|l, h| unsafe { ssse3::<true>(l, h) }, |l, h| unsafe { ssse3::<false>(l, h) }],
+            ])
+        }
+        all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+            use super::neon::run_steps;
+            vec![("neon", [run_steps::<true>, run_steps::<false>])]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// The run by every path this host can take: the dispatching one, and each
 /// vector tier called directly with the byte loop after it.
 fn runs(class: &ByteClass, h: &[u8]) -> Vec<(&'static str, usize)> {
     let mut all = vec![("dispatch", class.run(h))];
-    #[cfg(target_arch = "x86_64")]
-    let tiers = super::x86::tiers();
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    ))]
-    let tiers = super::neon::tiers();
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        )
-    )))]
-    let tiers: Vec<(&'static str, fn(&[u8; 16], &[u8]) -> usize)> = Vec::new();
-    for (name, tier) in tiers {
+    for (name, [tier, until]) in tiers() {
+        let at = until(&class.low, h);
+        let before = h.iter().take_while(|&&b| !class.has(b)).count();
+        let steps = h.len() - h.len() % 16;
+        assert_eq!(at, before.min(steps), "{name} until on {h:?}");
         let at = tier(&class.low, h);
         // A tier stops at a non-member or where the last whole step ends.
         assert!(at <= h.len(), "{name} went past the slice");
@@ -58,6 +83,122 @@ fn agrees(ascii: u128, h: &[u8]) {
     for (name, got) in runs(&class, h) {
         assert_eq!(got, want, "{name} on {h:?} with set {ascii:#x}");
     }
+    #[cfg(feature = "strmatch")]
+    {
+        let before = h.iter().take_while(|&&b| !class.has(b)).count();
+        assert_eq!(class.until(h), before, "until on {h:?} with set {ascii:#x}");
+        runs_agree(ascii, h);
+    }
+}
+
+/// Each way to read a [`Run`](super::run::Run) against a byte loop, from both ends of `h`.
+#[cfg(feature = "strmatch")]
+fn runs_agree(ascii: u128, h: &[u8]) {
+    use super::run::{Run, Stop};
+
+    let flipped: Vec<u8> = h.iter().rev().copied().collect();
+    for (min, max) in [(0, usize::MAX), (1, 1), (2, 20), (18, 18), (40, 70)] {
+        let room = &h[..h.len().min(max)];
+        let len = reference(ascii, room);
+        for wide in [false, true] {
+            let run = Run {
+                class: ByteClass::new(ascii),
+                wide,
+                pairs: None,
+                long: false,
+                min,
+                max,
+            };
+            let want = if wide && room.get(len).is_some_and(|&b| b >= 0x80) {
+                Err(Stop::Wide)
+            } else if len < min {
+                Err(Stop::Miss(len))
+            } else {
+                Ok(len)
+            };
+            let all = reference(ascii, h);
+            let past = wide && h.get(all).is_some_and(|&b| b >= 0x80);
+            assert_eq!(
+                run.held_back(&flipped),
+                (!past).then_some(all),
+                "held on {h:?}"
+            );
+            assert_eq!(run.read(h), want, "{min}..={max} on {h:?}");
+            assert_eq!(run.read_back(&flipped), want, "back {min}..={max} on {h:?}");
+        }
+    }
+}
+
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_run_of_any_long_character_reads_whole_ones_alone() {
+    use super::run::{Run, Stop};
+
+    let run = Run {
+        class: ByteClass::new(!(1 << b'"')),
+        wide: true,
+        pairs: Some(Box::new([!0; 16])),
+        long: true,
+        min: 0,
+        max: usize::MAX,
+    };
+    for (h, want) in [
+        ("a\u{2019}b\"".as_bytes(), Ok(5)),
+        ("\u{e9}\u{4e2d}\u{1f600}\"".as_bytes(), Ok(9)),
+        (b"a\xe2\x80", Err(Stop::Wide)),
+        (b"\xed\xa0\x80", Err(Stop::Wide)),
+        (b"\xf5\x80\x80\x80", Err(Stop::Wide)),
+        (b"\xff\"", Err(Stop::Wide)),
+    ] {
+        assert_eq!(run.read(h), want, "{h:x?}");
+    }
+}
+
+/// `\u{e8}` and `\u{e9}` share a first byte.
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_run_ends_at_a_two_byte_character_out_of_its_class() {
+    use super::run::Run;
+
+    let mut pairs = Box::new([0; 16]);
+    pairs[0xe9 / 128] = 1 << (0xe9 % 128);
+    let run = Run {
+        class: ByteClass::new(0),
+        wide: true,
+        pairs: Some(pairs),
+        long: false,
+        min: 0,
+        max: usize::MAX,
+    };
+    assert_eq!(run.read("\u{e9}\u{e8}".as_bytes()), Ok(2));
+    assert_eq!(run.read_back("\u{e9}\u{e8}".as_bytes()), Ok(0));
+}
+
+#[cfg(feature = "strmatch")]
+#[test]
+fn a_bounded_run_counts_characters_and_not_bytes() {
+    use super::run::{Run, Stop};
+
+    for (min, max, h, ahead, back) in [
+        (3, 20, "caf\u{e9}", Ok(5), Ok(5)),
+        (5, 20, "caf\u{e9}", Err(Stop::Miss(4)), Err(Stop::Miss(4))),
+        (4, 4, "caf\u{e9}s", Ok(5), Ok(5)),
+        (1, 2, "\u{e9}\u{e9}\u{e9}", Ok(4), Ok(4)),
+        (0, 1, "\u{e9}a", Ok(2), Ok(1)),
+        (2, 2, "a\u{4e2d}", Err(Stop::Wide), Err(Stop::Wide)),
+        (1, 1, "a\u{4e2d}a", Ok(1), Ok(1)),
+    ] {
+        let run = Run {
+            class: ByteClass::new(!0),
+            wide: true,
+            pairs: Some(Box::new([!0; 16])),
+            long: false,
+            min,
+            max,
+        };
+        let read = (run.read(h.as_bytes()), run.read_back(h.as_bytes()));
+        assert_eq!(read, (ahead, back), "{min}..={max} on {h:?}");
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -67,18 +208,15 @@ fn a_cpu_with_a_tier_takes_whole_steps_by_vector() {
     // fails if the dispatcher stops handing whole steps to a tier.
     let class = ByteClass::new(u128::MAX);
     let members = [b'a'; 80];
-    let by_vector = super::x86::whole_steps(&class.low, &members);
-    if std::arch::is_x86_feature_detected!("ssse3") {
-        assert_eq!(by_vector, 80);
-    } else {
-        assert_eq!(by_vector, 0);
-    }
+    let by_vector = super::x86::whole_steps::<true>(&class.low, &members);
+    let tier = std::arch::is_x86_feature_detected!("ssse3");
+    assert_eq!(by_vector, if tier { 80 } else { 0 });
     // A non-member inside a step stops the steps there.
     let mut broken = members;
     broken[41] = b' ';
     let class = ByteClass::new(!(1 << b' '));
-    let stopped = super::x86::whole_steps(&class.low, &broken);
-    assert!(stopped == 41 || stopped == 0, "{stopped}");
+    let stopped = super::x86::whole_steps::<true>(&class.low, &broken);
+    assert_eq!(stopped, if tier { 41 } else { 0 });
 }
 
 #[cfg(all(
@@ -92,11 +230,11 @@ fn an_aarch64_cpu_takes_whole_steps_by_vector() {
     // fails if the run stops handing whole steps to the tier.
     let class = ByteClass::new(u128::MAX);
     let members = [b'a'; 80];
-    assert_eq!(super::neon::run_steps(&class.low, &members), 80);
+    assert_eq!(super::neon::run_steps::<true>(&class.low, &members), 80);
     let mut broken = members;
     broken[41] = b' ';
     let class = ByteClass::new(!(1 << b' '));
-    assert_eq!(super::neon::run_steps(&class.low, &broken), 41);
+    assert_eq!(super::neon::run_steps::<true>(&class.low, &broken), 41);
 }
 
 #[test]
@@ -164,9 +302,9 @@ proptest! {
 mod base64_steps {
     //! Every base64 tier against the table loop and the `base64` crate.
 
-    use base64::Engine;
     use base64::alphabet;
     use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    use base64::{DecodeError, Engine};
     use proptest::prelude::*;
 
     use crate::sub::kernel::kernel::Failure;
@@ -190,30 +328,28 @@ mod base64_steps {
         if url_safe { &URL_SAFE } else { &STANDARD }
     }
 
-    #[cfg(target_arch = "x86_64")]
-    fn tiers() -> Vec<(&'static str, crate::sub::kernel::kernel::base64::x86::Tier)> {
-        crate::sub::kernel::kernel::base64::x86::tiers()
-    }
+    type Tier = fn(&Alphabet, &[u8], &mut Vec<u8>) -> usize;
 
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    ))]
-    fn tiers() -> Vec<(&'static str, crate::sub::kernel::kernel::base64::neon::Tier)> {
-        crate::sub::kernel::kernel::base64::neon::tiers()
-    }
-
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        )
-    )))]
-    fn tiers() -> Vec<(&'static str, fn(&Alphabet, &[u8], &mut Vec<u8>) -> usize)> {
-        Vec::new()
+    /// Each vector tier this CPU can run, by name.
+    #[allow(
+        unsafe_code,
+        reason = "a #[target_feature] function is called only after its feature is detected"
+    )]
+    fn tiers() -> Vec<(&'static str, Tier)> {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                use crate::sub::kernel::kernel::base64::x86::{avx2, ssse3};
+                // SAFETY: `on_this_cpu` keeps a tier only where this CPU has its feature.
+                super::on_this_cpu::<Tier>([
+                    |a, s, o| unsafe { avx2(a, s, o) },
+                    |a, s, o| unsafe { ssse3(a, s, o) },
+                ])
+            }
+            all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+                vec![("neon", crate::sub::kernel::kernel::base64::neon::steps)]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// `text` decoded every way this host can: by the dispatcher, by the
@@ -262,6 +398,45 @@ mod base64_steps {
             want.as_ref().ok(),
             "the crate on {text:?}: {want:?}"
         );
+        if let (Err(DecodeError::InvalidByte(want, _)), Err(Failure::Malformed { offset, .. })) =
+            (want, table)
+        {
+            // The crate reads a lone last symbol before the rest, so it can name that one.
+            let last = offset < want && want + 1 == text.len();
+            assert!(offset == want || last, "{offset} not {want} on {text:?}");
+        }
+    }
+
+    /// Padding out of place is named by its first byte, after vector steps too, and
+    /// a byte that isn't base64 before the cap is what is wrong with the text.
+    #[test]
+    fn a_fault_is_named_where_the_crate_names_it() {
+        for text in [
+            "QUJD=", "Q=", "QQ=A", "QQ===", "QQ==QUJD", "=", "QUI==", "Q===",
+        ] {
+            agrees(false, text.as_bytes());
+            agrees(
+                false,
+                ["QUJD".repeat(16).as_str(), text].concat().as_bytes(),
+            );
+        }
+        for skip in [false, true] {
+            for (text, cap, want) in [
+                ("*AAA", 1, Some(0)),
+                ("AA===", 1, Some(2)),
+                ("AAAA*", 1, None),
+            ] {
+                let got = decode(&STANDARD, text.as_bytes(), skip, &mut Vec::new(), cap);
+                let offset = match got {
+                    Err(Failure::Malformed { offset, .. }) => Some(offset),
+                    got => {
+                        assert_eq!(got, Err(Failure::Limit), "{text}");
+                        None
+                    }
+                };
+                assert_eq!(offset, want, "{text} with skip {skip}");
+            }
+        }
     }
 
     #[test]
@@ -398,30 +573,28 @@ mod hex_steps {
     use crate::sub::kernel::kernel::Failure;
     use crate::sub::kernel::kernel::hex::{by_table, decode};
 
-    #[cfg(target_arch = "x86_64")]
-    fn tiers() -> Vec<(&'static str, crate::sub::kernel::kernel::hex::x86::Tier)> {
-        crate::sub::kernel::kernel::hex::x86::tiers()
-    }
+    type Tier = fn(&[u8], &mut [u8]) -> usize;
 
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    ))]
-    fn tiers() -> Vec<(&'static str, crate::sub::kernel::kernel::hex::neon::Tier)> {
-        crate::sub::kernel::kernel::hex::neon::tiers()
-    }
-
-    #[cfg(not(any(
-        target_arch = "x86_64",
-        all(
-            target_arch = "aarch64",
-            target_endian = "little",
-            target_feature = "neon"
-        )
-    )))]
-    fn tiers() -> Vec<(&'static str, fn(&[u8], &mut [u8]) -> usize)> {
-        Vec::new()
+    /// Each vector tier this CPU can run, by name.
+    #[allow(
+        unsafe_code,
+        reason = "a #[target_feature] function is called only after its feature is detected"
+    )]
+    fn tiers() -> Vec<(&'static str, Tier)> {
+        cfg_select! {
+            target_arch = "x86_64" => {
+                use crate::sub::kernel::kernel::hex::x86::{avx2, ssse3};
+                // SAFETY: `on_this_cpu` keeps a tier only where this CPU has its feature.
+                super::on_this_cpu::<Tier>([
+                    |t, d| unsafe { avx2(t, d) },
+                    |t, d| unsafe { ssse3(t, d) },
+                ])
+            }
+            all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
+                vec![("neon", crate::sub::kernel::kernel::hex::neon::steps)]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// The bytes, or the offset of the first byte that isn't a digit, read a
@@ -481,6 +654,27 @@ mod hex_steps {
             assert_eq!(Ok(out), reference(&text[..128]));
         } else {
             assert_eq!(taken, 0);
+        }
+    }
+
+    /// A byte that isn't a digit before the cap is what is wrong with the text.
+    #[test]
+    fn a_bad_digit_before_the_cap_is_named() {
+        for (text, cap, want) in [
+            ("gg00", 1, Some(0)),
+            ("0g00", 1, Some(1)),
+            ("00gg", 1, None),
+        ] {
+            let mut out = b"kept".to_vec();
+            let got = decode(text.as_bytes(), &mut out, cap);
+            let offset = match got {
+                Err(Failure::Malformed { offset, .. }) => Some(offset),
+                got => {
+                    assert_eq!(got, Err(Failure::Limit), "{text}");
+                    None
+                }
+            };
+            assert_eq!((offset, out), (want, b"kept".to_vec()), "{text}");
         }
     }
 

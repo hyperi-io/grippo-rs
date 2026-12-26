@@ -24,7 +24,7 @@ use std::sync::{Arc, OnceLock};
 
 use regex_automata::meta;
 use regex_automata::nfa::thompson::{self, NFA};
-use regex_syntax::hir::{Hir, HirKind};
+use regex_syntax::hir::{Class, ClassUnicode, Hir, HirKind, Look};
 
 use crate::sub::kernel::kernel::payback::{Payback, State, Terms};
 
@@ -45,6 +45,10 @@ const LAZY_MISS_SAVING: u32 = 300;
 /// What it saves where a fast prefilter skips to each candidate either way:
 /// 2 to 4 a byte on three such patterns.
 const LAZY_SAVING_PREFILTERED: u32 = 3;
+
+/// What it saves there on a text the prefilter skips little of. It is under what is measured, as
+/// the build costs up to 5 times its price on a pattern with a `.` or a Unicode class.
+const LAZY_SAVING_CROWDED: u32 = 64;
 
 /// What the dense DFA's build costs an NFA state, and the meta build around
 /// it: the PCRE kv regex's 33 states cost 1,984,281.
@@ -160,6 +164,8 @@ impl Savings {
 pub(crate) enum Found {
     /// Counted before the search ran.
     Unknown,
+    /// The same, on a text the floor's prefilter skips little of.
+    Crowded,
     Match,
     Nothing,
 }
@@ -197,6 +203,7 @@ impl<R> Upgrade<R> {
     pub(crate) fn engine_found(&self, bytes: usize, found: Found) -> Option<&R> {
         let saving = match found {
             Found::Unknown => self.savings.read,
+            Found::Crowded => LAZY_SAVING_CROWDED,
             Found::Match => self.savings.matched,
             Found::Nothing => self.savings.missed,
         };
@@ -266,6 +273,11 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// What a rung built later may hold.
+pub(crate) trait Held: Send + Sync + RefUnwindSafe + UnwindSafe + 'static {}
+
+impl<T: Send + Sync + RefUnwindSafe + UnwindSafe + 'static> Held for T {}
+
 /// `build` with `config` on its `floor`, wrapped by `wrap` with the rung
 /// above it. `own` gives what builds the rung from owned patterns: a meta
 /// build, and the NFA meta would compile, counted before a dense DFA is
@@ -284,29 +296,13 @@ pub(crate) fn lazy_first<R, E, B, N>(
     states: usize,
     build: impl FnOnce(meta::Config) -> Result<meta::Regex, E>,
     own: impl FnOnce() -> (B, N),
-    wrap: impl Fn(meta::Regex, Option<Box<Upgrade<R>>>) -> R
-    + Clone
-    + Send
-    + Sync
-    + RefUnwindSafe
-    + UnwindSafe
-    + 'static,
+    wrap: impl Fn(meta::Regex, Option<Box<Upgrade<R>>>) -> R + Clone + Held,
 ) -> Result<R, E>
 where
     R: 'static,
     E: 'static,
-    B: Fn(meta::Config) -> Result<meta::Regex, E>
-        + Send
-        + Sync
-        + RefUnwindSafe
-        + UnwindSafe
-        + 'static,
-    N: Fn(&mut thompson::Compiler) -> Option<NFA>
-        + Send
-        + Sync
-        + RefUnwindSafe
-        + UnwindSafe
-        + 'static,
+    B: Fn(meta::Config) -> Result<meta::Regex, E> + Held,
+    N: Fn(&mut thompson::Compiler) -> Option<NFA> + Held,
 {
     let limit = config.get_dfa_state_limit();
     if config.get_dfa() && limit.is_none() {
@@ -383,25 +379,9 @@ impl<B, N, W> Ladder<B, N, W> {
     where
         R: 'static,
         E: 'static,
-        B: Fn(meta::Config) -> Result<meta::Regex, E>
-            + Send
-            + Sync
-            + RefUnwindSafe
-            + UnwindSafe
-            + 'static,
-        N: Fn(&mut thompson::Compiler) -> Option<NFA>
-            + Send
-            + Sync
-            + RefUnwindSafe
-            + UnwindSafe
-            + 'static,
-        W: Fn(meta::Regex, Option<Box<Upgrade<R>>>) -> R
-            + Clone
-            + Send
-            + Sync
-            + RefUnwindSafe
-            + UnwindSafe
-            + 'static,
+        B: Fn(meta::Config) -> Result<meta::Regex, E> + Held,
+        N: Fn(&mut thompson::Compiler) -> Option<NFA> + Held,
+        W: Fn(meta::Regex, Option<Box<Upgrade<R>>>) -> R + Clone + Held,
     {
         let (terms, savings) = match rung {
             Rung::Top { dense } => {
@@ -461,6 +441,81 @@ pub(crate) fn fewest_states(hir: &Hir) -> usize {
     }
 }
 
+/// The bytes of an NFA's state and of one place it goes.
+const STATE: usize = 40;
+
+/// Whether regex-automata may refuse `hir` an NFA of `limit` bytes: the one that reads forward, or
+/// with `both` the one that reads back as well.
+pub(crate) fn may_pass(hir: &Hir, limit: usize, both: bool) -> bool {
+    // The first count reads no range, and is enough for a few `\w`.
+    most_nfa_bytes(hir, &by_count) > limit
+        && most_nfa_bytes(hir, &|class| by_texts(class, both)) > limit
+}
+
+/// The most bytes regex-automata counts for an NFA of `hir`, with `of_class` those of a class.
+pub(crate) fn most_nfa_bytes(hir: &Hir, of_class: &impl Fn(&ClassUnicode) -> usize) -> usize {
+    // The search ahead of a match adds a few states.
+    most_bytes(hir, of_class).saturating_add(8 * STATE)
+}
+
+/// The most bytes a class's own states take, by how many ranges it has, each 21 texts of 4 bytes.
+pub(crate) fn by_count(class: &ClassUnicode) -> usize {
+    STATE * (5 + 21 * 4 * class.ranges().len())
+}
+
+/// The same by the class's texts of byte ranges in UTF-8, each of which leaves the states of the
+/// one before it where the two part.
+pub(crate) fn by_texts(class: &ClassUnicode, both: bool) -> usize {
+    // Two texts of different lengths may part a byte sooner than they do here, which happens twice.
+    let (mut texts, mut bytes, mut edges) = (0, 0, 2);
+    let mut last = u32::MAX;
+    // Written out, as `len_utf8` doubles what a range takes.
+    let len_of = |c| 1 + u32::from(c > 0x7F) + u32::from(c > 0x7FF) + u32::from(c > 0xFFFF);
+    for range in class.iter() {
+        let (from, to) = (u32::from(range.start()), u32::from(range.end()));
+        let len = len_of(to);
+        let past = last ^ from;
+        edges += 1 + u32::from(past > 0x3F) + u32::from(past > 0xFFF) + u32::from(past > 0x3_FFFF);
+        (texts, bytes, last) = (texts + 1, bytes + len, to);
+        let across = from ^ to;
+        if across > 0x3F {
+            let more = match across {
+                // Texts of every length.
+                _ if len_of(from) != len => 20,
+                // The first and last 64 characters, and the whole ones between.
+                0..0x1000 => 2,
+                // The same for 4,096 and up, twice for a range over the surrogates.
+                _ => 9,
+            };
+            (texts, bytes, edges) = (texts + more, bytes + more * len, edges + more * len);
+        }
+    }
+    let forward = 32 * (edges - texts + 3) + 8 * edges;
+    // Each byte read back may have a state of its own.
+    let back = 32 * (bytes + 3) + 4 * texts;
+    let most = if both { forward.max(back) } else { forward };
+    usize::try_from(most).unwrap_or(usize::MAX)
+}
+
+fn most_bytes(hir: &Hir, of_class: &impl Fn(&ClassUnicode) -> usize) -> usize {
+    let subs = hir.kind().subs().iter();
+    let subs = subs.map(|sub| most_bytes(sub, of_class).saturating_add(3 * STATE));
+    let subs = subs.fold(3 * STATE, usize::saturating_add);
+    match hir.kind() {
+        // A build may refuse any other, by the features it has.
+        HirKind::Look(look) if !matches!(look, Look::Start | Look::End) => usize::MAX,
+        HirKind::Literal(literal) => STATE * literal.0.len(),
+        HirKind::Class(Class::Bytes(class)) => STATE * (2 + class.ranges().len()),
+        HirKind::Class(Class::Unicode(class)) => of_class(class),
+        HirKind::Repetition(r) => {
+            let copies = usize::try_from(r.max.unwrap_or_else(|| r.min.max(1)));
+            subs.saturating_mul(copies.unwrap_or(usize::MAX))
+        }
+        HirKind::Alternation(_) => subs.saturating_mul(3),
+        _ => subs,
+    }
+}
+
 /// A meta regex and the rungs above it, for a caller that searches meta
 /// directly. A clone shares the rungs.
 #[derive(Debug, Clone)]
@@ -497,18 +552,11 @@ impl Deferred {
         let Some(next) = self.next.as_deref() else {
             return &self.regex;
         };
-        let Some(up) = next.engine(bytes) else {
-            if next.declined() {
-                return self.top.get_or_init(|| self.regex.clone());
-            }
-            return &self.regex;
-        };
-        let regex = up.engine(bytes);
-        let top = up
-            .top
-            .get()
-            .or_else(|| up.next.is_none().then_some(&up.regex));
-        top.map_or(regex, |top| self.top.get_or_init(|| top.clone()))
+        match next.engine(bytes) {
+            Some(up) => self.top.get_or_init(|| up.regex.clone()),
+            None if next.declined() => self.top.get_or_init(|| self.regex.clone()),
+            None => &self.regex,
+        }
     }
 
     /// The floor's regex, for what doesn't search: its groups and captures.

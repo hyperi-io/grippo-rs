@@ -23,11 +23,12 @@
 //! - `frame`: `FramingPlan` cutting each export of the corpus into its log
 //!   records, each with its resource and scope as context, a new state each
 //!   export.
+//! - `frame-json`: `frame` over the same exports as OTLP/JSON.
 //!
 //! Before either arm runs, the two are held to the same fields, record by
 //! record. Run `instr_protobuf grippo 100000` under
 //! `perf stat -e instructions:u`, or
-//! `scripts/bench_optimised.py --instructions instr_protobuf --features format-otlp`.
+//! `scripts/bench_optimised.py --instructions instr_protobuf --features format-otlp,format-ndjson`.
 
 #![allow(
     clippy::unwrap_used,
@@ -59,9 +60,9 @@ use grippo::parse::{FieldSink, FieldValue, Hint, Parser};
 use grippo::path::key_part;
 use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
-use json_text::JsonText;
+use json_text::{JsonText, float_field};
 use prost_reflect::prost::Message as _;
-use prost_reflect::{DynamicMessage, MapKey, MessageDescriptor, Value};
+use prost_reflect::{DynamicMessage, FieldDescriptor, MapKey, MessageDescriptor, Value};
 
 const LOG_RECORD: &str = "opentelemetry.proto.logs.v1.LogRecord";
 
@@ -102,23 +103,61 @@ fn ids_to_base64(value: &mut serde_json::Value) {
     }
 }
 
-/// Each export of the OTLP logs corpus, JSON and YAML, as a `LogsData`.
-fn exports() -> Vec<DynamicMessage> {
+/// Each export of the OTLP logs corpus, JSON and YAML, as OTLP/JSON.
+fn json_exports() -> Vec<serde_json::Value> {
     let mut exports = Vec::new();
-    let mut add = |mut json: serde_json::Value| {
-        ids_to_base64(&mut json);
-        exports.push(
-            DynamicMessage::deserialize(descriptor("opentelemetry.proto.logs.v1.LogsData"), json)
-                .unwrap(),
-        );
-    };
     corpus::for_each_record("otlp-logs", |r| {
-        add(serde_json::from_slice(r.bytes).unwrap());
+        exports.push(serde_json::from_slice(r.bytes).unwrap());
     });
     corpus::for_each_record("otlp-logs-yaml", |r| {
-        add(noyalib::from_str(std::str::from_utf8(r.bytes).unwrap()).unwrap());
+        exports.push(noyalib::from_str(std::str::from_utf8(r.bytes).unwrap()).unwrap());
     });
     exports
+}
+
+/// Each of [`json_exports`] as a `LogsData`.
+fn exports() -> Vec<DynamicMessage> {
+    let read = |mut json| {
+        ids_to_base64(&mut json);
+        let logs = descriptor("opentelemetry.proto.logs.v1.LogsData");
+        DynamicMessage::deserialize(logs, json).unwrap()
+    };
+    json_exports().into_iter().map(read).collect()
+}
+
+/// `plan` over each of `exports`, a new state each, every frame held to the corpus's record
+/// first as `read` decodes it.
+fn framed(
+    config: FramingConfig,
+    exports: Vec<Vec<u8>>,
+    read: fn(&[u8]) -> DynamicMessage,
+) -> Iteration {
+    let (plan, now) = (FramingPlan::new(config).unwrap(), Instant::now());
+    let mut frames = Vec::new();
+    for export in &exports {
+        plan.frame(export, &mut FrameState::default(), now, &mut frames)
+            .unwrap();
+    }
+    let records = records();
+    assert_eq!(frames.len(), records.len(), "a record a frame");
+    for (frame, record) in frames.iter().zip(records) {
+        assert_eq!(read(&frame.bytes).encode_to_vec(), record);
+        assert!(!frame.context.is_empty(), "a frame with no resource");
+    }
+    Box::new(move |_| {
+        let (mut frames, mut sum) = (Vec::new(), 0);
+        for export in &exports {
+            frames.clear();
+            let mut state = FrameState::default();
+            plan.frame(black_box(export), &mut state, now, &mut frames)
+                .unwrap();
+            sum += frames
+                .iter()
+                .map(|f| (f.bytes.len() + f.context.len()) as u64)
+                .sum::<u64>();
+        }
+        sum
+    })
 }
 
 /// Each `LogRecord` of the OTLP logs corpus, encoded.
@@ -144,17 +183,6 @@ fn hex(bytes: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-fn float(name: &str, f: f64, out: &mut dyn FieldSink<'_>) {
-    if f.is_finite() {
-        out.number(name, Number::Float(f));
-    } else {
-        out.field(
-            name,
-            FieldValue::owned(f.to_string().into_bytes(), Hint::Text),
-        );
-    }
-}
-
 fn map_key(key: &MapKey) -> String {
     match key {
         MapKey::Bool(b) => b.to_string(),
@@ -163,6 +191,15 @@ fn map_key(key: &MapKey) -> String {
         MapKey::U32(n) => n.to_string(),
         MapKey::U64(n) => n.to_string(),
         MapKey::String(s) => s.clone(),
+    }
+}
+
+/// A field's JSON name, borrowed from its descriptor.
+struct JsonName(FieldDescriptor);
+
+impl AsRef<str> for JsonName {
+    fn as_ref(&self) -> &str {
+        self.0.json_name()
     }
 }
 
@@ -182,7 +219,7 @@ fn json(out: &mut JsonText, value: &Value, id: bool) {
         Value::Message(m) => out.object(
             m.fields().map(|(field, item)| {
                 let id = matches!(field.name(), "trace_id" | "span_id" | "parent_span_id");
-                (field.json_name().to_owned(), (item, id))
+                (JsonName(field), (item, id))
             }),
             |out, (item, id)| json(out, item, id),
         ),
@@ -230,8 +267,8 @@ fn walk(name: &str, value: &Value, id: bool, bounds: &mut Bounds, out: &mut dyn 
         Value::I64(n) => out.number(name, Number::Int(*n)),
         Value::U32(n) => out.number(name, Number::Int(i64::from(*n))),
         Value::U64(n) => out.number(name, Number::from_u64(*n)),
-        Value::F32(f) => float(name, f64::from(*f), out),
-        Value::F64(f) => float(name, *f, out),
+        Value::F32(f) => float_field(name, f64::from(*f), out),
+        Value::F64(f) => float_field(name, *f, out),
         Value::String(s) => out.field_copy(name, s.as_bytes(), Hint::Text),
         Value::Bytes(b) if id => out.field(name, FieldValue::owned(hex(b), Hint::Text)),
         Value::Bytes(b) => {
@@ -320,6 +357,7 @@ fn same_fields() {
 }
 
 fn main() -> ExitCode {
+    corpus::committed_only();
     same_fields();
     let arms = vec![
         Arm::new("grippo", || {
@@ -356,27 +394,19 @@ fn main() -> ExitCode {
             iteration
         }),
         Arm::new("frame", || {
-            let plan = FramingPlan::new(FramingConfig::OtlpProtobuf).unwrap();
-            let exports: Vec<Vec<u8>> = exports()
-                .iter()
-                .map(DynamicMessage::encode_to_vec)
-                .collect();
-            let now = Instant::now();
-            let iteration: Iteration = Box::new(move |_| {
-                let (mut frames, mut sum) = (Vec::new(), 0);
-                for export in &exports {
-                    frames.clear();
-                    let mut state = FrameState::default();
-                    plan.frame(black_box(export), &mut state, now, &mut frames)
-                        .unwrap();
-                    sum += frames
-                        .iter()
-                        .map(|f| (f.bytes.len() + f.context.len()) as u64)
-                        .sum::<u64>();
-                }
-                sum
-            });
-            iteration
+            let exports = exports().into_iter().map(|e| e.encode_to_vec());
+            framed(FramingConfig::OtlpProtobuf, exports.collect(), |frame| {
+                DynamicMessage::decode(descriptor(LOG_RECORD), frame).unwrap()
+            })
+        }),
+        Arm::new("frame-json", || {
+            let exports = json_exports().into_iter();
+            let texts = exports.map(|e| serde_json::to_vec(&e).unwrap());
+            framed(FramingConfig::OtlpJson, texts.collect(), |frame| {
+                let mut json = serde_json::from_slice(frame).unwrap();
+                ids_to_base64(&mut json);
+                DynamicMessage::deserialize(descriptor(LOG_RECORD), json).unwrap()
+            })
         }),
     ];
     instr::run("instr_protobuf", &arms)

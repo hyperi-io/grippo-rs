@@ -30,8 +30,9 @@ pub type Settings = BTreeMap<String, serde_json::Value>;
 #[cfg_attr(feature = "schemars", schemars(with = "FormatRepr"))]
 #[non_exhaustive]
 pub enum FormatChoice {
-    /// `auto`: detect this hop's input by the candidates' signatures, and
-    /// leave whatever that parser hands on alone.
+    /// `auto`: detect this hop's input by the candidates' signatures, one
+    /// level. In the last hop the body that parser hands on is detected too,
+    /// unless the config's `detect_bodies` is off.
     Auto,
     /// `auto*`: detect at this hop and at every level below it, bodies and
     /// values, until nothing matches or `max_depth`.
@@ -64,7 +65,10 @@ impl From<FormatChoice> for FormatRepr {
         match choice {
             FormatChoice::Auto => Self::One("auto".to_owned()),
             FormatChoice::AutoStar => Self::One("auto*".to_owned()),
-            FormatChoice::Named(mut names) if names.len() == 1 => {
+            // `auto` in a list names no parser, and alone it would read back as detection.
+            FormatChoice::Named(mut names)
+                if names.len() == 1 && !matches!(names[0].as_str(), "auto" | "auto*") =>
+            {
                 Self::One(names.pop().unwrap_or_default())
             }
             FormatChoice::Named(names) => Self::List(names),
@@ -258,7 +262,7 @@ impl<'de> Deserialize<'de> for HopConfig {
 ///
 /// | Written | Means |
 /// | --- | --- |
-/// | `syslog` | The syslog parser and nothing else |
+/// | `syslog` | The syslog parser, then its message where a marker opens it |
 /// | `syslog > cef` | syslog, then its message as CEF. `->` reads the same |
 /// | `syslog > (cef, leef)` | syslog, then the first of those that takes the message |
 /// | `syslog > auto` | syslog, then detect the message's format, one level |
@@ -381,8 +385,9 @@ impl<'de> Deserialize<'de> for Chain {
 ///   "grok:fw": { patterns: ["..."] }
 /// ```
 ///
-/// `chain` is required: a config that names no parser doesn't load, and
-/// detection runs only where the chain says `auto` or `auto*`.
+/// `chain` is required: a config that names no parser doesn't load. Detection
+/// runs where the chain says `auto` or `auto*`, and on the body the last hop
+/// hands on unless `detect_bodies` is off.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -397,10 +402,10 @@ pub struct ParseConfig {
     #[serde(default = "default_max_depth")]
     pub max_depth: usize,
     /// Most parser calls the chain's hops may take on one record, from 1 to
-    /// 65,536. A parser a chain names counts when it misses, and an `auto`
-    /// candidate that takes nothing is given back. Body detection gets as many
-    /// again of its own, and the byte budget is split the same way, so a record
-    /// does at most twice this work.
+    /// 65,536. A parser that takes nothing gives its call back, and its input
+    /// stays charged to the byte budget. Body detection gets as many again of
+    /// its own, and the byte budget is split the same way, so a record does at
+    /// most twice this work.
     #[serde(default = "default_max_invocations")]
     pub max_invocations: usize,
     /// How inputs become records before any hop runs.

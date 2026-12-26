@@ -7,7 +7,7 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! One input to many records, and records back into a stream: the framing
-//! config and the [`FramingPlan`] built from it, the scanner and writer
+//! config and the [`FramingPlan`](frame::FramingPlan) built from it, the scanner and writer
 //! that do no I/O, and helpers over `BufRead`, `Write` and tokio.
 
 #![forbid(unsafe_code)]

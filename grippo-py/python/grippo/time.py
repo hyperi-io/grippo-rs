@@ -13,8 +13,8 @@ one format, `parse_any` takes the first of several formats that reads it, and a
 `TimeReader` reads a list of formats under a chain of zones: the text's own,
 the record's, the batch's, the reader's and the fallback's. A read gives a
 `Stamp`, and `render` writes an instant in a `RenderFormat`. `render_parts` writes
-an instant given as seconds and nanoseconds, where a count of a second or more is a
-leap second.
+an instant given as seconds and nanoseconds, where a second or more of nanoseconds on
+the last second of a minute is a leap second.
 
 Zone arguments take a `str` or `bytes` name, a `Zone`, a `zoneinfo.ZoneInfo` or
 a fixed-offset `datetime.timezone`.

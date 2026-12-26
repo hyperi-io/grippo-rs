@@ -13,6 +13,19 @@
 #![allow(dead_code, reason = "each workload uses its own part")]
 
 use grippo::number::{Number, NumberText};
+use grippo::parse::{FieldSink, FieldValue, Hint};
+
+/// Writes a float as a number, or an infinity or NaN as text.
+pub fn float_field(name: &str, f: f64, out: &mut dyn FieldSink<'_>) {
+    if f.is_finite() {
+        out.number(name, Number::Float(f));
+    } else {
+        out.field(
+            name,
+            FieldValue::owned(f.to_string().into_bytes(), Hint::Text),
+        );
+    }
+}
 
 /// JSON text built a value at a time.
 #[derive(Default)]
@@ -75,7 +88,7 @@ impl JsonText {
     }
 
     /// `entries` as an object, each value written by `each`.
-    pub fn object<K: AsRef<[u8]>, V>(
+    pub fn object<K: AsRef<str>, V>(
         &mut self,
         entries: impl IntoIterator<Item = (K, V)>,
         mut each: impl FnMut(&mut Self, V),
@@ -85,7 +98,7 @@ impl JsonText {
             if at > 0 {
                 self.bytes.push(b',');
             }
-            self.string(key.as_ref());
+            self.string(key.as_ref().as_bytes());
             self.bytes.push(b':');
             each(self, value);
         }

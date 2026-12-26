@@ -12,10 +12,6 @@
 #![forbid(unsafe_code)]
 
 use crate::sub::core::{number, path};
-#[allow(
-    unused_imports,
-    reason = "the record reads the json module at its old path"
-)]
 use crate::sub::json::json;
 #[cfg(feature = "parse")]
 use crate::sub::parser::parse;

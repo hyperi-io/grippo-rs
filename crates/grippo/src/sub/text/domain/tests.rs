@@ -51,21 +51,21 @@ fn names_split_at_their_public_suffix() {
             ("CO.UK", Some("EXAMPLE.CO.UK"), Some("WWW"), Icann),
         ),
         (
-            "211.52.31.172.in-addr.arpa",
+            "9.113.0.203.in-addr.arpa",
             Case::Fold,
             (
                 "in-addr.arpa",
-                Some("172.in-addr.arpa"),
-                Some("211.52.31"),
+                Some("203.in-addr.arpa"),
+                Some("9.113.0"),
                 Icann,
             ),
         ),
         (
-            "ec2-instance-connect.us-east-1.amazonaws.com",
+            "build-cache.us-east-1.amazonaws.com",
             Case::Fold,
             (
                 "us-east-1.amazonaws.com",
-                Some("ec2-instance-connect.us-east-1.amazonaws.com"),
+                Some("build-cache.us-east-1.amazonaws.com"),
                 None,
                 Private,
             ),
@@ -84,6 +84,22 @@ fn names_split_at_their_public_suffix() {
             "domain.tld",
             Case::Fold,
             ("tld", Some("domain.tld"), None, Unlisted),
+        ),
+        // No label is checked, so an underscore, an address and a space split as any name does.
+        (
+            "_dmarc.example.com",
+            Case::Fold,
+            ("com", Some("example.com"), Some("_dmarc"), Icann),
+        ),
+        (
+            "192.0.2.1",
+            Case::Fold,
+            ("1", Some("2.1"), Some("192.0"), Unlisted),
+        ),
+        (
+            "my host.com",
+            Case::Fold,
+            ("com", Some("my host.com"), None, Icann),
         ),
         ("localhost", Case::Fold, ("localhost", None, None, Unlisted)),
         ("co.uk", Case::Fold, ("co.uk", None, None, Icann)),

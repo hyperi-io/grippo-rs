@@ -29,38 +29,47 @@
     reason = "byte scanners read h[i] at positions i, j, k the way the regex reads its positions"
 )]
 
-/// The lookaround of [`Edge::NoDigitBefore`].
 macro_rules! no_digit_before {
     () => {
         "(?<![0-9])"
     };
 }
 
-/// The lookaround of [`Edge::NoDigitAfter`].
 macro_rules! no_digit_after {
     () => {
         "(?![0-9])"
     };
 }
 
-/// The lookaround of [`Edge::NoNumberBefore`].
 macro_rules! no_number_before {
     () => {
         "(?<![0-9.+-])"
     };
 }
 
-/// The lookarounds of [`Edge::Ipv6Before`].
 macro_rules! ipv6_before {
     () => {
         r"(?<![0-9A-Fa-f:]:)(?<![0-9A-Fa-f]\.)"
     };
 }
 
-/// The lookahead of [`Edge::Ipv6After`].
 macro_rules! ipv6_after {
     () => {
         r"(?!:[0-9A-Fa-f:]|\.[0-9A-Fa-f])"
+    };
+}
+
+#[cfg(feature = "semver")]
+macro_rules! semver_before {
+    () => {
+        r"(?<![0-9][._]|[0-9A-Za-z][+~])(?<![0-9])"
+    };
+}
+
+#[cfg(feature = "semver")]
+macro_rules! semver_after {
+    () => {
+        r"(?![0-9A-Za-z+~-]|\.[0-9A-Za-z-]|_[0-9])"
     };
 }
 
@@ -68,18 +77,27 @@ mod edge;
 #[cfg(test)]
 mod fp_tests;
 mod names;
+#[cfg(feature = "semver")]
+mod semver;
 #[cfg(test)]
-mod tests;
+pub(in crate::sub) mod tests;
 
 use std::net::Ipv6Addr;
 
 pub use edge::Edge;
 #[doc(hidden)]
 pub use edge::Edges;
+#[cfg(feature = "grok")]
+pub(in crate::sub) use edge::verbatim;
 #[doc(hidden)]
 pub use names::{MONTHS, WEEKDAYS, abbreviation, ending};
+#[cfg(feature = "semver")]
+pub use semver::SEMVER;
 
 use crate::sub::core::Hint;
+use crate::sub::core::address::leading_ipv4;
+use crate::sub::core::hex::{GUID, guid};
+use crate::sub::core::score::{self, Score};
 #[doc(hidden)]
 pub use crate::sub::field::kernel::ByteClass;
 
@@ -106,43 +124,123 @@ pub struct Field {
     /// How a captured value reads.
     pub hint: Hint,
     /// Scan `hay` from `at`. Bytes before `at` are context for `\b` and an
-    /// [`Edge`].
+    /// [`Edge`]. A stock `WORD`, `HOSTNAME` or `IPV6` called right after a byte
+    /// that isn't UTF-8 can match where its regex doesn't, and no parser takes
+    /// that answer.
     pub scan: fn(&[u8], usize) -> Scan,
+    /// What a field that isn't grippo's says its score is.
+    given: Option<Score>,
 }
 
 impl Field {
+    /// A field of your own, for `grok::Library::add_field` or
+    /// `grok::Library::replace_field`.
+    ///
+    /// The scan must give exactly the end the regex gives, or the answer
+    /// depends on which engine reads the line. The regex is in Rust's syntax.
+    /// The scan gets the whole line and a place in it, which can be the line's
+    /// end, and returns [`Scan::Defer`] where only the regex can say. An end
+    /// that isn't past `at`, or is outside the line or inside a character, is
+    /// read as that too. A scan is trusted code: one that panics or never returns does
+    /// so in the parse. `check::field`, behind the `check` feature, holds your
+    /// field to all of this in your own tests.
+    ///
+    /// A check no regex can make, such as a check digit, isn't a field: make
+    /// it after the parse, or in a filter with a CEL function of your own.
+    ///
+    /// ```
+    /// use grippo::field::{Field, Scan};
+    ///
+    /// fn asset(line: &[u8], at: usize) -> Scan {
+    ///     let Some(text) = line.get(at..at + 6) else {
+    ///         return Scan::NoMatch;
+    ///     };
+    ///     let (letters, digits) = text.split_at(2);
+    ///     let found = letters.iter().all(u8::is_ascii_uppercase)
+    ///         && digits.iter().all(u8::is_ascii_digit);
+    ///     if found { Scan::Match(at + 6) } else { Scan::NoMatch }
+    /// }
+    /// static ASSET: Field = Field::new("ASSET", "[A-Z]{2}[0-9]{4}", asset);
+    ///
+    /// assert_eq!((ASSET.scan)(b"on AB1234 now", 3), Scan::Match(9));
+    /// ```
+    #[must_use]
+    pub const fn new(
+        name: &'static str,
+        regex: &'static str,
+        scan: fn(&[u8], usize) -> Scan,
+    ) -> Self {
+        Self {
+            name,
+            regex,
+            hint: Hint::Text,
+            scan,
+            given: None,
+        }
+    }
+
+    /// The field with a value that reads as `hint`, not as text.
+    const fn reads(mut self, hint: Hint) -> Self {
+        self.hint = hint;
+        self
+    }
+
+    /// Gives a field of your own a [`Score`], for [`score`](Self::score) to
+    /// return. The field works the same with none.
+    #[must_use]
+    pub const fn with_score(mut self, score: Score) -> Self {
+        self.given = Some(score);
+        self
+    }
+
+    /// The score of the job the field does, `None` for a field of your own
+    /// that was given none.
+    ///
+    /// ```
+    /// use grippo::field::{Field, field};
+    /// use grippo::score::Score;
+    ///
+    /// let ip = field("IPV4").expect("a stock field");
+    /// println!("{}", ip.score().expect("every stock field has one"));
+    ///
+    /// let own = Field::new("IPV4", ip.regex, |_, _| grippo::field::Scan::NoMatch);
+    /// assert_eq!(own.score(), None);
+    /// let score = Score::new(None, Some(7), Some(9));
+    /// assert_eq!(own.with_score(score).score(), Some(score));
+    /// ```
+    #[must_use]
+    pub fn score(&self) -> Option<Score> {
+        self.given
+            .or_else(|| self.stock().then(|| score::of_in("field", self.name))?)
+    }
+
+    /// Whether the scan is one grippo has for the field's name.
+    fn stock(&self) -> bool {
+        every().any(|f| f.name == self.name && std::ptr::fn_addr_eq(f.scan, self.scan))
+    }
+
     /// How often the field is wrong when it takes a value, on our corpus:
-    /// `docs/false-positives.md` has how it was found. A variant an option
-    /// puts in place, such as `CHECKED`'s, takes its default's figure,
-    /// which overstates it.
+    /// `docs/false-positives.md` has how it was found. `None` for a field of
+    /// your own. A variant an option puts in place, such as `CHECKED`'s, takes
+    /// its default's figure, which overstates it.
     #[must_use]
     pub fn fp_estimate(&self) -> Option<crate::sub::core::fp::FpEstimate> {
-        crate::sub::core::fp::of_in("field", self.name)
+        self.stock()
+            .then(|| crate::sub::core::fp::of_in("field", self.name))?
     }
 
     /// The lookarounds the field's regex writes beside a match, in the order
     /// they appear, which its scan checks as [`Edge`]s.
     #[must_use]
     pub fn edges(&self) -> Vec<Edge> {
-        let (mut found, mut rest) = (Vec::new(), self.regex);
-        while let Some(i) = rest.find("(?") {
-            rest = &rest[i..];
-            match Edge::at_start(rest) {
-                Some((edge, len)) => {
-                    found.push(edge);
-                    rest = &rest[len..];
-                }
-                None => rest = &rest[2..],
-            }
-        }
-        found
+        edge::checks(self.regex).map(|(edge, _)| edge).collect()
     }
 }
 
-/// The field named `name`.
+/// The field named `name`, `SEMVER` included under the `semver` feature.
 #[must_use]
 pub fn field(name: &str) -> Option<&'static Field> {
-    FIELDS.iter().find(|f| f.name == name)
+    FIELDS.iter().chain(EXTRA).find(|f| f.name == name)
 }
 
 /// A stricter check on a value the field matched, for `validate: true`.
@@ -401,21 +499,16 @@ macro_rules! ipv6_checked_wide_re {
 /// [`FIELDS`].
 #[doc(hidden)]
 pub static CHECKED: [Field; 3] = [
-    Field {
-        name: "IPV6",
-        regex: ipv6_checked_re!(),
-        hint: Hint::Ip,
-        scan: ipv6_checked,
-    },
-    Field {
-        name: "IP",
-        regex: concat!("(?:", ipv6_checked_re!(), "|", ipv4_re!(), ")"),
-        hint: Hint::Ip,
-        scan: ip_checked,
-    },
-    Field {
-        name: "IPORHOST",
-        regex: concat!(
+    Field::new("IPV6", ipv6_checked_re!(), ipv6_checked).reads(Hint::Ip),
+    Field::new(
+        "IP",
+        concat!("(?:", ipv6_checked_re!(), "|", ipv4_re!(), ")"),
+        ip_checked,
+    )
+    .reads(Hint::Ip),
+    Field::new(
+        "IPORHOST",
+        concat!(
             "(?:",
             ipv6_checked_re!(),
             "|",
@@ -424,9 +517,8 @@ pub static CHECKED: [Field; 3] = [
             hostname_re!(),
             ")"
         ),
-        hint: Hint::Text,
-        scan: iporhost_checked,
-    },
+        iporhost_checked,
+    ),
 ];
 
 /// `IPV6`, `IP` and `IPORHOST` with a zone id that runs from the `%` to the end
@@ -434,21 +526,16 @@ pub static CHECKED: [Field; 3] = [
 /// entries in [`FIELDS`].
 #[doc(hidden)]
 pub static WIDE_ZONE: [Field; 3] = [
-    Field {
-        name: "IPV6",
-        regex: ipv6_wide_re!(),
-        hint: Hint::Ip,
-        scan: ipv6_wide,
-    },
-    Field {
-        name: "IP",
-        regex: concat!("(?:", ipv6_wide_re!(), "|", ipv4_re!(), ")"),
-        hint: Hint::Ip,
-        scan: ip_wide,
-    },
-    Field {
-        name: "IPORHOST",
-        regex: concat!(
+    Field::new("IPV6", ipv6_wide_re!(), ipv6_wide).reads(Hint::Ip),
+    Field::new(
+        "IP",
+        concat!("(?:", ipv6_wide_re!(), "|", ipv4_re!(), ")"),
+        ip_wide,
+    )
+    .reads(Hint::Ip),
+    Field::new(
+        "IPORHOST",
+        concat!(
             "(?:",
             ipv6_wide_re!(),
             "|",
@@ -457,30 +544,24 @@ pub static WIDE_ZONE: [Field; 3] = [
             hostname_re!(),
             ")"
         ),
-        hint: Hint::Text,
-        scan: iporhost_wide,
-    },
+        iporhost_wide,
+    ),
 ];
 
 /// [`CHECKED`]'s `IPV6`, `IP` and `IPORHOST` with a zone that runs to the end
 /// of the line, for grok's `validate` and `wide_ipv6_zone` options together.
 #[doc(hidden)]
 pub static WIDE_ZONE_CHECKED: [Field; 3] = [
-    Field {
-        name: "IPV6",
-        regex: ipv6_checked_wide_re!(),
-        hint: Hint::Ip,
-        scan: ipv6_checked_wide,
-    },
-    Field {
-        name: "IP",
-        regex: concat!("(?:", ipv6_checked_wide_re!(), "|", ipv4_re!(), ")"),
-        hint: Hint::Ip,
-        scan: ip_wide_checked,
-    },
-    Field {
-        name: "IPORHOST",
-        regex: concat!(
+    Field::new("IPV6", ipv6_checked_wide_re!(), ipv6_checked_wide).reads(Hint::Ip),
+    Field::new(
+        "IP",
+        concat!("(?:", ipv6_checked_wide_re!(), "|", ipv4_re!(), ")"),
+        ip_wide_checked,
+    )
+    .reads(Hint::Ip),
+    Field::new(
+        "IPORHOST",
+        concat!(
             "(?:",
             ipv6_checked_wide_re!(),
             "|",
@@ -489,9 +570,8 @@ pub static WIDE_ZONE_CHECKED: [Field; 3] = [
             hostname_re!(),
             ")"
         ),
-        hint: Hint::Text,
-        scan: iporhost_wide_checked,
-    },
+        iporhost_wide_checked,
+    ),
 ];
 
 /// Every field a grok library can hold: [`FIELDS`] and the entries its options
@@ -503,7 +583,15 @@ pub fn every() -> impl Iterator<Item = &'static Field> {
         .chain(&CHECKED)
         .chain(&WIDE_ZONE)
         .chain(&WIDE_ZONE_CHECKED)
+        .chain(EXTRA)
 }
+
+/// The fields a feature adds, which [`FIELDS`] leaves out so that it's the
+/// same in every build.
+#[cfg(feature = "semver")]
+pub(in crate::sub) static EXTRA: Option<&Field> = Some(&SEMVER);
+#[cfg(not(feature = "semver"))]
+pub(in crate::sub) static EXTRA: Option<&Field> = None;
 
 /// The ECS definition: dot-separated runs of RFC 5322 `atext`, at most 64
 /// characters before the first dot and 62 in each run after. ECS also caps
@@ -526,261 +614,137 @@ const MONTH_RE: &str = concat!(
 /// `BASE16NUM` drops its lookbehind, `WINPATH`'s atomic group is decided by
 /// its first byte, and `EMAILLOCALPART` is the library's ECS definition.
 pub static FIELDS: &[Field] = &[
-    Field {
-        name: "GREEDYDATA",
-        regex: r".*",
-        hint: Hint::Text,
-        scan: greedydata,
-    },
-    Field {
-        name: "NOTSPACE",
-        regex: r"\S+",
-        hint: Hint::Text,
-        scan: notspace,
-    },
-    Field {
-        name: "SPACE",
-        regex: r"\s*",
-        hint: Hint::Text,
-        scan: space,
-    },
-    Field {
-        name: "WORD",
-        regex: r"\b\w+\b",
-        hint: Hint::Text,
-        scan: word,
-    },
-    Field {
-        name: "INT",
-        regex: r"[+-]?[0-9]+",
-        hint: Hint::Int,
-        scan: int,
-    },
-    Field {
-        name: "NUMBER",
-        regex: concat!(
+    Field::new("GREEDYDATA", r".*", greedydata),
+    Field::new("NOTSPACE", r"\S+", notspace),
+    Field::new("SPACE", r"\s*", space),
+    Field::new("WORD", r"\b\w+\b", word),
+    Field::new("INT", r"[+-]?[0-9]+", int).reads(Hint::Int),
+    Field::new(
+        "NUMBER",
+        concat!(
             no_number_before!(),
             r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
         ),
-        hint: Hint::Float,
-        scan: number,
-    },
-    Field {
-        name: "POSINT",
-        regex: r"\b(?:[1-9][0-9]*)\b",
-        hint: Hint::Int,
-        scan: posint,
-    },
-    Field {
-        name: "NONNEGINT",
-        regex: r"\b(?:[0-9]+)\b",
-        hint: Hint::Int,
-        scan: nonnegint,
-    },
-    Field {
-        name: "PORT",
-        regex: r"[0-9]+",
-        hint: Hint::Int,
-        scan: port,
-    },
-    Field {
-        name: "USERNAME",
-        regex: r"[a-zA-Z0-9._-]+",
-        hint: Hint::Text,
-        scan: username,
-    },
-    Field {
-        name: "IPV4",
-        regex: ipv4_re!(),
-        hint: Hint::Ip,
-        scan: ipv4,
-    },
-    Field {
-        name: "IPV6",
-        regex: ipv6_re!(),
-        hint: Hint::Ip,
-        scan: ipv6,
-    },
-    Field {
-        name: "IP",
-        regex: concat!("(?:", ipv6_re!(), "|", ipv4_re!(), ")"),
-        hint: Hint::Ip,
-        scan: ip,
-    },
-    Field {
-        name: "HOSTNAME",
-        regex: hostname_re!(),
-        hint: Hint::Text,
-        scan: hostname,
-    },
-    Field {
-        name: "IPORHOST",
-        regex: concat!("(?:", ipv6_re!(), "|", ipv4_re!(), "|", hostname_re!(), ")"),
-        hint: Hint::Text,
-        scan: iporhost,
-    },
-    Field {
-        name: "URIPROTO",
-        regex: r"[A-Za-z][A-Za-z0-9+\-.]+",
-        hint: Hint::Text,
-        scan: uriproto,
-    },
-    Field {
-        name: "MAC",
-        regex: r"(?:(?:[A-Fa-f0-9]{4}\.){2}[A-Fa-f0-9]{4}|(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2})",
-        hint: Hint::Text,
-        scan: mac,
-    },
-    Field {
-        name: "UUID",
-        regex: r"[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}",
-        hint: Hint::Text,
-        scan: uuid,
-    },
-    Field {
-        name: "QUOTEDSTRING",
-        regex: r#"(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)"#,
-        hint: Hint::Text,
-        scan: quoted,
-    },
-    Field {
-        name: "LOGLEVEL",
-        regex: r"(?i:emerg|alert|crit|err|warn|notice|info|debug|trace|fatal|severe|panic)\w*",
-        hint: Hint::Text,
-        scan: loglevel,
-    },
-    Field {
-        name: "MONTH",
-        regex: MONTH_RE,
-        hint: Hint::Text,
-        scan: month,
-    },
-    Field {
-        name: "MONTHDAY",
-        regex: r"[0-9]{1,2}",
-        hint: Hint::Int,
-        scan: monthday,
-    },
-    Field {
-        name: "YEAR",
-        regex: r"(?:[0-9][0-9]){1,2}",
-        hint: Hint::Int,
-        scan: year,
-    },
-    Field {
-        name: "HOUR",
-        regex: r"(?:2[0-3]|[01]?[0-9])",
-        hint: Hint::Int,
-        scan: hour,
-    },
-    Field {
-        name: "MINUTE",
-        regex: r"[0-5][0-9]",
-        hint: Hint::Int,
-        scan: minute,
-    },
-    Field {
-        name: "SECOND",
-        regex: r"(?:[0-5]?[0-9]|60)(?:[:.,][0-9]+)?",
-        hint: Hint::Text,
-        scan: second,
-    },
-    Field {
-        name: "TIME",
-        regex: r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?",
-        hint: Hint::Text,
-        scan: time,
-    },
-    Field {
-        name: "ISO8601_TIMEZONE",
-        regex: r"(?:Z|[+-](?:2[0-3]|[01]?[0-9])(?::?[0-5][0-9]))",
-        hint: Hint::Text,
-        scan: iso_tz,
-    },
-    Field {
-        name: "TIMESTAMP_ISO8601",
-        regex: r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(?::?(?:[0-5]?[0-9]|60)(?:[:.,][0-9]+)?)?(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?| [+-][0-9]{2}:?[0-9]{2})?",
-        hint: Hint::Timestamp,
-        scan: timestamp_iso8601,
-    },
-    Field {
-        name: "SYSLOGTIMESTAMP",
-        regex: concat!(
+        number,
+    )
+    .reads(Hint::Float),
+    Field::new("POSINT", r"\b(?:[1-9][0-9]*)\b", posint).reads(Hint::Int),
+    Field::new("NONNEGINT", r"\b(?:[0-9]+)\b", nonnegint).reads(Hint::Int),
+    Field::new("PORT", r"[0-9]+", port).reads(Hint::Int),
+    Field::new("USERNAME", r"[a-zA-Z0-9._-]+", username),
+    Field::new("IPV4", ipv4_re!(), ipv4).reads(Hint::Ip),
+    Field::new("IPV6", ipv6_re!(), ipv6).reads(Hint::Ip),
+    Field::new("IP", concat!("(?:", ipv6_re!(), "|", ipv4_re!(), ")"), ip).reads(Hint::Ip),
+    Field::new("HOSTNAME", hostname_re!(), hostname),
+    Field::new(
+        "IPORHOST",
+        concat!("(?:", ipv6_re!(), "|", ipv4_re!(), "|", hostname_re!(), ")"),
+        iporhost,
+    ),
+    Field::new("URIPROTO", r"[A-Za-z][A-Za-z0-9+\-.]+", uriproto),
+    Field::new(
+        "MAC",
+        concat!(
+            r"(?:(?:[A-Fa-f0-9]{4}\.){2}[A-Fa-f0-9]{4}",
+            r"|(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2})"
+        ),
+        mac,
+    ),
+    Field::new(
+        "UUID",
+        r"[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}",
+        uuid,
+    ),
+    Field::new(
+        "QUOTEDSTRING",
+        r#"(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)"#,
+        quoted,
+    ),
+    Field::new(
+        "LOGLEVEL",
+        r"(?i:emerg|alert|crit|err|warn|notice|info|debug|trace|fatal|severe|panic)\w*",
+        loglevel,
+    ),
+    Field::new("MONTH", MONTH_RE, month),
+    Field::new("MONTHDAY", r"[0-9]{1,2}", monthday).reads(Hint::Int),
+    Field::new("YEAR", r"(?:[0-9][0-9]){1,2}", year).reads(Hint::Int),
+    Field::new("HOUR", r"(?:2[0-3]|[01]?[0-9])", hour).reads(Hint::Int),
+    Field::new("MINUTE", r"[0-5][0-9]", minute).reads(Hint::Int),
+    Field::new("SECOND", r"(?:[0-5]?[0-9]|60)(?:[:.,][0-9]+)?", second),
+    Field::new(
+        "TIME",
+        r"[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?",
+        time,
+    ),
+    Field::new(
+        "ISO8601_TIMEZONE",
+        r"(?:Z|[+-](?:2[0-3]|[01]?[0-9])(?::?[0-5][0-9]))",
+        iso_tz,
+    ),
+    Field::new(
+        "TIMESTAMP_ISO8601",
+        concat!(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}",
+            r"(?::?(?:[0-5]?[0-9]|60)(?:[:.,][0-9]+)?)?",
+            r"(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?| [+-][0-9]{2}:?[0-9]{2})?"
+        ),
+        timestamp_iso8601,
+    )
+    .reads(Hint::Timestamp),
+    Field::new(
+        "SYSLOGTIMESTAMP",
+        concat!(
             r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?",
             r"|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)",
             r" +[0-9]{1,2} [0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)?"
         ),
-        hint: Hint::Timestamp,
-        scan: syslog_timestamp,
-    },
-    Field {
-        name: "HTTPDATE",
-        regex: concat!(
+        syslog_timestamp,
+    )
+    .reads(Hint::Timestamp),
+    Field::new(
+        "HTTPDATE",
+        concat!(
             r"[0-9]{1,2}/",
             r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?",
             r"|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)",
             r"/[0-9]{4}:[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]+)?)? [+-]?[0-9]+"
         ),
-        hint: Hint::Timestamp,
-        scan: httpdate,
-    },
-    Field {
-        name: "BASE10NUM",
-        regex: concat!(
+        httpdate,
+    )
+    .reads(Hint::Timestamp),
+    Field::new(
+        "BASE10NUM",
+        concat!(
             no_number_before!(),
             r"[+-]?(?:(?:[0-9]+(?:\.[0-9]+)?)|(?:\.[0-9]+))"
         ),
-        hint: Hint::Float,
-        scan: base10num,
-    },
-    Field {
-        name: "BASE16NUM",
-        regex: r"[+-]?(?:0x)?(?:[0-9A-Fa-f]+)",
-        hint: Hint::Text,
-        scan: base16num,
-    },
-    Field {
-        name: "URIPATH",
-        regex: r"(?:/[A-Za-z0-9$.+!*'(){},~:;=@#%&_\-]*)+",
-        hint: Hint::Text,
-        scan: uripath,
-    },
-    Field {
-        name: "URIPARAM",
-        regex: r"\?[A-Za-z0-9$.+!*'|(){},~@#%&/=:;_?\-\[\]<>]*",
-        hint: Hint::Text,
-        scan: uriparam,
-    },
-    Field {
-        name: "UNIXPATH",
-        regex: r"(/[\p{L}\p{M}\p{Nd}_%!$@:.,+~-]*)+",
-        hint: Hint::Text,
-        scan: unixpath,
-    },
-    Field {
-        name: "WINPATH",
-        regex: r"(?:[A-Za-z]+:|\\)(?:\\[^\\?*]*)+",
-        hint: Hint::Text,
-        scan: winpath,
-    },
-    Field {
-        name: "JAVACLASS",
-        regex: r"(?:[a-zA-Z$_][a-zA-Z$_0-9]*\.)*[a-zA-Z$_][a-zA-Z$_0-9]*",
-        hint: Hint::Text,
-        scan: javaclass,
-    },
-    Field {
-        name: "EMAILLOCALPART",
-        regex: emaillocalpart_re!(),
-        hint: Hint::Text,
-        scan: emaillocalpart,
-    },
-    Field {
-        name: "EMAILADDRESS",
-        regex: concat!(emaillocalpart_re!(), "@", hostname_re!()),
-        hint: Hint::Text,
-        scan: emailaddress,
-    },
+        number,
+    )
+    .reads(Hint::Float),
+    Field::new("BASE16NUM", r"[+-]?(?:0x)?(?:[0-9A-Fa-f]+)", base16num),
+    Field::new(
+        "URIPATH",
+        r"(?:/[A-Za-z0-9$.+!*'(){},~:;=@#%&_\-]*)+",
+        uripath,
+    ),
+    Field::new(
+        "URIPARAM",
+        r"\?[A-Za-z0-9$.+!*'|(){},~@#%&/=:;_?\-\[\]<>]*",
+        uriparam,
+    ),
+    Field::new("UNIXPATH", r"(/[\p{L}\p{M}\p{Nd}_%!$@:.,+~-]*)+", unixpath),
+    Field::new("WINPATH", r"(?:[A-Za-z]+:|\\)(?:\\[^\\?*]*)+", winpath),
+    Field::new(
+        "JAVACLASS",
+        r"(?:[a-zA-Z$_][a-zA-Z$_0-9]*\.)*[a-zA-Z$_][a-zA-Z$_0-9]*",
+        javaclass,
+    ),
+    Field::new("EMAILLOCALPART", emaillocalpart_re!(), emaillocalpart),
+    Field::new(
+        "EMAILADDRESS",
+        concat!(emaillocalpart_re!(), "@", hostname_re!()),
+        emailaddress,
+    ),
 ];
 
 #[cfg(feature = "grok-meter")]
@@ -839,7 +803,6 @@ fn has_at(h: &[u8], i: usize, lit: &[u8]) -> bool {
     h.get(i..).is_some_and(|rest| rest.starts_with(lit))
 }
 
-/// [`has_at`] with ASCII case folded.
 fn has_at_ci(h: &[u8], i: usize, lit: &[u8]) -> bool {
     touched(h, i + lit.len());
     h.get(i..i + lit.len())
@@ -869,7 +832,8 @@ fn slice(h: &[u8], a: usize, b: usize) -> &[u8] {
 
 /// The count of bytes from `i` that satisfy `keep`, at most `max`, each
 /// recorded before it is read. A run that stops short also records the byte
-/// that stopped it.
+/// that stopped it. A scan that wants at most `max` counts no further: tried at
+/// each byte of a long run, it would cost the run's length every time.
 fn count(h: &[u8], i: usize, max: usize, keep: impl Fn(u8) -> bool) -> usize {
     let mut n = 0;
     while n < max {
@@ -887,12 +851,10 @@ fn digits(h: &[u8], i: usize, max: usize) -> usize {
     count(h, i, max, |b| b.is_ascii_digit())
 }
 
-/// `[0-9]` at `i`.
 fn digit(h: &[u8], i: usize) -> bool {
     digits(h, i, 1) == 1
 }
 
-/// Exactly `n` digits at `i`.
 fn exact(h: &[u8], i: usize, n: usize) -> bool {
     digits(h, i, n) == n
 }
@@ -900,13 +862,6 @@ fn exact(h: &[u8], i: usize, n: usize) -> bool {
 /// Run of ASCII bytes from `i` that satisfy `keep`.
 fn run(h: &[u8], i: usize, keep: impl Fn(u8) -> bool) -> usize {
     count(h, i, usize::MAX, keep)
-}
-
-/// [`run`], read no further than `max` bytes. A scan that wants at most `max`
-/// must not count a run past it: tried at each byte of a long run, it would
-/// cost the run's length every time.
-fn run_to(h: &[u8], i: usize, max: usize, keep: impl Fn(u8) -> bool) -> usize {
-    count(h, i, max, keep)
 }
 
 /// The char starting at `i` and its width. `None` past the end, or where the
@@ -929,8 +884,7 @@ pub fn char_at(h: &[u8], i: usize) -> Option<(char, usize)> {
     Some((c, width))
 }
 
-/// The char ending at `i`.
-fn char_before(h: &[u8], i: usize) -> Option<char> {
+pub(in crate::sub) fn char_before(h: &[u8], i: usize) -> Option<char> {
     if let Some(&b) = i.checked_sub(1).and_then(|at| h.get(at))
         && b < 0x80
     {
@@ -962,35 +916,14 @@ fn word_before(h: &[u8], i: usize) -> bool {
     char_before(h, i).is_some_and(is_word)
 }
 
-/// ASCII letters and digits, and the bytes of `extra`, as a class.
-const fn alnum_and(extra: &[u8]) -> ByteClass {
-    let mut bits = 0_u128;
-    let mut byte = 0_u8;
-    while byte < 128 {
-        if byte.is_ascii_alphanumeric() {
-            bits |= 1 << byte;
-        }
-        byte += 1;
-    }
-    let mut k = 0;
-    while k < extra.len() {
-        bits |= 1 << extra[k];
-        k += 1;
-    }
-    ByteClass::new(bits)
-}
+static URIPATH_SEGMENT: ByteClass = ByteClass::alnum_and(b"$.+!*'(){},~:;=@#%&_-");
 
-/// A `URIPATH` segment's bytes.
-static URIPATH_SEGMENT: ByteClass = alnum_and(b"$.+!*'(){},~:;=@#%&_-");
+static URIPARAM_TEXT: ByteClass = ByteClass::alnum_and(b"$.+!*'|(){},~@#%&/=:;_?-[]<>");
 
-/// `URIPARAM`'s bytes after the `?`.
-static URIPARAM_TEXT: ByteClass = alnum_and(b"$.+!*'|(){},~@#%&/=:;_?-[]<>");
-
-/// A `UNIXPATH` segment's ASCII bytes.
-static UNIXPATH_SEGMENT: ByteClass = alnum_and(b"_%!$@:.,+~-");
+static UNIXPATH_SEGMENT: ByteClass = ByteClass::alnum_and(b"_%!$@:.,+~-");
 
 /// RFC 5322 `atext`: letters, digits and ``!#$%&'*+-/=?^_`{|}~``.
-static ATEXT: ByteClass = alnum_and(b"!#$%&'*+-/=?^_`{|}~");
+static ATEXT: ByteClass = ByteClass::alnum_and(b"!#$%&'*+-/=?^_`{|}~");
 
 /// ASCII bytes that aren't whitespace, as `char::is_whitespace` has it.
 static NOTSPACE: ByteClass = ByteClass::new({
@@ -1005,18 +938,7 @@ static NOTSPACE: ByteClass = ByteClass::new({
     bits
 });
 
-/// ASCII word bytes: letters, digits and `_`.
-static WORD: ByteClass = ByteClass::new({
-    let mut bits = 0_u128;
-    let mut byte = 0_u8;
-    while byte < 128 {
-        if byte.is_ascii_alphanumeric() || byte == b'_' {
-            bits |= 1 << byte;
-        }
-        byte += 1;
-    }
-    bits
-});
+static WORD: ByteClass = ByteClass::alnum_and(b"_");
 
 /// End of a greedy run of chars that satisfy `keep`. `ascii` is the run of
 /// its ASCII members at the start of a slice.
@@ -1110,31 +1032,6 @@ fn int(h: &[u8], at: usize) -> Scan {
     some_if(n > 0, s + n)
 }
 
-fn number(h: &[u8], at: usize) -> Scan {
-    if !Edge::NoNumberBefore.holds(h, at) {
-        return Scan::NoMatch;
-    }
-    let s = at + usize::from(sign(h, at));
-    let n = digits(h, s, usize::MAX);
-    if n > 0 {
-        let e = s + n;
-        if byte(h, e) == Some(b'.') {
-            let f = digits(h, e + 1, usize::MAX);
-            if f > 0 {
-                return Scan::Match(e + 1 + f);
-            }
-        }
-        return Scan::Match(e);
-    }
-    if byte(h, s) == Some(b'.') {
-        let f = digits(h, s + 1, usize::MAX);
-        if f > 0 {
-            return Scan::Match(s + 1 + f);
-        }
-    }
-    Scan::NoMatch
-}
-
 fn bounded_digits(h: &[u8], at: usize, first: impl Fn(u8) -> bool) -> Scan {
     if word_before(h, at) || !byte(h, at).is_some_and(first) {
         return Scan::NoMatch;
@@ -1163,25 +1060,30 @@ fn username(h: &[u8], at: usize) -> Scan {
     some_if(n > 0, at + n)
 }
 
-/// Its octets are whole digit runs, as the checks on either side leave them,
-/// so the range check is the octet regex's whole answer.
+/// Its octets are whole digit runs, as the checks on either side leave them.
 fn ipv4(h: &[u8], at: usize) -> Scan {
     if !Edge::NoDigitBefore.holds(h, at) {
         return Scan::NoMatch;
     }
-    let mut i = at;
-    for _ in 0..3 {
-        let n = run_to(h, i, 4, |b| b.is_ascii_digit());
-        if !(1..=3).contains(&n) || byte(h, i + n) != Some(b'.') {
-            return Scan::NoMatch;
-        }
-        i += n + 1;
+    let text = (at..).map_while(|i| byte(h, i));
+    leading_ipv4(text).map_or(Scan::NoMatch, |read| Scan::Match(at + read.end))
+}
+
+/// An IPv4 address, else what `v6` reads. No text starts both, as the first number ends at a `.`
+/// in one and at a `:` in the other.
+fn v4_or(h: &[u8], at: usize, v6: fn(&[u8], usize) -> Scan) -> Scan {
+    match ipv4(h, at) {
+        Scan::Match(end) => Scan::Match(end),
+        _ => v6(h, at),
     }
-    let n = run_to(h, i, 4, |b| b.is_ascii_digit());
-    some_if(
-        (1..=3).contains(&n) && ipv4_in_range(slice(h, at, i + n)),
-        i + n,
-    )
+}
+
+/// What `address` reads, else a host name.
+fn or_hostname(h: &[u8], at: usize, address: Scan) -> Scan {
+    match address {
+        Scan::NoMatch => hostname(h, at),
+        read => read,
+    }
 }
 
 /// A continuation: given where a piece ended, the end of the whole match.
@@ -1189,7 +1091,7 @@ type Kont<'k> = &'k mut dyn FnMut(usize) -> Option<usize>;
 
 /// `[0-9A-Fa-f]{1,4}`, greedy, longest first.
 fn hex4(h: &[u8], i: usize, k: Kont<'_>) -> Option<usize> {
-    let r = run_to(h, i, 4, |b| b.is_ascii_hexdigit());
+    let r = count(h, i, 4, |b| b.is_ascii_hexdigit());
     (1..=r).rev().find_map(|n| k(i + n))
 }
 
@@ -1201,12 +1103,10 @@ fn lit(h: &[u8], i: usize, c: u8, k: Kont<'_>) -> Option<usize> {
     }
 }
 
-/// `h:`.
 fn hex_colon(h: &[u8], i: usize, k: Kont<'_>) -> Option<usize> {
     hex4(h, i, &mut |j| lit(h, j, b':', k))
 }
 
-/// `:h`.
 fn colon_hex(h: &[u8], i: usize, k: Kont<'_>) -> Option<usize> {
     lit(h, i, b':', &mut |j| hex4(h, j, k))
 }
@@ -1268,7 +1168,6 @@ fn v4(h: &[u8], i: usize, k: Kont<'_>) -> Option<usize> {
     })
 }
 
-/// `:` then the dotted quad.
 fn colon_v4(h: &[u8], i: usize, k: Kont<'_>) -> Option<usize> {
     lit(h, i, b':', &mut |j| v4(h, j, k))
 }
@@ -1297,7 +1196,7 @@ fn compressed_tail<const LONGEST: bool>(
 fn ipv6_body<const LONGEST: bool>(h: &[u8], at: usize, k: Kont<'_>) -> Option<usize> {
     // Every form starts `:`, or one to four hex digits then `:`.
     if byte(h, at) != Some(b':') {
-        let digits = run_to(h, at, 5, |b| b.is_ascii_hexdigit());
+        let digits = count(h, at, 5, |b| b.is_ascii_hexdigit());
         if !(1..=4).contains(&digits) || byte(h, at + digits) != Some(b':') {
             return None;
         }
@@ -1412,17 +1311,11 @@ fn ipv6_checked(h: &[u8], at: usize) -> Scan {
 }
 
 fn ip(h: &[u8], at: usize) -> Scan {
-    match ipv6(h, at) {
-        Scan::Match(e) => Scan::Match(e),
-        _ => ipv4(h, at),
-    }
+    v4_or(h, at, ipv6)
 }
 
 fn ip_checked(h: &[u8], at: usize) -> Scan {
-    match ipv6_checked(h, at) {
-        Scan::NoMatch => ipv4(h, at),
-        read => read,
-    }
+    v4_or(h, at, ipv6_checked)
 }
 
 /// The zone id that runs to the end of the line, `(%.+)?`, greedy.
@@ -1439,52 +1332,43 @@ fn ipv6_wide(h: &[u8], at: usize) -> Scan {
 }
 
 fn ip_wide(h: &[u8], at: usize) -> Scan {
-    match ipv6_wide(h, at) {
-        Scan::Match(e) => Scan::Match(e),
-        _ => ipv4(h, at),
-    }
+    v4_or(h, at, ipv6_wide)
 }
 
 /// [`ipv6_checked`] with the zone of [`ipv6_wide`]. The zone's `.+` in this
 /// regex is the backtracking engine's, and past a byte that isn't UTF-8 it
-/// reads differently from the linear engine's, so that line is the regex's.
+/// reads differently from the linear engine's, so that line is the regex's
+/// where a `%` follows the address.
 fn ipv6_checked_wide(h: &[u8], at: usize) -> Scan {
     match ipv6_whole(h, at, zone_wide) {
-        Scan::Match(_) if valid_end(h, at, line_end(h, at)) != line_end(h, at) => Scan::Defer,
+        Scan::Match(end)
+            if slice(h, at, h.len().min(end + 1)).contains(&b'%')
+                && valid_end(h, at, line_end(h, at)) != line_end(h, at) =>
+        {
+            Scan::Defer
+        }
         read => read,
     }
 }
 
 fn ip_wide_checked(h: &[u8], at: usize) -> Scan {
-    match ipv6_checked_wide(h, at) {
-        Scan::NoMatch => ipv4(h, at),
-        read => read,
-    }
+    v4_or(h, at, ipv6_checked_wide)
 }
 
 /// [`iporhost_checked`] with the zone of [`ipv6_wide`].
 fn iporhost_wide_checked(h: &[u8], at: usize) -> Scan {
-    match ipv6_checked_wide(h, at) {
-        Scan::NoMatch => match ipv4(h, at) {
-            Scan::Match(e) => Scan::Match(e),
-            _ => hostname(h, at),
-        },
-        read => read,
-    }
+    or_hostname(h, at, ip_wide_checked(h, at))
 }
 
 fn iporhost_wide(h: &[u8], at: usize) -> Scan {
-    match ip_wide(h, at) {
-        Scan::Match(e) => Scan::Match(e),
-        _ => hostname(h, at),
-    }
+    or_hostname(h, at, ip_wide(h, at))
 }
 
 fn hostname(h: &[u8], at: usize) -> Scan {
     if word_before(h, at) || !byte(h, at).is_some_and(|b| b.is_ascii_alphanumeric()) {
         return Scan::NoMatch;
     }
-    let label = |i: usize| i + 1 + run_to(h, i + 1, 62, |b| b.is_ascii_alphanumeric() || b == b'-');
+    let label = |i: usize| i + 1 + count(h, i + 1, 62, |b| b.is_ascii_alphanumeric() || b == b'-');
     let mut i = label(at);
     while byte(h, i) == Some(b'.') && byte(h, i + 1).is_some_and(|b| b.is_ascii_alphanumeric()) {
         i = label(i + 1);
@@ -1496,21 +1380,12 @@ fn hostname(h: &[u8], at: usize) -> Scan {
 }
 
 fn iporhost(h: &[u8], at: usize) -> Scan {
-    match ip(h, at) {
-        Scan::Match(e) => Scan::Match(e),
-        _ => hostname(h, at),
-    }
+    or_hostname(h, at, ip(h, at))
 }
 
 /// [`iporhost`] with its IPv6 half read by [`ipv6_checked`].
 fn iporhost_checked(h: &[u8], at: usize) -> Scan {
-    match ipv6_checked(h, at) {
-        Scan::NoMatch => match ipv4(h, at) {
-            Scan::Match(e) => Scan::Match(e),
-            _ => hostname(h, at),
-        },
-        read => read,
-    }
+    or_hostname(h, at, ip_checked(h, at))
 }
 
 fn uriproto(h: &[u8], at: usize) -> Scan {
@@ -1524,7 +1399,7 @@ fn uriproto(h: &[u8], at: usize) -> Scan {
 }
 
 fn hex(h: &[u8], i: usize, n: usize) -> bool {
-    run_to(h, i, n, |b| b.is_ascii_hexdigit()) >= n
+    count(h, i, n, |b| b.is_ascii_hexdigit()) >= n
 }
 
 fn mac(h: &[u8], at: usize) -> Scan {
@@ -1540,21 +1415,9 @@ fn mac(h: &[u8], at: usize) -> Scan {
 }
 
 fn uuid(h: &[u8], at: usize) -> Scan {
-    let groups = [8, 4, 4, 4, 12];
-    let mut i = at;
-    for (k, n) in groups.iter().enumerate() {
-        if !hex(h, i, *n) {
-            return Scan::NoMatch;
-        }
-        i += n;
-        if k < 4 {
-            if byte(h, i) != Some(b'-') {
-                return Scan::NoMatch;
-            }
-            i += 1;
-        }
-    }
-    Scan::Match(i)
+    let read = guid(h.get(at..).unwrap_or_default());
+    touched(h, at + GUID.min(read + 1));
+    some_if(read == GUID, at + GUID)
 }
 
 fn quoted(h: &[u8], at: usize) -> Scan {
@@ -1816,7 +1679,7 @@ fn httpdate(h: &[u8], at: usize) -> Scan {
     Scan::NoMatch
 }
 
-fn base10num(h: &[u8], at: usize) -> Scan {
+fn number(h: &[u8], at: usize) -> Scan {
     if !Edge::NoNumberBefore.holds(h, at) {
         return Scan::NoMatch;
     }
@@ -1838,10 +1701,13 @@ fn base10num(h: &[u8], at: usize) -> Scan {
 fn base16num(h: &[u8], at: usize) -> Scan {
     let s = at + usize::from(sign(h, at));
     let hex = |i| run(h, i, |b| b.is_ascii_hexdigit());
-    if has_at(h, s, b"0x") && hex(s + 2) > 0 {
-        return Scan::Match(s + 2 + hex(s + 2));
+    if has_at(h, s, b"0x")
+        && let n @ 1.. = hex(s + 2)
+    {
+        return Scan::Match(s + 2 + n);
     }
-    some_if(hex(s) > 0, s + hex(s))
+    let n = hex(s);
+    some_if(n > 0, s + n)
 }
 
 /// The run of `class` members from `i`, recorded as read up to the byte that
@@ -1934,14 +1800,14 @@ fn javaclass(h: &[u8], at: usize) -> Scan {
 
 fn emaillocalpart(h: &[u8], at: usize) -> Scan {
     let atext = |b| ATEXT.has(b);
-    let first = run_to(h, at, 64, atext);
+    let first = count(h, at, 64, atext);
     if first == 0 {
         return Scan::NoMatch;
     }
     let mut end = at + first;
     // A run cut at its cap goes on in `atext`, so no dot follows it.
     while byte(h, end) == Some(b'.') {
-        let n = run_to(h, end + 1, 62, atext);
+        let n = count(h, end + 1, 62, atext);
         if n == 0 {
             break;
         }

@@ -203,15 +203,9 @@ pub(super) fn number(out: &mut String, value: i128, width: usize) {
     out.push_str(digits);
 }
 
-/// `YYYY-MM-DD`, with a sign and five places for a year before 0.
+/// `YYYY-MM-DD`, with a `-` before the four digits of a year before 0.
 fn date(d: Date, out: &mut String) {
-    let year = i128::from(d.year());
-    if year < 0 {
-        out.push('-');
-        number(out, -year, 4);
-    } else {
-        number(out, year, 4);
-    }
+    number(out, d.year().into(), 4);
     out.push('-');
     number(out, d.month().into(), 2);
     out.push('-');
@@ -220,10 +214,14 @@ fn date(d: Date, out: &mut String) {
 
 /// RFC 3339 has no seconds in an offset, so the offset is cut to whole minutes
 /// toward zero first and the civil time is the one at that offset: the text
-/// reads back as the same instant. `leap` is the nanoseconds into a leap second
+/// reads back as the same instant. Its hours stop at 23, so an offset of a day or more is
+/// written in UTC. `leap` is the nanoseconds into a leap second
 /// that `ts`, the second before it, is followed by.
 fn rfc3339(ts: Timestamp, offset: Offset, fraction: Fraction, leap: Option<i32>, out: &mut String) {
-    let offset = Offset::from_seconds(offset.seconds() / 60 * 60).unwrap_or(offset);
+    let offset = Offset::from_seconds(offset.seconds() / 60 * 60)
+        .ok()
+        .filter(|offset| offset.seconds().abs() < 86_400)
+        .unwrap_or(Offset::UTC);
     let dt = offset.to_datetime(ts);
     date(dt.date(), out);
     out.push('T');

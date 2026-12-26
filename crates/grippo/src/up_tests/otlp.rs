@@ -13,6 +13,8 @@ use prost_reflect::DynamicMessage;
 
 use crate::framing::{Frame, FrameError, FrameState, FramingConfig, FramingPlan};
 use crate::sub::framing::frame::otlp_pool;
+#[cfg(feature = "format-ndjson")]
+use crate::sub::framing::frame::scan;
 
 /// An OTLP/JSON export: ids in hex, as OTLP/JSON writes them.
 const EXPORT: &str = r#"{"resourceLogs":[
@@ -372,7 +374,344 @@ fn a_document_over_max_records_is_refused_whole() {
             Err(FrameError::TooManyGroups { max: 2 }),
             "{name}"
         );
+        // The group past its cap comes before the record past its own.
+        assert_eq!(
+            frame(plan(1, 1), &export),
+            Err(FrameError::TooManyGroups { max: 1 }),
+            "{name}"
+        );
     }
+}
+
+/// `v` as a protobuf varint.
+#[cfg(feature = "format-ndjson")]
+fn varint(mut v: u64, out: &mut Vec<u8>) {
+    while v >= 0x80 {
+        out.push(u8::try_from(v & 0x7f).unwrap() | 0x80);
+        v >>= 7;
+    }
+    out.push(u8::try_from(v).unwrap());
+}
+
+/// `body` as the length-delimited field `number`.
+#[cfg(feature = "format-ndjson")]
+fn field(number: u64, body: &[u8], out: &mut Vec<u8>) {
+    varint((number << 3) | 2, out);
+    varint(u64::try_from(body.len()).unwrap(), out);
+    out.extend_from_slice(body);
+}
+
+/// An unknown field by `kind`: a varint, fixed64, bytes or fixed32, or a
+/// group holding up to `depth` more levels, empty at the last.
+#[cfg(feature = "format-ndjson")]
+fn unknown(kind: u8, depth: u8, out: &mut Vec<u8>) {
+    let number = 50 + u64::from(kind % 40);
+    match kind % 5 {
+        0 => {
+            varint(number << 3, out);
+            varint(300, out);
+        }
+        1 => {
+            varint((number << 3) | 1, out);
+            out.extend_from_slice(&[7; 8]);
+        }
+        2 => field(number, b"\x08\x01junk", out),
+        3 => {
+            varint((number << 3) | 5, out);
+            out.extend_from_slice(&[7; 4]);
+        }
+        _ => {
+            varint((number << 3) | 3, out);
+            if depth > 0 {
+                unknown(kind / 5, depth - 1, out);
+            }
+            varint((number << 3) | 4, out);
+        }
+    }
+}
+
+/// The fields `parser` reads from `bytes`, in its order, or its error.
+#[cfg(feature = "format-ndjson")]
+fn read(parser: &crate::format::protobuf::Protobuf, bytes: &[u8]) -> String {
+    use crate::parse::Parser as _;
+
+    let mut out = crate::parse::Fields::new();
+    let got = parser.parse(bytes, &mut out);
+    let fields: Vec<_> = out.iter().map(|(n, v)| (n.to_owned(), v)).collect();
+    format!("{got:?} {fields:?}")
+}
+
+/// The parsers for a record, a resource and a scope.
+#[cfg(feature = "format-ndjson")]
+type Parsers = [crate::format::protobuf::Protobuf; 3];
+
+/// What each record of `input` reads as with its context, from the count and
+/// a decode of the whole export and an encode of each message in it, or why
+/// it's refused.
+#[cfg(feature = "format-ndjson")]
+fn by_decoding(
+    input: &[u8],
+    [record, resource, scope]: &Parsers,
+) -> Result<Vec<String>, FrameError> {
+    let list = |m: &DynamicMessage, name: &str| -> Vec<DynamicMessage> {
+        let held = m.get_field_by_name(name).unwrap();
+        let items = held.as_list().unwrap().iter();
+        items.map(|v| v.as_message().unwrap().clone()).collect()
+    };
+    let context = |m: &DynamicMessage, name: &str, parser| {
+        let about = m.has_field_by_name(name).then(|| {
+            let held = m.get_field_by_name(name).unwrap();
+            read(parser, &held.as_message().unwrap().encode_to_vec())
+        });
+        let url = m.get_field_by_name("schema_url").unwrap();
+        (about, url.as_str().unwrap().to_owned())
+    };
+    let logs = otlp_pool()
+        .get_message_by_name("opentelemetry.proto.logs.v1.LogsData")
+        .unwrap();
+    let refused = |reason| FrameError::Malformed { offset: 0, reason };
+    let (max, groups) = (
+        FramingPlan::DEFAULT_MAX_RECORDS,
+        FramingPlan::DEFAULT_MAX_GROUPS,
+    );
+    scan(input, max.get(), groups.get())
+        .map_err(|_| refused("an OTLP logs export whose fields don't read"))?;
+    let export = DynamicMessage::decode(logs, input)
+        .map_err(|_| refused("an OTLP logs export that doesn't decode as protobuf"))?;
+    let mut out = Vec::new();
+    for r in list(&export, "resource_logs") {
+        let above = context(&r, "resource", resource);
+        for s in list(&r, "scope_logs") {
+            let own = context(&s, "scope", scope);
+            for l in list(&s, "log_records") {
+                let fields = read(record, &l.encode_to_vec());
+                out.push(format!("{above:?} {own:?} {fields}"));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The same from the frames of `input`.
+#[cfg(feature = "format-ndjson")]
+fn by_framing(
+    input: &[u8],
+    [record, resource, scope]: &Parsers,
+) -> Result<Vec<String>, FrameError> {
+    let frames = frames(&FramingConfig::OtlpProtobuf, input)?;
+    let one = |f: &Frame<'_>| {
+        let held = |name: &str| {
+            let found = f.context.iter().find(|(n, _)| *n == name);
+            found.map(|(_, bytes)| bytes.to_vec())
+        };
+        let url = |name| String::from_utf8(held(name).unwrap_or_default()).unwrap();
+        let above = (
+            held("resource").map(|b| read(resource, &b)),
+            url("resource_schema_url"),
+        );
+        let own = (
+            held("scope").map(|b| read(scope, &b)),
+            url("scope_schema_url"),
+        );
+        format!("{above:?} {own:?} {}", read(record, &f.bytes))
+    };
+    Ok(frames.iter().map(one).collect())
+}
+
+/// Which end of a message its fields are written from.
+#[cfg(feature = "format-ndjson")]
+#[derive(Debug, Clone, Copy)]
+enum Order {
+    FirstUp,
+    /// Near how the OpenTelemetry collector writes a record.
+    LastDown,
+}
+
+/// The fields of the `message` in `buf`, one a piece, in `order` at every
+/// level. After a field, a `roll` of 1 writes it again, 2 cuts the message it
+/// holds in two, 3 adds an unknown field and 4 an empty id or text.
+#[cfg(feature = "format-ndjson")]
+fn respell(
+    message: &prost_reflect::MessageDescriptor,
+    mut buf: &[u8],
+    order: Order,
+    roll: &mut impl FnMut() -> u8,
+) -> Vec<Vec<u8>> {
+    use prost::encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field};
+    use prost_reflect::Kind;
+
+    let one = |tag: u32, body: &[u8]| {
+        let mut out = Vec::new();
+        field(u64::from(tag), body, &mut out);
+        (tag, out)
+    };
+    let mut fields: Vec<(u32, Vec<u8>)> = Vec::new();
+    while !buf.is_empty() {
+        let whole = buf;
+        let (tag, wire) = decode_key(&mut buf).unwrap();
+        let how = roll();
+        if wire == WireType::LengthDelimited {
+            let len = usize::try_from(decode_varint(&mut buf).unwrap()).unwrap();
+            let (body, rest) = buf.split_at(len);
+            buf = rest;
+            if let Some(Kind::Message(inner)) = message.get_field(tag).map(|f| f.kind()) {
+                let pieces = respell(&inner, body, order, roll);
+                let cut = if how == 2 { pieces.len() / 2 } else { 0 };
+                if cut > 0 {
+                    fields.push(one(tag, &pieces[..cut].concat()));
+                }
+                fields.push(one(tag, &pieces[cut..].concat()));
+            } else {
+                fields.push(one(tag, body));
+            }
+        } else {
+            skip_field(wire, tag, &mut buf, DecodeContext::default()).unwrap();
+            fields.push((tag, whole[..whole.len() - buf.len()].to_vec()));
+        }
+        match how {
+            1 => fields.extend(fields.last().cloned()),
+            3 => {
+                let mut out = Vec::new();
+                unknown(roll(), 2, &mut out);
+                fields.push((50, out));
+            }
+            4 => {
+                let mut all = message.fields();
+                let empty = all.find(|f| matches!(f.kind(), Kind::String | Kind::Bytes));
+                fields.extend(empty.map(|f| one(f.number(), b"")));
+            }
+            _ => {}
+        }
+    }
+    if matches!(order, Order::LastDown) {
+        fields.sort_by_key(|(tag, _)| std::cmp::Reverse(*tag));
+    }
+    fields.into_iter().map(|(_, bytes)| bytes).collect()
+}
+
+/// Every export of the OTLP corpus frames as a decode of the whole export
+/// reads, from either end, with fields written twice, cut in two, unknown or
+/// empty, and is refused in the same cases when bytes of it are changed or
+/// its end is lost.
+#[cfg(feature = "format-ndjson")]
+#[test]
+fn protobuf_frames_read_as_a_decode_of_the_export_does() {
+    use std::cell::Cell;
+
+    use proptest::prelude::*;
+    use proptest::sample::Index;
+    use proptest::test_runner::{Config, TestRunner};
+
+    use crate::shared_tests::corpus::for_each_record;
+
+    let mut wires: Vec<Vec<u8>> = vec![wire()];
+    for tag in ["otlp-logs", "otlp-events"] {
+        for_each_record(tag, |r| {
+            wires.push(logs_wire(std::str::from_utf8(r.bytes).unwrap()));
+        });
+    }
+    for_each_record("otlp-logs-yaml", |r| {
+        let text = std::str::from_utf8(r.bytes).unwrap();
+        let json: serde_json::Value = serde_saphyr::from_str(text).unwrap();
+        wires.push(logs_wire(&json.to_string()));
+    });
+    assert!(wires.len() > 20, "{} exports", wires.len());
+    let parsers = [
+        "logs.v1.LogRecord",
+        "resource.v1.Resource",
+        "common.v1.InstrumentationScope",
+    ]
+    .map(otlp);
+    let logs = otlp_pool()
+        .get_message_by_name("opentelemetry.proto.logs.v1.LogsData")
+        .unwrap();
+    for wire in &wires {
+        let want = by_decoding(wire, &parsers);
+        assert!(want.is_ok());
+        for order in [Order::FirstUp, Order::LastDown] {
+            let input = respell(&logs, wire, order, &mut || 0).concat();
+            assert_eq!(by_framing(&input, &parsers), want, "{order:?}");
+        }
+    }
+
+    // A record at `depth` under the export, holding arrays or groups in one
+    // another, and groups beside a resource.
+    let export = |record: &[u8]| {
+        [2, 2, 1].iter().fold(record.to_vec(), |inner, &number| {
+            let mut out = Vec::new();
+            field(number, &inner, &mut out);
+            out
+        })
+    };
+    let arrays = |depth: usize| {
+        (4..depth).rev().fold(Vec::new(), |inner, at| {
+            let mut out = Vec::new();
+            field(if at % 2 == 0 { 5 } else { 1 }, &inner, &mut out);
+            out
+        })
+    };
+    let groups = |levels: usize| [[0xe3, 3].repeat(levels), [0xe4, 3].repeat(levels)].concat();
+    for (depth, reads) in [(64, true), (65, true), (100, true), (101, false)] {
+        let mut body = Vec::new();
+        field(5, &arrays(depth), &mut body);
+        for input in [export(&body), export(&groups(depth - 3))] {
+            let want = by_decoding(&input, &parsers);
+            assert_eq!(want.is_ok(), reads, "{depth} deep");
+            assert_eq!(by_framing(&input, &parsers), want, "{depth} deep");
+        }
+        let beside = [groups(depth), export(b"")].concat();
+        let want = by_decoding(&beside, &parsers);
+        assert_eq!(want.is_ok(), depth == 64, "{depth} groups beside");
+        assert_eq!(by_framing(&beside, &parsers), want, "{depth} groups beside");
+    }
+    // The last URL written is the one held, and an empty one is none.
+    let mut url = Vec::new();
+    field(3, b"https://example.com/s", &mut url);
+    let urls = [url, vec![0x1a, 0]].concat();
+    let mut scope = Vec::new();
+    field(2, &[&[0x12, 0][..], &urls].concat(), &mut scope);
+    let mut input = Vec::new();
+    field(1, &[&scope[..], &urls].concat(), &mut input);
+    assert_eq!(by_framing(&input, &parsers), by_decoding(&input, &parsers));
+    let framed = frames(&FramingConfig::OtlpProtobuf, &input).unwrap();
+    assert!(framed.len() == 1 && framed[0].context.is_empty());
+
+    wires.retain(|wire| !wire.is_empty());
+    let (read, refused) = (Cell::new(0), Cell::new(0));
+    let made = (
+        any::<Index>(),
+        prop_oneof![Just(Order::FirstUp), Just(Order::LastDown)],
+        prop::collection::vec(0_u8..32, 1..200),
+        prop::collection::vec((any::<Index>(), any::<u8>()), 0..3),
+        prop::option::weighted(0.1, any::<Index>()),
+    );
+    TestRunner::new(Config::with_cases(2048))
+        .run(&made, |(pick, order, rolls, changed, end)| {
+            let mut rolls = rolls.into_iter().cycle();
+            let mut roll = || rolls.next().unwrap();
+            let mut input = respell(&logs, pick.get(&wires), order, &mut roll).concat();
+            let whole = changed.is_empty() && end.is_none();
+            for (at, byte) in changed {
+                let at = at.index(input.len());
+                input[at] = byte;
+            }
+            if let Some(end) = end {
+                input.truncate(end.index(input.len()));
+            }
+            let want = by_decoding(&input, &parsers);
+            // Both sides count with one scan, so it could refuse what it should read unseen.
+            prop_assert!(!whole || want.is_ok(), "{want:?}");
+            let seen = if want.is_ok() { &read } else { &refused };
+            seen.set(seen.get() + 1);
+            prop_assert_eq!(by_framing(&input, &parsers), want);
+            Ok(())
+        })
+        .unwrap();
+    let (read, refused) = (read.get(), refused.get());
+    assert!(
+        read > 200 && refused > 200,
+        "{read} read, {refused} refused"
+    );
 }
 
 /// An OTLP export built from the OTLP example's records, with unknown
@@ -386,50 +725,6 @@ fn an_otlp_export_with_unknown_fields_frames_by_its_wire_count() {
 
     use proptest::prelude::*;
     use proptest::test_runner::{Config, TestRunner};
-
-    /// `v` as a protobuf varint.
-    fn varint(mut v: u64, out: &mut Vec<u8>) {
-        while v >= 0x80 {
-            out.push(u8::try_from(v & 0x7f).unwrap() | 0x80);
-            v >>= 7;
-        }
-        out.push(u8::try_from(v).unwrap());
-    }
-
-    /// `body` as the length-delimited field `number`.
-    fn field(number: u64, body: &[u8], out: &mut Vec<u8>) {
-        varint((number << 3) | 2, out);
-        varint(u64::try_from(body.len()).unwrap(), out);
-        out.extend_from_slice(body);
-    }
-
-    /// An unknown field by `kind`: a varint, fixed64, bytes or fixed32, or a
-    /// group holding up to `depth` more levels, empty at the last.
-    fn unknown(kind: u8, depth: u8, out: &mut Vec<u8>) {
-        let number = 50 + u64::from(kind % 40);
-        match kind % 5 {
-            0 => {
-                varint(number << 3, out);
-                varint(300, out);
-            }
-            1 => {
-                varint((number << 3) | 1, out);
-                out.extend_from_slice(&[7; 8]);
-            }
-            2 => field(number, b"\x08\x01junk", out),
-            3 => {
-                varint((number << 3) | 5, out);
-                out.extend_from_slice(&[7; 4]);
-            }
-            _ => {
-                varint((number << 3) | 3, out);
-                if depth > 0 {
-                    unknown(kind / 5, depth - 1, out);
-                }
-                varint((number << 3) | 4, out);
-            }
-        }
-    }
 
     let example = crate::shared_tests::corpus::file_bytes("otlp-examples", "examples/logs.json");
     let json = String::from_utf8(example).unwrap();

@@ -97,14 +97,14 @@ impl Lit {
 /// `SCORE_MAX`: up when it turned a line away, down when it didn't. Off
 /// at zero, and then one line in [`PROBE_EVERY`] of the pattern's own runs it
 /// anyway so it comes back on once it rejects again.
-struct Score {
+pub(super) struct Score {
     paying: AtomicI32,
     /// Lines seen while off, to find the probe line.
     off_lines: AtomicU32,
 }
 
 impl Score {
-    const fn new() -> Self {
+    pub(super) const fn new() -> Self {
         Self {
             paying: AtomicI32::new(SCORE_MAX),
             off_lines: AtomicU32::new(0),
@@ -113,7 +113,7 @@ impl Score {
 
     /// The score when this line runs the test: while it pays, and on one
     /// probe line in [`PROBE_EVERY`] after.
-    fn due(&self) -> Option<i32> {
+    pub(super) fn due(&self) -> Option<i32> {
         let now = self.paying.load(Ordering::Relaxed);
         if now > 0 {
             return Some(now);
@@ -127,7 +127,7 @@ impl Score {
 
     /// Score a line the test ran on from `now`: a reject earns `gain`, and a
     /// line it didn't turn away costs `cost`.
-    fn record(&self, now: i32, rejected: bool) {
+    pub(super) fn record(&self, now: i32, rejected: bool) {
         self.score(now, rejected, SCORE_HIT, 1);
     }
 
@@ -310,12 +310,13 @@ impl Needs {
         };
         self.table_score.due().is_some_and(|now| {
             let (refused, walked) = tables.refuses(h);
-            self.table_score.score(
-                now,
-                refused,
-                TABLE_SAVES,
-                i32::try_from(walked).unwrap_or(0),
-            );
+            // The engine reads what a refusal walked too, so only a line let through cost the walk.
+            let cost = if refused {
+                0
+            } else {
+                i32::try_from(walked).unwrap_or(0)
+            };
+            self.table_score.score(now, refused, TABLE_SAVES, cost);
             refused
         })
     }
@@ -352,8 +353,7 @@ impl Needs {
     }
 
     /// Whether `h` holds every literal in order and ends as a match does.
-    /// Scores nothing, for a test.
-    #[cfg(test)]
+    /// Scores nothing, so the lines before `h` change nothing.
     pub(super) fn holds(&self, h: &[u8]) -> bool {
         self.suffix.as_ref().is_none_or(|s| h.ends_with(s)) && self.chain_holds(h)
     }
@@ -483,7 +483,6 @@ impl Needs {
     }
 
     /// Whether every literal is found in order.
-    #[cfg(test)]
     fn chain_holds(&self, h: &[u8]) -> bool {
         self.walk(h).is_ok()
     }

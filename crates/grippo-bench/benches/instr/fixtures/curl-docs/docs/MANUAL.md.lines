@@ -1,0 +1,95 @@
+curl https://www.example.com/
+curl ftp://ftp.example.com/README
+curl http://www.example.com:8000/
+curl ftp://ftp.example.com/
+curl dict://dict.example.com/m:curl
+curl dict://dict.example.com/d:curl
+curl ftp://ftp.example.com/ https://www.example.com:8000/
+curl ftps://files.are.example.com/secrets.txt
+curl --ssl-reqd ftp://files.are.example.com/secrets.txt
+curl -u username sftp://example.com/etc/issue
+curl -u username: --key ~/.ssh/id_rsa scp://example.com/~/file.txt
+curl -u username: --key ~/.ssh/id_rsa --pass private_key_password
+curl "http://[2001:1890:1112:1::20]/"
+curl -o thatpage.html https://www.example.com/
+curl -O https://www.example.com/index.html
+curl -O www.haxx.se/index.html -O curl.se/download.html
+curl ftp://name:passwd@ftp.server.example:port/full/path/to/file
+curl -u name:passwd ftp://ftp.server.example:port/full/path/to/file
+curl https://name:passwd@http.server.example/full/path/to/file
+curl -u name:passwd https://http.server.example/full/path/to/file
+curl -x my-proxy:888 ftp://ftp.example.com/README
+curl -u user:passwd -x my-proxy:888 https://www.example.com/
+curl -U user:passwd -x my-proxy:888 https://www.example.com/
+curl --noproxy example.com -x my-proxy:888 https://www.example.com/
+curl -u "username@ftp.server.example Proxy-Username:Remote-Pass"
+curl -L https://apt.example.org/llvm-snapshot.gpg.key | sudo tee
+curl -r 0-99 https://www.example.com/
+curl -r -500 https://www.example.com/
+curl -r 0-99 ftp://www.example.com/README
+curl -T - ftp://ftp.example.com/myfile
+curl -T uploadfile -u user:passwd ftp://ftp.example.com/myfile
+curl -T uploadfile -u user:passwd ftp://ftp.example.com/
+curl -T localfile -a ftp://ftp.example.com/remotefile
+curl --proxytunnel -x proxy:port -T localfile ftp.example.com
+curl -T - https://www.example.com/myfile
+curl -v ftp://ftp.example.com/
+curl --trace my-trace.txt www.haxx.se
+curl --dump-header headers.txt curl.se
+curl -d "name=Rafael%20Sagula&phone=3320780" https://www.example.com/guest.cgi
+curl --data-urlencode "name=Rafael Sagula&phone=3320780"
+curl -d "user=foobar&pass=12345&id=blablabla&ding=submit"
+curl -F "coolfiles=@fil1.gif;type=image/gif,fil2.txt,fil3.html"
+curl -F "file=@cooltext.txt" -F "yourname=Daniel"
+curl -F "pictures=@dog.gif,cat.gif" $URL
+curl -F "docpicture=@dog.gif" -F "catpicture=@cat.gif" $URL
+curl -e www.example.org https://www.example.com/
+curl -A 'Mozilla/3.0 (Win95; I)' https://www.bank.example.com/
+curl -b "name=Daniel" www.example.com
+curl --dump-header headers www.example.com
+curl -b headers.txt www.example.com
+curl -c cookies.txt www.example.com
+curl -L -b empty.txt www.example.com
+curl -b cookies.txt -c cookies.txt www.example.com
+curl -Y 3000 -y 60 www.far-away.example.com
+curl -m 1800 -Y 3000 -y 60 www.far-away.example.com
+curl --limit-rate 10K www.far-away.example.com
+curl --limit-rate 10240 www.far-away.example.com
+curl -T upload --limit-rate 1M ftp://uploads.example.com
+curl -q www.example.org
+curl -H "X-you-and-me: yes" love.example.com
+curl -H "Host:" server.example.com
+curl ftp://user:passwd@my.example.com/README
+curl ftp://user:passwd@my.example.com//README
+curl -u $USER sftp://home.example.com/~/.bashrc
+curl ftp.example.com
+curl -P - ftp.example.com
+curl -P le0 ftp.example.com
+curl -P 192.168.0.10 ftp.example.com
+curl --interface eth0:1 https://www.example.com/
+curl --interface 192.168.1.10 https://www.example.com/
+curl https://secure.example.com
+curl -E /path/to/cert.pem:password https://secure.example.com/
+curl --tlv1.0 https://secure.example.com/
+curl -C - -o file ftp://ftp.example.com/path/file
+curl -C - -T file ftp://ftp.example.com/path/file
+curl -C - -o file https://www.example.com/
+curl -z local.html https://remote.example.com/remote.html
+curl -z -local.html https://remote.example.com/remote.html
+curl -z "Jan 12 2012" https://remote.example.com/remote.html
+curl dict://dict.org/m:curl
+curl dict://dict.org/d:heisenbug:jargon
+curl dict://dict.org/d:daniel:gcide
+curl dict://dict.org/find:curl
+curl dict://dict.org/show:db
+curl dict://dict.org/show:strat
+curl -B "ldap://ldap.example.com/o=frontec??sub?mail=*sth.example.com"
+curl -u user:passwd "ldap://ldap.example.com/o=frontec??sub?mail=*"
+curl "ldap://user:passwd@ldap.example.com/o=frontec??sub?mail=*"
+curl --ntlm "ldap://user:passwd@ldap.example.com/o=frontec??sub?mail=*"
+curl -w 'We downloaded %{size_download} bytes\n' www.example.com
+curl --krb private ftp://krb4site.example.com -u username:fakepwd
+curl telnet://remote.example.com
+curl -tTTYPE=vt100 telnet://remote.example.com
+curl -O https://example.com/file.txt ftp://example.com/moo.exe -o moo.jpg
+curl -T local1 ftp://example.com/moo.exe -T local2 ftp://example.com/moo2.txt

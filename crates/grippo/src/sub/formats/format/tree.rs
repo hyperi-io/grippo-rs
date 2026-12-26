@@ -16,7 +16,11 @@
 //! and the name bytes a record writes. A document that fails anywhere leaves
 //! the sink as it was.
 
+#[cfg(any(feature = "format-msgpack", feature = "format-protobuf"))]
+use std::borrow::Cow;
+
 use super::NameBudget;
+use crate::sub::core::escape::push_quoted_lossy;
 use crate::sub::core::number::{Number, NumberText, number_from_hint};
 use crate::sub::core::path::first_key;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Scope, SinkMark};
@@ -38,6 +42,8 @@ pub fn each_scalar<T>(items: &[T], scalar: impl Fn(&T) -> bool) -> bool {
 /// list at the root, which writes no field.
 pub struct Tree<'s, 'a> {
     out: &'s mut dyn FieldSink<'a>,
+    /// The document walked, which an error's offset counts from.
+    pub input: &'s [u8],
     mark: SinkMark,
     /// Containers open, the root counted.
     depth: usize,
@@ -89,12 +95,12 @@ impl<'b> Text<'b> {
             .and_then(|rest| rest.strip_suffix("\"]"))
             .and_then(|_| name.get(1..name.len() - 1));
         match quoted {
-            // `key_part` writes a control byte as `\u00xx`, where `json_string` writes `\n` and the like.
+            // `key_part` writes a control byte as `\u00xx`, where a JSON string has `\n` and the like.
             Some(key) if key.contains('\\') => {
-                json_string(self.buf, first_key(name).0.as_bytes());
+                push_quoted_lossy(self.buf, first_key(name).0.as_bytes());
             }
             Some(key) => self.buf.extend_from_slice(key.as_bytes()),
-            None => json_string(self.buf, name.as_bytes()),
+            None => push_quoted_lossy(self.buf, name.as_bytes()),
         }
         self.buf.push(b':');
     }
@@ -111,7 +117,7 @@ impl<'b> Text<'b> {
             }
             _ => match number_from_hint(bytes, hint) {
                 Some(number) => self.buf.extend_from_slice(self.numbers.write(number)),
-                None => json_string(self.buf, bytes),
+                None => push_quoted_lossy(self.buf, bytes),
             },
         }
     }
@@ -189,23 +195,6 @@ impl<'b> Text<'b> {
     }
 }
 
-/// `bytes` as a JSON string, invalid UTF-8 replaced.
-fn json_string(out: &mut Vec<u8>, bytes: &[u8]) {
-    let escapes = bytes.iter().fold(0_u8, |seen, &b| {
-        seen | u8::from(b < 0x20) | u8::from(b == b'"') | u8::from(b == b'\\')
-    });
-    if escapes == 0 && std::str::from_utf8(bytes).is_ok() {
-        out.reserve(bytes.len() + 2);
-        out.push(b'"');
-        out.extend_from_slice(bytes);
-        out.push(b'"');
-        return;
-    }
-    let text = String::from_utf8_lossy(bytes);
-    serde_json::to_writer(&mut *out, &*text)
-        .unwrap_or_else(|_| unreachable!("invariant: a str is always JSON"));
-}
-
 /// The sink of a walk that writes text, which gets no field.
 struct Discard;
 
@@ -224,25 +213,44 @@ impl<'a> FieldSink<'a> for Discard {
 }
 
 impl<'s, 'a> Tree<'s, 'a> {
-    /// A walk into `out` for a document of `len` bytes.
-    pub fn new(out: &'s mut dyn FieldSink<'a>, len: usize) -> Self {
+    /// A walk of `input` into `out`.
+    pub fn new(out: &'s mut dyn FieldSink<'a>, input: &'s [u8]) -> Self {
         let mark = out.mark();
         Self {
             out,
+            input,
             mark,
             depth: 0,
             prefix: 0,
-            names: NameBudget::new(len),
+            names: NameBudget::new(input.len()),
             text: None,
         }
     }
 
+    /// The binary value `bytes` as a field holds it. The text of a list or map holds no raw bytes,
+    /// so there one that isn't UTF-8 is base64, as protobuf's JSON mapping writes it.
+    #[cfg(any(feature = "format-msgpack", feature = "format-protobuf"))]
+    pub fn binary<'b>(&self, bytes: &'b [u8]) -> Cow<'b, [u8]> {
+        use base64::Engine as _;
+        if self.text.is_none() || std::str::from_utf8(bytes).is_ok() {
+            return Cow::Borrowed(bytes);
+        }
+        let text = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Cow::Owned(text.into_bytes())
+    }
+
     /// `name`, charged to the name budget with the prefix it sits under.
-    const fn charged<'n>(&mut self, name: Option<&'n str>) -> Result<Option<&'n str>, ParseError> {
+    fn charged<'n>(&mut self, name: Option<&'n str>) -> Result<Option<&'n str>, ParseError> {
         match name {
-            Some(name) if !self.names.charge(self.prefix + name.len()) => Err(ParseError::Limit {
-                what: "field names longer in total than the document allows",
-            }),
+            Some(name)
+                if !self
+                    .names
+                    .charge(self.prefix + NameBudget::width(self.prefix, name)) =>
+            {
+                Err(ParseError::Limit {
+                    what: "field names longer in total than the document allows",
+                })
+            }
             _ => Ok(name),
         }
     }
@@ -275,6 +283,25 @@ impl<'s, 'a> Tree<'s, 'a> {
             self.out.number(name, number);
         }
         Ok(())
+    }
+
+    /// Write `f` under `name`: a number, or an infinity or NaN as its text.
+    ///
+    /// # Errors
+    ///
+    /// [`ParseError::Limit`] past the name budget.
+    #[cfg(any(
+        feature = "format-yaml",
+        feature = "format-msgpack",
+        feature = "format-protobuf"
+    ))]
+    pub fn float(&mut self, name: Option<&str>, f: f64) -> Result<(), ParseError> {
+        if f.is_finite() {
+            self.number(name, Number::Float(f))
+        } else {
+            let text = f.to_string().into_bytes();
+            self.scalar(name, FieldValue::owned(text, Hint::Text))
+        }
     }
 
     /// Write the 64-bit integer `number` under `name`: a number, and in the
@@ -397,9 +424,11 @@ impl<'s, 'a> Tree<'s, 'a> {
         body: impl FnOnce(&mut Self) -> Result<(), ParseError>,
     ) -> Result<(), ParseError> {
         self.deeper(|tree| {
+            let prefix = tree.prefix;
             let outer = tree.enter_map(name);
             let result = body(tree);
             tree.leave_map(name, outer);
+            tree.prefix = prefix;
             result
         })
     }
@@ -412,7 +441,7 @@ impl<'s, 'a> Tree<'s, 'a> {
         }
         if let Some(name) = name {
             self.out.push_scope(name, Scope::First);
-            self.prefix += name.len() + 1;
+            self.prefix += NameBudget::width(self.prefix, name) + 1;
         }
         None
     }
@@ -421,9 +450,8 @@ impl<'s, 'a> Tree<'s, 'a> {
     fn leave_map(&mut self, name: Option<&str>, outer: Option<Open>) {
         if let (Some(text), Some(outer)) = (&mut self.text, outer) {
             text.close(outer, b'}');
-        } else if let Some(name) = name {
+        } else if name.is_some() {
             self.out.pop_scope();
-            self.prefix -= name.len() + 1;
         }
     }
 
@@ -460,7 +488,7 @@ impl<'s, 'a> Tree<'s, 'a> {
         body: impl for<'t> FnOnce(&mut Tree<'t, 'a>) -> Result<(), ParseError>,
     ) -> Result<(), ParseError> {
         self.charged(Some(name))?;
-        let (depth, names) = (self.depth, self.names);
+        let (input, depth, names) = (self.input, self.depth, self.names);
         let mut body = Some(body);
         let mut result = Ok(());
         self.out
@@ -471,6 +499,7 @@ impl<'s, 'a> Tree<'s, 'a> {
                 let mut discard = Discard;
                 let mut tree = Tree {
                     out: &mut discard,
+                    input,
                     mark: SinkMark(0),
                     depth,
                     prefix: 0,

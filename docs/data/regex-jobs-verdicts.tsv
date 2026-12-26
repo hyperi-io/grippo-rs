@@ -1,0 +1,908 @@
+set	lang	verdict	pattern
+strip colour codes	python	y	\033\[[0-9;]*m
+strip colour codes	python	y	(\x1b[^m]+m)
+strip colour codes	python	y	\x1b\[([\d;:]*)m
+strip colour codes	python	y	\033\[[0-?]*[ -/]*[@-~]
+strip colour codes	python	y	\x1b\[(.*?)([@-~])
+strip colour codes	python	y	(\x9B|\x1B\[)[0-?]*[ -/]*[@-~]
+strip colour codes	python	n	\x1b\[<(\d+);(-?\d+);(-?\d+)([Mm])
+strip colour codes	python	y	\x1b\[[0-9;]*m
+strip colour codes	javascript	y	^\x1b\[38;5;(\d+)m
+strip colour codes	python	y	\n(?:\x1b[0-?])|\n(?:\x1b\](.*?)\x1b\\)|\n(?:\x1b([(@-Z\\-_]|\[[0-?]*[ -/]*[@-~]))\n
+strip colour codes	python	y	\x1b\[[\d;:]*m
+strip colour codes	javascript	y	^\x1b\[((?:\d{1,3};?)+|)m
+strip colour codes	javascript	y	^\x1b\[48;5;(\d+)m
+strip colour codes	javascript	y	^(?:\u{1B}\[[0-9:;]*m|\u{1B}\]8;[^\u{0}-\u{1F};\u{7F}]*;[^\u{0}-\u{1F}\u{7F}]*(?:\u{7}|\u{1B}\\))$
+strip colour codes	javascript	y	\x1B\[\d+m
+strip colour codes	python	y	\x1b\[[\d;]+m
+strip colour codes	python	y	\x1b\[[^m]+m
+strip colour codes	python	y	(\x1b\[[0-9;]*m)
+strip colour codes	javascript	y	^\x1b\[[34]8;2;\d+;\d+;\d+m
+white space clean-up	javascript	y	[ \t\n\f\r]+$
+white space clean-up	javascript	n	\n
+white space clean-up	javascript	y	^\t+
+white space clean-up	javascript	y	 +
+white space clean-up	javascript	n	\r?\n
+white space clean-up	javascript	y	\s+
+white space clean-up	javascript	y	^\s+
+white space clean-up	javascript	y	\s+$
+white space clean-up	javascript	y	^ +$
+white space clean-up	python	y	[\n\r\t ]+
+white space clean-up	python	y	[ \n]*$
+white space clean-up	javascript	y	\n{3,}
+white space clean-up	javascript	y	^\s+$
+white space clean-up	javascript	n	\r\n
+white space clean-up	javascript	y	^ +
+white space clean-up	javascript	y	[\t\n\r ]+
+white space clean-up	python	y	\s+
+white space clean-up	javascript	y	[ \t]+$
+white space clean-up	python	y	 +
+white space clean-up	javascript	y	\s*$
+white space clean-up	python	y	\s{2,}
+white space clean-up	python	y	\n{2,}
+white space clean-up	python	y	\r?\n$
+white space clean-up	javascript	y	[ ]+
+white space clean-up	python	y	(\t+)
+white space clean-up	python	y	^\s*
+white space clean-up	python	y	[ \t]+
+white space clean-up	python	y	[ \t\n\r\f\v]+
+white space clean-up	javascript	y	^\n+
+white space clean-up	rust	y	[\r\n]+
+white space clean-up	python	y	^[ \t]+
+white space clean-up	python	y	^\s*$
+white space clean-up	javascript	y	^\s*$
+white space clean-up	javascript	y	[\r\n]+
+white space clean-up	javascript	y	^(?<indentation>[ ]*)
+white space clean-up	javascript	y	\n+
+white space clean-up	python	y	[\r\n]+
+white space clean-up	javascript	y	\s{2,}
+white space clean-up	javascript	y	^[ \t]+$
+white space clean-up	python	y	^[ \t]+$
+identifier check	python	y	^[A-Za-z_][A-Za-z0-9_]*$
+identifier check	python	y	^[a-zA-Z_][a-zA-Z0-9_]{0,127}$
+identifier check	python	y	^[a-zA-Z0-9._-]+$
+identifier check	javascript	y	^[a-z0-9-]+$
+identifier check	python	y	^[A-Za-z0-9._-]{1,64}$
+identifier check	javascript	y	^[a-z_][a-z0-9_$]*$
+identifier check	python	y	[a-zA-Z_][a-zA-Z0-9_]*$
+identifier check	python	y	^[a-zA-Z0-9.\-_]{1,255}$
+identifier check	python	y	[^a-z0-9]+
+identifier check	python	y	[^A-Za-z0-9.]+
+identifier check	python	y	^[a-zA-Z0-9_]+$
+identifier check	python	y	^[a-zA-Z0-9_\.\-]*$
+identifier check	python	y	^[A-Za-z0-9_-]{2,64}$
+identifier check	python	y	[a-z0-9_]+
+identifier check	rust	y	^[a-zA-Z0-9_\-]+$
+identifier check	javascript	y	^[A-Za-z0-9]{27}$
+identifier check	python	y	^[a-zA-Z_][a-zA-Z0-9_]*$
+identifier check	python	y	^[a-zA-Z0-9_\-]{1,}$
+identifier check	javascript	y	^[A-Za-z0-9._-]+$
+identifier check	python	y	[^a-z0-9-]+
+identifier check	python	y	[^a-zA-Z0-9]+
+identifier check	python	y	^[A-Za-z_][A-Za-z_0-9]*$
+identifier check	python	y	^[A-Za-z0-9_-]{1,64}$
+identifier check	python	y	[a-zA-Z0-9_-]+
+identifier check	python	y	[a-z0-9]+
+identifier check	python	y	[_a-z][_a-z0-9]*
+identifier check	python	y	^[a-zA-Z0-9_-]+$
+identifier check	python	y	^[a-zA-Z0-9\_-]{1,80}$
+identifier check	javascript	y	^[a-zA-Z0-9_-]{1,64}$
+identifier check	python	y	[A-Za-z0-9_.-]{1,64}
+identifier check	python	y	^[a-zA-Z0-9_\-]*$
+identifier check	python	y	^[a-z_][a-z0-9_]*$
+identifier check	javascript	y	^[a-zA-Z0-9_-]{21}$
+identifier check	python	y	^[a-zA-Z0-9_.-]+$
+identifier check	python	y	^[A-Za-z0-9_.]+$
+identifier check	javascript	y	^[a-zA-Z0-9_-]+$
+identifier check	javascript	y	^[a-zA-Z0-9]+$
+identifier check	python	y	[A-Za-z0-9_.\-]+
+identifier check	python	y	[\w-]+
+identifier check	python	y	[^A-Z0-9]+
+split names into words	javascript	y	([A-Z])
+split names into words	python	y	[A-Z]?[a-z]+|[A-Z]+(?=[A-Z]|$)|\d+
+split names into words	python	y	(?<!^)(?=[A-Z])
+split names into words	python	y	[-_\s]
+split names into words	javascript	y	[A-Z]
+split names into words	python	y	([a-z0-9])([A-Z])
+split names into words	python	y	([A-Z])
+split names into words	javascript	y	[ _]
+split names into words	python	y	((?<=[a-z])[A-Z]|(?!^)[A-Z](?=[a-z]))
+split names into words	python	y	([a-z])([A-Z])
+split names into words	javascript	y	([A-Z]+)([A-Z][a-z0-9]+)
+split names into words	python	y	([a-z\d])([A-Z])
+split names into words	python	y	(?<!^)(?<=[a-z0-9])(?=[A-Z])
+split names into words	javascript	y	([a-z0-9])([A-Z])
+split names into words	python	y	((?<=[a-z0-9])[A-Z]|(?!^)[A-Z](?=[a-z]))
+split names into words	python	y	([A-Z]+)([A-Z][a-z])
+split names into words	python	y	(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])
+split names into words	python	y	[-_ ]+
+split names into words	javascript	y	([a-z])([A-Z])
+split names into words	javascript	y	[\s_-]+
+split names into words	javascript	y	[-_\s]
+split names into words	javascript	y	([a-z\d])([A-Z])
+split names into words	python	y	[A-Z]
+split names into words	javascript	y	([a-z])([A-Z0-9])
+split names into words	python	y	[_-]
+split names into words	javascript	y	[-_]
+split names into words	python	y	[-_]
+split names into words	python	y	([a-z]|[A-Z0-9]+)(?=[A-Z])
+split names into words	python	y	[\s_-]+
+split names into words	javascript	y	([a-z\d])([A-Z]+)
+split names into words	javascript	y	[_\s]+
+split names into words	python	y	[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z0-9]+|[A-Z]+
+split names into words	python	y	[_ ]
+version number	javascript	y	^(\d+)\.(\d+)\.(\d+)(-(.+))?$
+version number	python	y	^v(\d+)\.(\d+)\.(\d+)$
+version number	python	y	\d+\.\d+\.\d+
+version number	python	y	^(?P<major>0|[1-9]\d*)\.(?P<minor>x|0|[1-9]\d*)(\.(?P<patch>x|0|[1-9x]\d*))?(?:-(?P<pre_release>(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?P<build>[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$
+version number	python	y	^(\d+)\.(\d+)\.\d+
+version number	python	y	^(?P<version>\d+\.\d+\.\d+)\.dev(?P<dev_id>\d+)$
+version number	python	y	^\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?(\+[a-zA-Z0-9.]+)?$
+version number	python	y	^(?P<version>v?((?:\d+)(?:\.[0-9a-z\.]+))) (?P<desc>.+)
+version number	python	n	^(?P<publisher>[^/]+)/(?P<model>[^@]+)(?:@(?P<version>.+))?$
+version number	javascript	y	^(?:v)?(?<version>(?<major>0|[1-9]\d*)\.(?<minor>0|[1-9]\d*)\.(?<patch>0|[1-9]\d*))(?:-(?<prerelease>(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?<build>[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$
+version number	javascript	y	(samsungbrowser|tizen|roku|konqueror|icab|crios|opera|ucbrowser|chatgptbrowser|chrome|safari|firefox|camino|msie|trident(?=\/))\/?\s*(\.?\d+(\.\d+)*)
+version number	python	y	(Postgre[^\s]*)?\s*(?P<major>[0-9]+)\.?((?P<minor>[0-9]+)\.?)?(?P<micro>[0-9]+)?(?P<releaselevel>[a-z]+)?(?P<serial>[0-9]+)?
+version number	javascript	y	\d+(?:\.\d+)*
+version number	python	y	^(\d+)\.(\d+)\.(\d+)(-[a-z0-9]+(\.[a-z0-9-]+)*)?(\+[a-z0-9]+(\.[a-z0-9-]+)*)?$
+version number	python	y	^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$
+version number	python	y	version ([\d\.]+)
+version number	python	n	^projects\/(?P<project>[\w-]+)\/locations\/(?P<location>[\w-]+)(\/metadataStores\/(?P<store>[\w-]+))?\/[\w-]+\/(?P<id>[\w-]+)(?P<version>@[\w-]+)?$
+version number	python	y	(?P<major>\d+).(?P<minor>\d+).(?P<patch>\d+)(?P<rest>.*)
+version number	python	y	deno (\d+)\.(\d+)\.(\d+)
+version number	python	y	(\d+\.\d+)\.\d+(.*)
+version number	javascript	y	^(?<op><|>|=|==|<=|>=|~|\^|~>)?\s*(?:v)?(?<version>(?<major>x|X|\*|0|[1-9]\d*)(?:\.(?<minor>x|X|\*|0|[1-9]\d*))?(?:\.(?<patch>x|X|\*|0|[1-9]\d*))?)(?:-(?<prerelease>(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+(?<build>[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$
+version number	python	y	^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<micro>\d+)((?P<releaselevel>[A-z]+)(?P<serial>\d+))?$
+version number	python	y	^\d+\.\d+\.\d+(\.post\d+)?$
+version number	python	y	\n    ^\n    (?P<major>\d+)            # major\n    (?:\.(?P<minor>\d+))?     # optional minor\n    (?:\.(?P<micro>\d+))?     # optional micro\n    $\n    
+version number	python	y	\n    ^\n    (?P<major>\d+)               # major\n    (?:\.(?P<minor>\d+))?        # optional minor\n    (?:\.(?P<micro>\d+))?        # optional micro\n    (?:(?P<pre_type>a|b|rc)(?P<pre_num>\d+))?  # optional pre-release suffix\n    $\n    
+version number	python	y	(?P<region>[\w]+)\-docker\.pkg\.dev\/vertex\-ai\/prediction\/(?P<framework>[\w]+)\-(?P<accelerator>[\w]+)\.(?P<version>[\d-]+):latest
+version number	python	n	^publishers/(?P<publisher>[^/]+)/models/(?P<model>[^@]+)@(?P<version>[^@]+)$
+version number	python	y	darwin-(\d+)\.(\d+)\.(\d+)-(.*)
+version number	python	y	^(?P<op>!=|==)?\s*v?(?P<version>(\d+)(?:\.(\d+))?(?:\.(\d+))?)(?:\.\*)+$
+version number	python	y	([0-9]+(\.[0-9]+)+)
+version number	python	y	^\d+(\.\d+)*$
+version number	python	y	GIT_TAG tags/v(\d+\.\d+\.\d+)
+version number	python	y	(\d+)\.(\d+)\.(\d+)(.*)
+version number	python	y	v([0-9]+)\.([0-9]+)r([0-9]+) Build ([0-9]+)
+version number	python	y	^\s*\n    v?\n    (?:\n        (?:(?P<epoch>[0-9]+)!)?                           # epoch\n        (?P<release>[0-9]+(?:\.[0-9]+)*)                  # release segment\n        (?P<pre>                                          # pre-release\n            [-_\.]?\n            (?P<pre_l>alpha|a|beta|b|preview|pre|c|rc)\n            [-_\.]?\n            (?P<pre_n>[0-9]+)?\n        )?\n        (?P<post>                                         # post release\n            (?:-(?P<post_n1>[0-9]+))\n            |\n            (?:\n                [-_\.]?\n                (?P<post_l>post|rev|r)\n                [-_\.]?\n                (?P<post_n2>[0-9]+)?\n            )\n        )?\n        (?P<dev>                                          # dev release\n            [-_\.]?\n            (?P<dev_l>dev)\n            [-_\.]?\n            (?P<dev_n>[0-9]+)?\n        )?\n    )\n    (?:\+(?P<local>[a-z0-9]+(?:[-_\.][a-z0-9]+)*))?       # local version\n\s*$
+version number	python	n	\b(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b
+version number	python	y	(?P<major>[0-9]+)\.(?P<minor>[0-9]+)
+version number	python	y	^v?\d+\.\d+\.\d+(\+\S*)?$
+version number	python	y	^v\d+\.\d+\.\d+$
+version number	python	y	(\d+)\.(\d+)\.(\d+)
+size such as 10MB	python	y	^(\d+\.?\d*)\s*([kKMGTPEZY]?i?)B?$
+size such as 10MB	python	y	^\s*([+-]?(\d+(\.\d*)?|\.\d+)(e[+-]?\d+)?)\s*([kmgtpezy]?i?b)\s*$
+size such as 10MB	javascript	y	^((-|\+)?(\d+(?:\.\d+)?)) *(kb|mb|gb|tb|pb)$
+size such as 10MB	python	n	^\n    (\d\d?)            # day\n       (?:\s+|[-\/])\n    (\w+)              # month\n        (?:\s+|[-\/])\n    (\d+)              # year\n    (?:\n          (?:\s+|:)    # separator before clock\n       (\d\d?):(\d\d)  # hour:min\n       (?::(\d\d))?    # optional seconds\n    )?                 # optional clock\n       \s*\n    (?:\n       ([-+]?\d{2,4}|(?![APap][Mm]\b)[A-Za-z]+) # timezone\n       \s*\n    )?\n    (?:\n       \(\w+\)         # ASCII representation of timezone in parens.\n       \s*\n    )?$
+size such as 10MB	python	y	.*=\s*([\d]+) kB
+size such as 10MB	python	n	, bitrate: *([\d.]+) kb/s
+size such as 10MB	python	y	rss:([\d\.]+)(kb|MB)
+size such as 10MB	python	y	Node \d+ MemTotal:\s+(?P<size_kb>\d+) kB
+size such as 10MB	python	y	([e\+\-\.\d]+)\s*([kmgtpezy])?(i)?(b)
+size such as 10MB	python	y	([0-9]+)(GB|MB|KB|B)
+hex colour	python	y	#[a-f0-9]{4}$
+hex colour	python	y	^#(?:[0-9A-F]{2}){3}$
+hex colour	python	y	\s*(?:#|0x)?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})?\s*
+hex colour	javascript	y	^#([a-f\d]{6})([a-f\d]{2})?$
+hex colour	python	y	\A#[a-fA-F0-9]{6}\Z
+hex colour	javascript	y	^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$
+hex colour	javascript	y	^#([a-f\d]{3,4})$
+hex colour	python	y	^\n\#([0-9a-f]{6})$|\ncolor\(([0-9]{1,3})\)$|\nrgb\(([\d\s,]+)\)$\n
+hex colour	javascript	y	^#([a-f0-9]{3,4}|[a-f0-9]{4}(?:[a-f0-9]{2}){1,2})\b$
+hex colour	javascript	y	^#([0-9a-f]{3,8})$
+hex colour	python	y	#[a-f0-9]{8}$
+hex colour	python	y	#[A-Fa-f0-9]{6}
+hex colour	javascript	y	^#[a-fA-F\d]{6}$
+hex colour	python	y	#[a-f0-9]{6}$
+hex colour	python	y	^#([a-fA-F0-9]{3}|[a-fA-F0-9]{6})$
+hex colour	python	y	#[a-f0-9]{3}$
+hex colour	python	y	#[0-9a-fA-F]{8}
+hex colour	python	y	^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{8})$
+hex colour	python	y	^#(?:[0-9a-fA-F]{3}){1,2}$
+hex colour	javascript	y	^#(?:[\da-f]{3}){1,2}$
+hex colour	python	y	#([A-Fa-f0-9]{3}|[A-Fa-f0-9]{4}|[A-Fa-f0-9]{6}|[A-Fa-f0-9]{8})
+money amount	python	n	\n    ^ (?:\n      DEBUG | INFO | HINWEIS | WARNUNG | FEHLER | LOG | FATAL | PANIK  # de\n    | DEBUG | INFO | NOTICE | WARNING | ERROR | LOG | FATAL | PANIC  # en\n    | DEBUG | INFO | NOTICE | WARNING | ERROR | LOG | FATAL | PANIC  # es\n    | DEBUG | INFO | NOTICE | ATTENTION | ERREUR | LOG | FATAL | PANIC  # fr\n    | DEBUG | INFO | NOTICE | PERINGATAN | ERROR | LOG | FATAL | PANIK  # id\n    | DEBUG | INFO | NOTIFICA | ATTENZIONE | ERRORE | LOG | FATALE | PANICO  # it\n    | DEBUG | INFO | NOTICE | WARNING | ERROR | LOG | FATAL | PANIC  # ja\n    | \ub514\ubc84\uadf8 | \uc815\ubcf4 | \uc54c\ub9bc | \uacbd\uace0 | \uc624\ub958 | \ub85c\uadf8 | \uce58\uba85\uc801\uc624\ub958 | \uc190\uc0c1  # ko\n    | DEBUG | INFORMACJA | UWAGA | OSTRZE\u017bENIE | B\u0141\u0104D | DZIENNIK | KATASTROFALNY | PANIKA  # pl\n    | DEPURA\xc7\xc3O | INFO | NOTA | AVISO | ERRO | LOG | FATAL | P\xc2NICO  # pt_BR\n    | \u041e\u0422\u041b\u0410\u0414\u041a\u0410 | \u0418\u041d\u0424\u041e\u0420\u041c\u0410\u0426\u0418\u042f | \u0417\u0410\u041c\u0415\u0427\u0410\u041d\u0418\u0415 | \u041f\u0420\u0415\u0414\u0423\u041f\u0420\u0415\u0416\u0414\u0415\u041d\u0418\u0415 | \u041e\u0428\u0418\u0411\u041a\u0410 | \u0421\u041e\u041e\u0411\u0429\u0415\u041d\u0418\u0415 | \u0412\u0410\u0416\u041d\u041e | \u041f\u0410\u041d\u0418\u041a\u0410  # ru\n    | DEBUG | INFO | NOTIS | VARNING | FEL | LOGG | FATALT | PANIK  # sv\n    | DEBUG | B\u0130LG\u0130 | NOT | UYARI | HATA | LOG | \xd6L\xdcMC\xdcL\ \(FATAL\) | KR\u0130T\u0130K  # tr\n    | \u041d\u0410\u041b\u0410\u0413\u041e\u0414\u0416\u0415\u041d\u041d\u042f | \u0406\u041d\u0424\u041e\u0420\u041c\u0410\u0426\u0406\u042f | \u041f\u041e\u0412\u0406\u0414\u041e\u041c\u041b\u0415\u041d\u041d\u042f | \u041f\u041e\u041f\u0415\u0420\u0415\u0414\u0416\u0415\u041d\u041d\u042f | \u041f\u041e\u041c\u0418\u041b\u041a\u0410 | \u0417\u0410\u041f\u0418\u0421\u0423\u0412\u0410\u041d\u041d\u042f | \u0424\u0410\u0422\u0410\u041b\u042c\u041d\u041e | \u041f\u0410\u041d\u0406\u041a\u0410  # uk\n    | \u8c03\u8bd5 | \u4fe1\u606f | \u6ce8\u610f | \u8b66\u544a | \u9519\u8bef | \u65e5\u5fd7 | \u81f4\u547d\u9519\u8bef | \u6bd4\u81f4\u547d\u9519\u8bef\u8fd8\u8fc7\u5206\u7684\u9519\u8bef  # zh_CN\n    ) : \s+\n    
+money amount	python	y	([\u20ac\xa3$])([0-9]+) (?:and )?\xa2([0-9]{1,2})\b
+money amount	python	y	[\u20ac\xa3$]0.([0-9]{1,2})\b
+money amount	python	y	\xa3([0-9,]*[0-9])
+money amount	python	y	[.$\xa2\u20ac\xa3]([^0-9])
+money amount	python	n	([\u2122\xa9\xae]|          # Marks\n             [\u2103\u2109\xb0]|          # Degree related\n             [\xb1\u03c0\u03b8\xd7\xf7\u2212\u221a\u221e\u2206\u03a3\u2032\u2033]| # Maths\n             [\u2018\u2019\u02bc\u201a\u201b\u201c\u201d\u201e\u201f]|    # Quote characters\n             [\xab\xbb]|           # Guillemets\n             [\xa3\xa5\u20ac]|          # Currencies\n             \u2026|              # U2026 - horizontal ellipsis\n             \u2014|              # U2014 - em dash\n             \u2013|              # U2013 - en dash\n             [\u202f]             # U202F - narrow no-break space\n            )+
+money amount	javascript	y	^(?:AED|AFN|ALL|AMD|AOA|ARS|AUD|AWG|AZN|BAM|BBD|BDT|BHD|BIF|BMD|BND|BOB|BOV|BRL|BSD|BTN|BWP|BYN|BZD|CAD|CDF|CHE|CHF|CHW|CLF|CLP|CNY|COP|COU|CRC|CUP|CVE|CZK|DJF|DKK|DOP|DZD|EGP|ERN|ETB|EUR|FJD|FKP|GBP|GEL|GHS|GIP|GMD|GNF|GTQ|GYD|HKD|HNL|HTG|HUF|IDR|ILS|INR|IQD|IRR|ISK|JMD|JOD|JPY|KES|KGS|KHR|KMF|KPW|KRW|KWD|KYD|KZT|LAK|LBP|LKR|LRD|LSL|LYD|MAD|MDL|MGA|MKD|MMK|MNT|MOP|MRU|MUR|MVR|MWK|MXN|MXV|MYR|MZN|NAD|NGN|NIO|NOK|NPR|NZD|OMR|PAB|PEN|PGK|PHP|PKR|PLN|PYG|QAR|RON|RSD|RUB|RWF|SAR|SBD|SCR|SDG|SEK|SGD|SHP|SLE|SOS|SRD|SSP|STN|SVC|SYP|SZL|THB|TJS|TMT|TND|TOP|TRY|TTD|TWD|TZS|UAH|UGX|USD|USN|UYI|UYU|UYW|UZS|VED|VES|VND|VUV|WST|XAD|XAF|XAG|XAU|XBA|XBB|XBC|XBD|XCD|XCG|XDR|XOF|XPD|XPF|XPT|XSU|XTS|XUA|XXX|YER|ZAR|ZMW|ZWG)$
+money amount	python	n	\x88[\xa3\xa5\xa7]
+duration	python	y	^P(\d+)D$
+duration	javascript	y	^[-+]?P(?!$)(?:(?:[-+]?\d+Y)|(?:[-+]?\d+[.,]\d+Y$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:(?:[-+]?\d+W)|(?:[-+]?\d+[.,]\d+W$))?(?:(?:[-+]?\d+D)|(?:[-+]?\d+[.,]\d+D$))?(?:T(?=[\d+-])(?:(?:[-+]?\d+H)|(?:[-+]?\d+[.,]\d+H$))?(?:(?:[-+]?\d+M)|(?:[-+]?\d+[.,]\d+M$))?(?:[-+]?\d+(?:[.,]\d+)?S)?)??$
+duration	python	y	^\d+(\.\d+)?[smhd]?$
+duration	python	y	^P(?!$)(?:(?P<years>[+-]?\d+)Y)?(?:(?P<months>[+-]?\d+)M)?(?:(?P<weeks>[+-]?\d+)W)?(?:(?P<days>[+-]?\d+)D)?(T(?!$)(?:(?P<hours>[+-]?\d+)H)?(?:(?P<minutes>[+-]?\d+)M)?(?:(?P<seconds>[+-]?\d+)(?P<sub_seconds>[.,]\d+)?S)?)?$
+duration	python	y	^(?P<sign>[+-])?P(?!\b)(?P<years>[0-9]+([,.][0-9]+)?Y)?(?P<months>[0-9]+([,.][0-9]+)?M)?(?P<weeks>[0-9]+([,.][0-9]+)?W)?(?P<days>[0-9]+([,.][0-9]+)?D)?((?P<separator>T)(?P<hours>[0-9]+([,.][0-9]+)?H)?(?P<minutes>[0-9]+([,.][0-9]+)?M)?(?P<seconds>[0-9]+([,.][0-9]+)?S)?)?$
+duration	javascript	y	^P(?!$)((\d+Y)?(\d+M)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+S)?)?|(\d+W)?)$
+duration	python	y	^(?P<multiple>-?\d+)(?P<unit>ns|us|ms|mo|m|s|h|d|q|y)\Z
+duration	javascript	y	^([\d.]+)\s*(ms|s|m|h|hr|d)$
+duration	python	y	^P(?:(\d+)Y)?(?:(\d+)M)?(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$
+duration	python	y	((\d+\.\d+|\d+)([smhdwMy]))
+duration	javascript	y	^([0-9]+(?:\.[0-9]+)?)(ms|s|m) 
+duration	javascript	y	^P(?:(\d+W)|(?!.*W)(?=\d|T\d)(\d+Y)?(\d+M)?(\d+D)?(T(?=\d)(\d+H)?(\d+M)?(\d+([.,]\d+)?S)?)?)$
+duration	javascript	y	^(?:\d+(?:\.\d+)?(?:ms|s|m|h))+$
+duration	python	y	^P(?!$)(?:(?P<years>[+-]?\d+)Y)?(?:(?P<months>[+-]?\d+)M)?(?:(?P<days>[+-]?\d+)D)?(T(?!$)(?:(?P<hours>[+-]?\d+)H)?(?:(?P<minutes>[+-]?\d+)M)?(?:(?P<seconds>[+-]?\d+)(?P<sub_seconds>[.,]\d+)?S)?)?$|^P(?P<weeks>[+-]?\d+)W$
+duration	javascript	y	^([0-9]+)([dhmsu]+)$
+duration	javascript	y	(\d+(?:\.\d+)?)(ms|s|m|h)
+duration	python	y	^P[0-9]
+duration	python	y	^(?P<n>\d+)(?P<unit>s|m|h|d)$
+link in text	python	y	\[(.+?)\]\((https://huggingface\.co/.+?)\)
+link in text	javascript	y	\[([^\]]+?)\]\((https?:\/\/.*?)\)
+link in text	python	y	(https?://)([^\s/?#]*@)?((?:(?!https?://)[^\s?#])*)([?#]\S*)?
+link in text	python	y	https://\S+
+link in text	python	y	https?://[^\s<>\"{}|\\^`\[\]]+
+link in text	python	y	https?://\S*
+link in text	python	y	https?:[\w/\.:;+\-~\%#\$?=&,()]+|www\.[\w/\.:;+\-~\%#\$?=&,()]+|ftp:[\w/\.:;+\-~\%#?=&,]+
+link in text	rust	y	https?://[^\s)]+
+link in text	python	y	https?://[^/?#]+
+link in text	python	y	\b(?:www\.)?[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+(?:/[^\s]*)?
+media type	javascript	y	^data:text\/css(?:;(base64|plain))?,
+media type	javascript	y	^data:application\/json[^,]+base64,
+media type	javascript	y	^multipart\/form-data(?:\s*;|$)
+media type	javascript	y	\btext\/plain\b
+media type	javascript	y	^application\/(?:.+\+)?json$
+media type	javascript	y	^data:application\/json;charset=utf-?8,
+media type	javascript	y	^(text\/html|application\/xhtml\+xml)$
+media type	javascript	y	\bapplication\/x-www-form-urlencoded\b
+media type	javascript	y	^data:application\/json,
+media type	javascript	y	^text\/.+$
+media type	python	y	^data:image\/(gif|png|jpeg|webp);
+media type	javascript	y	\bapplication\/json\b
+media type	javascript	y	^(image\/(png|jpeg|svg\+xml|webp|gif|avif))[;,]
+media type	python	y	^(text\/.*?|application\/(json|(x-)?javascript|xml.*?|ecmascript|graphql|x-www-form-urlencoded)|image\/svg(\+xml)?|application\/.*?(\+json|\+xml))(;\s*charset=.*)?$
+media type	javascript	y	text\/remix-deferred
+media type	javascript	y	^multipart\/form-data
+media type	javascript	y	^(?:text\/html|application\/xhtml\+xml)$
+media type	javascript	y	^data:text\/css;plain,
+media type	javascript	y	^data:text\/css;base64,
+media type	python	y	text/html|application/x(ht)?ml
+media type	javascript	y	^application\/(json|xml|javascript|x-www-form-urlencoded|graphql)(\s|;|$)
+media type	python	y	data:(audio/[a-z0-9-]+);base64,
+media type	javascript	y	^application\/json(?:\s*;|$)
+media type	javascript	y	^text\/
+media type	javascript	y	\bmultipart\/form-data\b
+media type	javascript	y	^data:application\/json;base64,
+media type	python	y	^data:(image\/(?:png|jpeg|gif|webp));base64,([a-zA-Z0-9+/=]+)$
+media type	javascript	y	^data:(image\/.+);base64,(.+)$
+media type	javascript	y	^data:(?<mime>text\/javascript|application\/json|application\/wasm)(?:;(?<encoding>charset=utf-8|base64))?,(?<code>.*)$
+media type	python	y	^application/(?:[\w.+-]+?\+)?json
+media type	javascript	y	^(?:text\/|application\/(?:json|ld\+json|x-ndjson|xml|javascript|x-www-form-urlencoded)|[^/]+\/[^+]+\+(?:json|xml)$)
+media type	javascript	y	^data:application\/json;charset=utf-?8;base64,
+media type	javascript	y	data:image\/(\w+);base64,
+secret-looking value	javascript	y	(?:-----(?:BEGIN|END) PRIVATE KEY-----|\s)
+secret-looking value	python	y	-----BEGIN [A-Z0-9 -]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 -]{0,40}PRIVATE KEY-----|\Z)
+secret-looking value	javascript	y	-----BEGIN [A-Z ]*PRIVATE KEY-----
+secret-looking value	python	y	^ghp_[a-zA-Z0-9]{36}$
+secret-looking value	python	y	token=([a-z0-9]+)
+secret-looking value	javascript	y	\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b
+secret-looking value	python	y	-----BEGIN [A-Z ]*PRIVATE KEY-----.+?-----END [A-Z ]*PRIVATE KEY-----\r?\n?
+secret-looking value	python	y	-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----
+secret-looking value	javascript	y	\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b
+secret-looking value	javascript	y	-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA )?PRIVATE KEY-----
+secret-looking value	python	y	\btoken["\']?\s*[:=]\s*["\']?[^,}\s]+["}]?
+secret-looking value	javascript	y	(["'])((?:[A-Za-z][A-Za-z0-9_.-]*[_.-])?(?:api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token))\1\s*:\s*([^,}\r\n]+)
+secret-looking value	python	y	ghp_[0-9A-Za-z]{36}
+secret-looking value	python	y	(xoxb-[0-9]{8,14}\-[a-zA-Z0-9]{18,26})
+secret-looking value	python	y	AKIA[0-9A-Z]{16}
+secret-looking value	python	n	pass RouterConfig\(api_keys=\{'[^']+': \"\.\.\.\"\}\)
+secret-looking value	python	y	^AKIA[a-zA-Z0-9]{16}$
+secret-looking value	python	y	eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+
+secret-looking value	python	y	"private_key"\s*:\s*"-----BEGIN (?:RSA )?PRIVATE KEY-----\\n[A-Za-z0-9+/]{40,}
+secret-looking value	python	y	\baccess[_-]?token["\']?\s*[:=]\s*["\']?[^,}\s]+["}]?
+secret-looking value	python	y	\"accessToken\": \"(.*?)(\"|$)
+secret-looking value	python	y	^-{5}BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-{5}\s*$
+secret-looking value	javascript	y	\bAKIA[0-9A-Z]{16}\b
+secret-looking value	python	y	\b(?:AKIA|ASIA|ABIA|ACCA|A3T[A-Z0-9])[0-9A-Z]{16}\b
+secret-looking value	python	y	(xoxb-[0-9]{10,13}\-[0-9]{10,13}[a-zA-Z0-9-]*)
+secret-looking value	python	y	([^&;]*(?:password|token)[^=]*=)[^&;]+
+secret-looking value	python	y	\b(authorization|x-api-key|x-auth-token)(["']?\s*[:=]\s*["']?)(bearer\s+|token\s+|basic\s+)?[A-Za-z0-9._~+/-]{8,}=*
+secret-looking value	python	y	\bsecret["\']?\s*[:=]\s*["\']?[^,}\s]+["}]?
+secret-looking value	python	y	gho_[0-9a-zA-Z]{36}
+secret-looking value	python	y	(token=)([^&]{10})[^&]*
+secret-looking value	javascript	y	-----BEGIN [A-Z ]*PRIVATE KEY
+secret-looking value	python	y	\"token\": \"(.*?)(\"|$)
+secret-looking value	python	y	^eyJ[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]+\.[a-zA-Z0-9\-_]*$
+secret-looking value	python	y	(?i)\b(eyJrIjoi[A-Za-z0-9]{70,400}={0,2})(?:['|\"|\n|\r|\s|\x60|;]|$)
+secret-looking value	python	y	-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----[\s\S]+?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----
+secret-looking value	python	y	-----BEGIN [A-Z ]*PRIVATE KEY-----
+secret-looking value	python	y	\bpassword["\']?\s*[:=]\s*["\']?[^,}\s]+["}]?
+secret-looking value	python	y	\b(?:hf_jwt_eyJ[\w.-]+|(?:hf_(?:oauth_)?|api_org_)[A-Za-z0-9]{30,})
+IP address	javascript	y	^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))\/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$
+IP address	javascript	y	^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))$
+IP address	javascript	y	(\d+\.){3}\d+
+IP address	python	y	(?:(?P<ipv4>(?:\d{1,3}\.){3}\d{1,3})(?=$|[/:#?])|(?P<ipv6>\[[A-F0-9]*:[A-F0-9:]+\])(?=$|[/:#?])|(?P<domain>[^\s/:?#]+))?(?::(?P<port>\d+))?
+IP address	python	y	^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+$
+IP address	python	y	(.*):(\d+\.\d+\.\d+\.\d+)$
+IP address	javascript	y	^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))$
+IP address	javascript	y	^((([0-9a-f]{1,4}:){7}([0-9a-f]{1,4}|:))|(([0-9a-f]{1,4}:){6}(:[0-9a-f]{1,4}|((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9a-f]{1,4}:){5}(((:[0-9a-f]{1,4}){1,2})|:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9a-f]{1,4}:){4}(((:[0-9a-f]{1,4}){1,3})|((:[0-9a-f]{1,4})?:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-f]{1,4}:){3}(((:[0-9a-f]{1,4}){1,4})|((:[0-9a-f]{1,4}){0,2}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-f]{1,4}:){2}(((:[0-9a-f]{1,4}){1,5})|((:[0-9a-f]{1,4}){0,3}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-f]{1,4}:){1}(((:[0-9a-f]{1,4}){1,6})|((:[0-9a-f]{1,4}){0,4}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(:(((:[0-9a-f]{1,4}){1,7})|((:[0-9a-f]{1,4}){0,5}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:)))$
+IP address	python	n	Microsoft .*? - (\d+)\.(\d+)\.(\d+)\.(\d+)
+IP address	python	y	inet\b.*?(\d+\.\d+\.\d+\.\d+)
+IP address	javascript	y	(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])[.]){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9][0-9]|[0-9])
+IP address	python	y	[A-Za-z][A-Za-z0-9+.\-]*://(?:[^\s/@\"'<>`]*@)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\d.])
+IP address	python	y	(^(?:[a-z0-9\.\-\+]*)://)(?:\S+(?::\S*)?@)?(?:(?:25[0-5]|2[0-4]\d|[0-1]?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|[0-1]?\d?\d)){3}|\[[0-9a-f:\.]+\]|([a-z\xa1-\uffff0-9](?:[a-z\xa1-\uffff0-9-]{0,61}[a-z\xa1-\uffff0-9])?(?:\.(?!-)[a-z\xa1-\uffff0-9-]{1,63}(?<!-))*\.(?!-)(?:[a-z\xa1-\uffff-]{2,63}|xn--[a-z0-9]{1,59})(?<!-)\.?|localhost))(?::\d{2,5})?(?:[/?#][^\s]*)?\Z
+IP address	python	y	^(?:(?:https?|ftp):\/\/)?(?:(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+(?:[A-Z]{2,6}\.?|[A-Z0-9-]{2,}\.?)|localhost|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d+)?(?:\/\S*)?\Z
+IP address	python	y	((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(\.|$)){4}
+IP address	python	y	^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$
+IP address	javascript	y	^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$
+IP address	python	y	^(((?=.*(::))(?!.*\3.+\3))\3?|[\dA-F]{1,4}:)([\dA-F]{1,4}(\3|:\b)|\2){5}(([\dA-F]{1,4}(\3|:\b|$)|\2){2}|(((2[0-4]|1\d|[1-9])?\d|25[0-5])\.?\b){4})\Z
+IP address	python	y	\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b
+IP address	javascript	y	^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}$
+IP address	javascript	y	^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])$
+IP address	javascript	y	(?:^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}$)|(?:^(?:(?:[a-f\d]{1,4}:){7}(?:[a-f\d]{1,4}|:)|(?:[a-f\d]{1,4}:){6}(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}|:[a-f\d]{1,4}|:)|(?:[a-f\d]{1,4}:){5}(?::(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}|(?::[a-f\d]{1,4}){1,2}|:)|(?:[a-f\d]{1,4}:){4}(?:(?::[a-f\d]{1,4}){0,1}:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}|(?::[a-f\d]{1,4}){1,3}|:)|(?:[a-f\d]{1,4}:){3}(?:(?::[a-f\d]{1,4}){0,2}:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}|(?::[a-f\d]{1,4}){1,4}|:)|(?:[a-f\d]{1,4}:){2}(?:(?::[a-f\d]{1,4}){0,3}:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}|(?::[a-f\d]{1,4}){1,5}|:)|(?:[a-f\d]{1,4}:){1}(?:(?::[a-f\d]{1,4}){0,4}:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}|(?::[a-f\d]{1,4}){1,6}|:)|(?::(?:(?::[a-f\d]{1,4}){0,5}:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}|(?::[a-f\d]{1,4}){1,7}|:)))$)
+IP address	python	y	^(\d{1,3}\.){3}\d{1,3}$
+IP address	python	y	^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$
+IP address	python	y	\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}
+IP address	javascript	y	^127\.(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)\.){2}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)$
+IP address	python	y	\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b
+IP address	python	y	ipv4.*?(\d+\.\d+\.\d+\.\d+)$
+IP address	python	y	^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$
+IP address	python	y	^(?:http|ftp)s?://(?:(?:[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?\.)+(?:[A-Z]{2,6}\.?|[A-Z0-9-]{2,}\.?)|localhost|\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::\d+)?(?:/?|[/?]\S+)$
+IP address	python	y	(?:[A-Z0-9\xa1-\uffff](?:[A-Z0-9\xa1-\uffff-]{0,61}[A-Z0-9\xa1-\uffff])?\.)+(?:[A-Z\xa1-\uffff]{2,6}|[A-Z0-9\xa1-\uffff-]{2,})\Z|^\[(25[0-5]|2[0-4]\d|[0-1]?\d?\d)(\.(25[0-5]|2[0-4]\d|[0-1]?\d?\d)){3}\]\Z
+IP address	javascript	y	^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$
+IP address	javascript	y	^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/([0-9]|[1-2][0-9]|3[0-2])$
+IP address	python	y	^\d+\.\d+\.\d+\.\d+$
+IP address	javascript	y	^(([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:))\/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$
+IP address	javascript	y	^(?:https?|ftp):\/\/(?:\S+(?::\S*)?@)?(?:(?!(?:10|127)(?:\.\d{1,3}){3})(?!(?:169\.254|192\.168)(?:\.\d{1,3}){2})(?!172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5])){2}(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))|(?:(?:[a-z0-9\u{00a1}-\u{ffff}]+-)*[a-z0-9\u{00a1}-\u{ffff}]+)(?:\.(?:[a-z0-9\u{00a1}-\u{ffff}]+-)*[a-z0-9\u{00a1}-\u{ffff}]+)*(?:\.(?:[a-z\u{00a1}-\u{ffff}]{2,})))(?::\d{2,5})?(?:\/[^\s]*)?$
+IP address	python	y	\b(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}\b|(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,7}:(?![\w:])|(?<![\w:])(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5}(?![\w])|(?<![\w:])::(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6})(?![\w])
+IP address	javascript	y	^(?:[a-z][a-z0-9+\-.]*:)?(?:\/?\/(?:(?:[a-z0-9\-._~!$&'()*+,;=:]|%[0-9a-f]{2})*@)?(?:\[(?:(?:(?:(?:[0-9a-f]{1,4}:){6}|::(?:[0-9a-f]{1,4}:){5}|(?:[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){4}|(?:(?:[0-9a-f]{1,4}:){0,1}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){3}|(?:(?:[0-9a-f]{1,4}:){0,2}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){2}|(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?::[0-9a-f]{1,4}:|(?:(?:[0-9a-f]{1,4}:){0,4}[0-9a-f]{1,4})?::)(?:[0-9a-f]{1,4}:[0-9a-f]{1,4}|(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?))|(?:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})?::[0-9a-f]{1,4}|(?:(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?::)|[Vv][0-9a-f]+\.[a-z0-9\-._~!$&'()*+,;=:]+)\]|(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)|(?:[a-z0-9\-._~!$&'"()*+,;=]|%[0-9a-f]{2})*)(?::\d*)?(?:\/(?:[a-z0-9\-._~!$&'"()*+,;=:@]|%[0-9a-f]{2})*)*|\/(?:(?:[a-z0-9\-._~!$&'"()*+,;=:@]|%[0-9a-f]{2})+(?:\/(?:[a-z0-9\-._~!$&'"()*+,;=:@]|%[0-9a-f]{2})*)*)?|(?:[a-z0-9\-._~!$&'"()*+,;=:@]|%[0-9a-f]{2})+(?:\/(?:[a-z0-9\-._~!$&'"()*+,;=:@]|%[0-9a-f]{2})*)*)?(?:\?(?:[a-z0-9\-._~!$&'"()*+,;=:@/?]|%[0-9a-f]{2})*)?(?:#(?:[a-z0-9\-._~!$&'"()*+,;=:@/?]|%[0-9a-f]{2})*)?$
+IP address	javascript	y	^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9][0-9]|[0-9])\/(3[0-2]|[12]?[0-9])$
+IP address	javascript	y	^(?:[a-z][a-z0-9+\-.]*:)(?:\/?\/(?:(?:[a-z0-9\-._~!$&'()*+,;=:]|%[0-9a-f]{2})*@)?(?:\[(?:(?:(?:(?:[0-9a-f]{1,4}:){6}|::(?:[0-9a-f]{1,4}:){5}|(?:[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){4}|(?:(?:[0-9a-f]{1,4}:){0,1}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){3}|(?:(?:[0-9a-f]{1,4}:){0,2}[0-9a-f]{1,4})?::(?:[0-9a-f]{1,4}:){2}|(?:(?:[0-9a-f]{1,4}:){0,3}[0-9a-f]{1,4})?::[0-9a-f]{1,4}:|(?:(?:[0-9a-f]{1,4}:){0,4}[0-9a-f]{1,4})?::)(?:[0-9a-f]{1,4}:[0-9a-f]{1,4}|(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?))|(?:(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})?::[0-9a-f]{1,4}|(?:(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})?::)|[Vv][0-9a-f]+\.[a-z0-9\-._~!$&'()*+,;=:]+)\]|(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)|(?:[a-z0-9\-._~!$&'()*+,;=]|%[0-9a-f]{2})*)(?::\d*)?(?:\/(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*|\/(?:(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})+(?:\/(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*)?|(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})+(?:\/(?:[a-z0-9\-._~!$&'()*+,;=:@]|%[0-9a-f]{2})*)*)(?:\?(?:[a-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9a-f]{2})*)?(?:#(?:[a-z0-9\-._~!$&'()*+,;=:@/?]|%[0-9a-f]{2})*)?$
+date and time	javascript	y	^([+-])(\d{2}):(\d{2})|Z
+date and time	python	y	\d{4}-\d{2}-\d{2}[Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|\+00:00)
+date and time	javascript	y	^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), [0-9]{2}-[a-z]{3}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$
+date and time	python	y	([0-9]{4})-([0-9]{2})-([0-9]{2})(?:(?P<separator>[T ])([0-9]{2}):([0-9]{2})(?::(?P<second>[0-9]{2})(?:\.(?P<fraction>[0-9]{1,9}))?)?(?P<offset>Z|[+-][0-9]{2}:[0-9]{2})?)?
+date and time	python	y	^(?P<hour>[0-9]{2}):(?P<minutes>[0-9]{2})(?::(?P<seconds>[0-9]{2}(?:\.[0-9]{1,3})?))?\Z
+date and time	python	y	(?P<hour>\d{1,2}):(?P<minute>\d{1,2})(?::(?P<second>\d{1,2})(?:\.(?P<microsecond>\d{1,6})\d{0,6})?)?(?P<tzinfo>Z|[+-]\d{2}(?::?\d{2})?)?$
+date and time	python	y	(?P<year>\d{4})[\-]?W(?P<week>\d{2})[\-]?(?P<day>\d)?
+date and time	python	y	^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat)[a-z]*,?\s*
+date and time	python	n	\[b'(?P<first>.)', b'(?P<second>.)'\]
+date and time	python	y	^(?:o[1345](?:-(?:mini|nano|pro))?(?:-\d{4}-\d{2}-\d{2})?|gpt-5(?:\.\d+)*(?!-chat)(?:-.*)?)$
+date and time	python	y	\n    \s*                            # Optional whitespace at start of cookie\n    (?P<key>                       # Start of group 'key'\n    # aiohttp has extended to include [] for compatibility with real-world cookies\n    [\w\d!#%&'~_`><@,:/\$\*\+\-\.\^\|\)\(\?\}\{\[\]]+   # Any word of at least one letter\n    )                              # End of group 'key'\n    (                              # Optional group: there may not be a value.\n    \s*=\s*                          # Equal Sign\n    (?P<val>                         # Start of group 'val'\n    "(?:[^\\"]|\\.)*"                  # Any double-quoted string (properly closed)\n    |                                  # or\n    "[^";]*                            # Unmatched opening quote (differs from SimpleCookie - issue #7993)\n    |                                  # or\n    # Special case for "expires" attr - RFC 822, RFC 850, RFC 1036, RFC 1123\n    (\w{3,6}day|\w{3}),\s              # Day of the week or abbreviated day (with comma)\n    [\w\d\s-]{9,11}\s[\d:]{8}\s        # Date and time in specific format\n    (GMT|[+-]\d{4})                     # Timezone: GMT or RFC 2822 offset like -0000, +0100\n                                        # NOTE: RFC 2822 timezone support is an aiohttp extension\n                                        # for issue #4493 - SimpleCookie does NOT support this\n    |                                  # or\n    # ANSI C asctime() format: "Wed Jun  9 10:18:14 2021"\n    # NOTE: This is an aiohttp extension for issue #4327 - SimpleCookie does NOT support this format\n    \w{3}\s+\w{3}\s+[\s\d]\d\s+\d{2}:\d{2}:\d{2}\s+\d{4}\n    |                                  # or\n    [\w\d!#%&'~_`><@,:/\$\*\+\-\.\^\|\)\(\?\}\{\=\[\]]*      # Any word or empty string\n    )                                # End of group 'val'\n    )?                             # End of optional value group\n    \s*                            # Any number of spaces.\n    (\s+|;|$)                      # Ending either at space, semicol
+date and time	python	y	^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,6})?(Z|([\+\-]\d{2}:?\d{2}))?$
+date and time	javascript	y	^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{2}| \d) (\d{2}):(\d{2}):(\d{2}) (\d{4})$
+date and time	python	y	^\d{4}-\d{2}-\d{2}$
+date and time	python	y	^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$
+date and time	javascript	y	^gpt-4o(-mini)?-(\d{4}-\d{2}-\d{2})$
+date and time	python	y	^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}[,.]\d{3})
+date and time	python	y	\n(?P<date>(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2}))?T?\n(?P<time>(?P<hour>\d{2}):(?P<minute>\d{2})(:(?P<second>\d{2})(?P<microsecond>\.\d{1,3})?)?)?Z?
+date and time	python	y	\d{4}[-]\d{2}[-]\d{2}T\d{2}:\d{2}:\d{2}\.?\d*Z?[-+]?[\d{2}]?:?[\d{2}]?
+date and time	python	y	([0-9]{2}):([0-9]{2}):([0-9]{2})(\.([0-9]{3,6}))?
+date and time	python	y	^(\d{4}|[+-]\d+)-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+)?)?)?$
+date and time	python	y	^(\d{4}|[+-]\d+)-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:(Z)|([+-])(\d{2})(?::?(\d{2}))?(?::?(\d{2}))?)$
+date and time	javascript	y	^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) GMT$
+date and time	python	y	^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\n                    |[0-9][0-9][0-9][0-9] -[0-9][0-9]? -[0-9][0-9]?\n                     (?:[Tt]|[ \t]+)[0-9][0-9]?\n                     :[0-9][0-9] :[0-9][0-9] (?:\.[0-9]*)?\n                     (?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$
+date and time	javascript	y	^\d{4}-\d{2}-\d{2}$
+date and time	javascript	y	^([0-9]{2}):([0-9]{2})(?::([0-9]{2}(?:\.([0-9]{1,3}))?))?$
+date and time	python	y	 ([+-]\d{2}:\d{2})$
+date and time	python	y	\n        (?P<year>[0-9]{4})\n        (-\n            (?P<month>[0-9]{2})\n            (-\n                (?P<day>[0-9]+)\n                (T\n                    (?P<hour>[0-9]{2}):\n                    (?P<minute>[0-9]{2})\n                    (:(?P<second>[0-9]{2}(\.[0-9]+)?))?\n                    (?P<tzd>Z|[-+][0-9]{2}:[0-9]{2})?\n                )?\n            )?\n        )?\n        
+date and time	python	n	(?P<first>(?#first token)\S+)(?#whitespace)\s+(?P<second>(?#second token)\S+)(?#whitespace)\s+(?P<third>(?#third token)\S+)(?#optional slash and fourth token)(?:\s*/\s*(?P<fourth>\S+))?
+date and time	python	y	^(?P<date>    (?P<classic>        (?P<year>\d{4})        (?P<monthday>            (?P<monthsep>[/:])?(?P<month>\d{2})            ((?P<daysep>[/:])?(?P<day>\d{2}))        )?    ))?(?P<time>    (?P<timesep>\ )?    (?P<hour>\d{1,2}):(?P<minute>\d{1,2})?(?::(?P<second>\d{1,2}))?    (?P<subsecondsection>        (?:[.|,])        (?P<subsecond>\d{1,9})    )?)?$
+date and time	python	y	^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,6})?Z?([\+\-]\d{2}:?\d{2})?$
+date and time	python	y	^([+-])(\d{2}):(\d{2})$
+date and time	python	y	([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})
+date and time	python	y	\n    ^(?P<date>\n        (?P<prefix>[vV]?)\n        (?P<year>\d{2}|\d{4})(?:\.\d{1,2}){2})\n        (?:\.(?P<patch>\d*))?$\n    
+date and time	python	y	^(?P<year>[0-9]{4,})-(?P<month>[0-9]{2})-(?P<day>[0-9]{2})[T ](?P<hour>[0-9]{2}):(?P<minutes>[0-9]{2})(?::(?P<seconds>[0-9]{2}(?:\.[0-9]{1,3})?))?\Z
+date and time	python	y	^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|(?:\+|-)\d{2}:\d{2})$
+date and time	python	y	(\d{4})-(\d{1,2})-(\d{1,2})
+date and time	python	y	\b\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b
+date and time	python	y	(.*T\d\d:\d\d:\d\d)(\.\d+)(.*)
+date and time	python	y	^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$
+number	python	y	^(-?\d+\.?\d*)(fr|%|w|h|vw|vh)?$
+number	python	y	(\d+)
+number	python	y	[0-9]+(\.[0-9]+)?%
+number	javascript	y	^([0-9]+(?:\.[0-9]+)?)(ms|s|m) 
+number	python	y	[0-9]+
+number	python	y	\n    [0-9]+             # decimal digits\n    (?:\.[0-9]+)?      # the fractional part of a float repr\n    (?:e[+-][0-9]+)?   # repr includes the sign of the exponent\n    
+number	javascript	y	^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?$
+number	javascript	y	(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)|(-?Infinity)|(NaN)
+number	javascript	y	\d+$
+number	python	n	^[+-]?\d{1,2}:\d{2}
+number	javascript	y	^\d+$
+number	javascript	y	^-?\d+$
+number	python	y	[-+]\d+$
+number	javascript	y	(-?(?:\d+(?:\.\d+)?|\.\d+)[a-zA-Z%]*)([*/])(-?(?:\d+(?:\.\d+)?|\.\d+)[a-zA-Z%]*)
+number	javascript	n	((['"])(?:(?!\2|\\).|\\(?:\r\n|[\s\S]))*(\2)?|`(?:[^`\\$]|\\[\s\S]|\$(?!\{)|\$\{(?:[^{}]|\{[^}]*\}?)*\}?)*(`)?)|(\/\/.*)|(\/\*(?:[^*]|\*(?!\/))*(\*\/)?)|(\/(?!\*)(?:\[(?:(?![\]\\]).|\\.)*\]|(?![\/\]\\]).|\\.)+\/(?:(?!\s*(?:\b|[\u0080-\uFFFF$\\'"~({]|[+\-!](?!=)|\.?\d))|[gmiyus]{1,6}\b(?![\u0080-\uFFFF$\\]|\s*(?:[+\-*%&|^<>!=?({]|\/(?![\/*])))))|(0[xX][\da-fA-F]+|0[oO][0-7]+|0[bB][01]+|(?:\d*\.\d+|\d+\.?)(?:[eE][+-]?\d+)?)|((?!\d)(?:(?!\s)[$\w\u0080-\uFFFF]|\\u[\da-fA-F]{4}|\\u\{[\da-fA-F]+\})+)|(--|\+\+|&&|\|\||=>|\.{3}|(?:[+\-\/%&|^]|\*{1,2}|<{1,2}|>{1,3}|!=?|={1,2})=?|[?~.,:;[\](){}])|(\s+)|(^$|[\s\S])
+number	javascript	y	^\d{1,4}
+number	javascript	y	^-?\d*\.?\d+$
+number	python	y	-?(\d+\.)?\d+%
+number	python	y	([0-9]*\.?[0-9]+)(cm|mm|in|mil|%)
+number	python	y	(\d+(?:\.\d+)?)
+number	python	y	^\d+(?:\.\d+(?:\.\d+)?)?
+number	javascript	y	^-?\d+(?:\.\d+)?$
+number	python	y	^-?\d+$
+number	python	y	[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)
+number	javascript	y	^-([0-9]+(\.[0-9]+)?|\.[0-9]+)$
+number	javascript	y	^(?:[-+]?(?:(?:[0-9][0-9_]*)?\.[0-9_]*)(?:[eE][-+][0-9]+)?|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+\.[0-9_]*|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$
+number	python	y	(?P<number>(?#optional sign)[+-]?(?#integer, decimal or fraction)(?:\d+\.\d+|\d+|\.\d+)(?#optional exponent)(?:[eE][+-]?\d+)?)(?P<unit>(?#unit letters or a percent sign)[a-zA-Z]+|%)?
+number	javascript	y	^[-+]?(?:[0-9][0-9_]*)?(?:\.[0-9_]*)?[eE][-+]?[0-9]+$
+number	python	y	([-+]?((?:\d+(?:\.\d*)?|\d*\.\d+))[eE]((?:[-+]?\d+)?)|(\d+\.\d*))
+number	python	y	\d+
+number	python	n	\n        (?: ([-+]?\d+) \s+ years? \s* )?                # Years\n        (?: ([-+]?\d+) \s+ mons? \s* )?                 # Months\n        (?: ([-+]?\d+) \s+ days? \s* )?                 # Days\n        (?: ([-+])? (\d+) : (\d+) : (\d+ (?:\.\d+)?)    # Time\n        )?\n        
+number	javascript	y	^0[xX][0-9a-fA-F]+$|^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][-+]?\d+)?$
+number	javascript	y	^-?(?:\d+|\d*\.\d+)(?:[eE][-+]?\d+)?$
+number	python	y	^-?[0-9]+
+number	python	n	(?:[-+]?\d|[A-Za-z]\.)
+number	python	y	^-?[0-9]+(\.[0-9]+)?$
+number	python	y	[-+]?\d*\.\d+|\d+
+number	python	y	-(\d+)$
+number	python	y	\s*(\d+(?:\.\d+)?)\s*
+URL	javascript	y	\[([^\]]+?)\]\((https?:\/\/.*?)\)
+URL	python	y	^runtime://(?P<box>[A-Za-z0-9._-]+)/(?P<runtime>[A-Za-z0-9._-]+)$
+URL	python	y	file://
+URL	python	y	^[A-Za-z][\w+.-]*://
+URL	python	y	^https?://
+URL	javascript	y	exps?:\/\/.*?\/--\/(.*)
+URL	javascript	y	^file:(?:\/\/((?![a-z]:)[^/#?]*)?)?(\/?[^#?]*)(\?[^#]*)?(#.*)?
+URL	python	y	(https?://)([^.]+).elasticmapreduce.([^/]*)
+URL	javascript	y	^https:\/\/use\.typekit\.net\/([^/]+)\.css$
+URL	python	y	https?://gitlab.com/(?P<namespace>[^/]+)/(?P<name>[^/]+)/-/commit/(?P<version>[0-9a-fA-F]{7,64})/?$
+URL	python	y	(\:\:|\://)
+URL	javascript	y	^([a-z][a-z\d+\-.]*:)?\/\/
+URL	javascript	y	^https:\/\/fonts\.googleapis\.com\/icon
+URL	javascript	y	^\w+:\/\/
+URL	javascript	y	^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]+
+URL	python	y	(^(?:[a-z0-9\.\-\+]*)://)(?:\S+(?::\S*)?@)?(?:(?:25[0-5]|2[0-4]\d|[0-1]?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|[0-1]?\d?\d)){3}|\[[0-9a-f:\.]+\]|([a-z\xa1-\uffff0-9](?:[a-z\xa1-\uffff0-9-]{0,61}[a-z\xa1-\uffff0-9])?(?:\.(?!-)[a-z\xa1-\uffff0-9-]{1,63}(?<!-))*\.(?!-)(?:[a-z\xa1-\uffff-]{2,63}|xn--[a-z0-9]{1,59})(?<!-)\.?|localhost))(?::\d{2,5})?(?:[/?#][^\s]*)?\Z
+URL	javascript	y	^(?:https?|ftp):\/\/(?:\S+(?::\S*)?@)?(?:(?!(?:10|127)(?:\.\d{1,3}){3})(?!(?:169\.254|192\.168)(?:\.\d{1,3}){2})(?!172\.(?:1[6-9]|2\d|3[0-1])(?:\.\d{1,3}){2})(?:[1-9]\d?|1\d\d|2[01]\d|22[0-3])(?:\.(?:1?\d{1,2}|2[0-4]\d|25[0-5])){2}(?:\.(?:[1-9]\d?|1\d\d|2[0-4]\d|25[0-4]))|(?:(?:[a-z0-9\u{00a1}-\u{ffff}]+-)*[a-z0-9\u{00a1}-\u{ffff}]+)(?:\.(?:[a-z0-9\u{00a1}-\u{ffff}]+-)*[a-z0-9\u{00a1}-\u{ffff}]+)*(?:\.(?:[a-z\u{00a1}-\u{ffff}]{2,})))(?::\d{2,5})?(?:\/[^\s]*)?$
+URL	python	y	^gs://
+URL	javascript	y	^https:\/\/fonts\.google\.com\/metadata\/icons
+URL	python	y	file://([^;\s]+)
+URL	python	y	^[a-zA-Z0-9+.-]+://
+URL	javascript	y	^https?:
+URL	python	y	(https?://elasticmapreduce).([^.]+).([^/]*)
+URL	python	y	^https?://(s3[-\.](?:(?:dualstack|fips)[.\-])?(?P<region1>.+)\.amazonaws\.com/(.+)|(.+)\.s3[-\.](?:(?:dualstack|fips)[.\-])?(?P<region2>.+)\.amazonaws\.com)/?
+URL	python	y	^s3://([a-zA-Z0-9.\-_]+)/(.+)$
+URL	javascript	y	^[a-z][\d+.a-z-]*:\/\/
+URL	python	y	^https:\/\/([\w-]+)-kfp\.pkg\.dev\/.*
+URL	rust	y	^(?P<scheme>[a-zA-Z][a-zA-Z0-9\+\-\.]*):$
+URL	python	y	((http|ftp)s?:\/\/|www.)[\w/\-?=%.:@]+\.[\w/\-&?=%.,':;~!@#$*()\[\]]+
+URL	python	y	`AWS API Documentation <https://docs.aws.amazon.com/goto/WebAPI/[a-z0-9-.]*/[a-zA-Z]*>`_
+URL	rust	y	^([[:lower:]]+)://(.+)$
+URL	javascript	y	^(\/|https?:)
+URL	javascript	y	^https:\/\/generativelanguage\.googleapis\.com$
+URL	javascript	y	^https?:\/\/
+URL	javascript	y	^chrome:\/\/chrome\/
+URL	python	y	https?://.+\.amazonaws.com/.*
+URL	python	y	^\w+://\S+$
+URL	javascript	y	^https?:(?!\/\/)
+URL	javascript	y	^https?:\/\/[^/?#]*
+URL	javascript	y	(?:https?|wss?):\/\/[^\s"']+
+UUID	python	y	[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
+UUID	python	y	(?i)(?:kucoin)(?:[0-9a-z\-_\t .]{0,20})(?:[\s|']|[\s|"]){0,3}(?:=|>|:{1,3}=|\|\|:|<=|=>|:|\?=)(?:'|\"|\s|=|\x60){0,5}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:['|\"|\n|\r|\s|\x60|;]|$)
+UUID	python	y	^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+UUID	javascript	y	^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+UUID	javascript	y	^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$
+UUID	javascript	y	^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$
+UUID	javascript	y	^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$
+UUID	python	y	^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+UUID	javascript	y	^(?:urn:uuid:)?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$
+UUID	python	y	(?i)(?:messagebird|message-bird|message_bird)(?:[0-9a-z\-_\t .]{0,20})(?:[\s|']|[\s|"]){0,3}(?:=|>|:{1,3}=|\|\|:|<=|=>|:|\?=)(?:'|\"|\s|=|\x60){0,5}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:['|\"|\n|\r|\s|\x60|;]|$)
+UUID	python	y	\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z
+UUID	python	y	^(mrk-)?[A-F0-9]{8}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{12}$
+UUID	javascript	y	^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$
+UUID	python	y	(?i)(?:snyk)(?:[0-9a-z\-_\t .]{0,20})(?:[\s|']|[\s|"]){0,3}(?:=|>|:{1,3}=|\|\|:|<=|=>|:|\?=)(?:'|\"|\s|=|\x60){0,5}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:['|\"|\n|\r|\s|\x60|;]|$)
+UUID	python	y	(?i)(?:sendbird)(?:[0-9a-z\-_\t .]{0,20})(?:[\s|']|[\s|"]){0,3}(?:=|>|:{1,3}=|\|\|:|<=|=>|:|\?=)(?:'|\"|\s|=|\x60){0,5}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:['|\"|\n|\r|\s|\x60|;]|$)
+UUID	python	y	(?i)(?:heroku)(?:[0-9a-z\-_\t .]{0,20})(?:[\s|']|[\s|"]){0,3}(?:=|>|:{1,3}=|\|\|:|<=|=>|:|\?=)(?:'|\"|\s|=|\x60){0,5}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:['|\"|\n|\r|\s|\x60|;]|$)
+UUID	python	y	\A[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z
+UUID	python	y	[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}
+UUID	python	y	(?:urn:uuid:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\{[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}|[0-9a-f]{32}
+UUID	python	y	(?i)(?:hubspot)(?:[0-9a-z\-_\t .]{0,20})(?:[\s|']|[\s|"]){0,3}(?:=|>|:{1,3}=|\|\|:|<=|=>|:|\?=)(?:'|\"|\s|=|\x60){0,5}([0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})(?:['|\"|\n|\r|\s|\x60|;]|$)
+UUID	python	y	(?i)(?:squarespace)(?:[0-9a-z\-_\t .]{0,20})(?:[\s|']|[\s|"]){0,3}(?:=|>|:{1,3}=|\|\|:|<=|=>|:|\?=)(?:'|\"|\s|=|\x60){0,5}([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:['|\"|\n|\r|\s|\x60|;]|$)
+UUID	python	y	^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$
+quoted string	python	y	(?#the __version__ assignment, optionally annotated Final[str], with a double-quoted value)__version__(?:: Final\[str\])? = "(?P<version>[^"]+)"
+quoted string	python	y	@import "(.*?)"
+quoted string	javascript	y	<[^>\s]*\s((?:'[^']*'|"[^"]*"|`[^`\n]*`|\{[^}]*\}|=>|[^>]*?)*)
+quoted string	python	y	\n    \s*                            # Optional whitespace at start of cookie\n    (?P<key>                       # Start of group 'key'\n    # aiohttp has extended to include [] for compatibility with real-world cookies\n    [\w\d!#%&'~_`><@,:/\$\*\+\-\.\^\|\)\(\?\}\{\[\]]+   # Any word of at least one letter\n    )                              # End of group 'key'\n    (                              # Optional group: there may not be a value.\n    \s*=\s*                          # Equal Sign\n    (?P<val>                         # Start of group 'val'\n    "(?:[^\\"]|\\.)*"                  # Any double-quoted string (properly closed)\n    |                                  # or\n    "[^";]*                            # Unmatched opening quote (differs from SimpleCookie - issue #7993)\n    |                                  # or\n    # Special case for "expires" attr - RFC 822, RFC 850, RFC 1036, RFC 1123\n    (\w{3,6}day|\w{3}),\s              # Day of the week or abbreviated day (with comma)\n    [\w\d\s-]{9,11}\s[\d:]{8}\s        # Date and time in specific format\n    (GMT|[+-]\d{4})                     # Timezone: GMT or RFC 2822 offset like -0000, +0100\n                                        # NOTE: RFC 2822 timezone support is an aiohttp extension\n                                        # for issue #4493 - SimpleCookie does NOT support this\n    |                                  # or\n    # ANSI C asctime() format: "Wed Jun  9 10:18:14 2021"\n    # NOTE: This is an aiohttp extension for issue #4327 - SimpleCookie does NOT support this format\n    \w{3}\s+\w{3}\s+[\s\d]\d\s+\d{2}:\d{2}:\d{2}\s+\d{4}\n    |                                  # or\n    [\w\d!#%&'~_`><@,:/\$\*\+\-\.\^\|\)\(\?\}\{\=\[\]]*      # Any word or empty string\n    )                                # End of group 'val'\n    )?                             # End of optional value group\n    \s*                            # Any number of spaces.\n    (\s+|;|$)                      # Ending either at space, semicol
+quoted string	python	y	\n  ^FOREIGN\ KEY \s* \(   # FOREIGN KEY, arbitrary whitespace, literal '('\n    (?P<columns>         # Start a group to capture the referring columns\n      (?:                # Start a non-capturing group\n        \s*              # Arbitrary whitespace\n        ([_a-zA-Z][\w$]* | ("[^"]+")+)   # SQL identifier\n        \s*              # Arbitrary whitespace\n        ,?               # There will be a colon if this isn't the last one\n      )+                 # Close the non-capturing group; require at least one\n    )                    # Close the 'columns' group\n  \s* \)                 # Arbitrary whitespace and literal ')'\n  \s* REFERENCES \s*\n    ((?P<referred_schema>([_a-zA-Z][\w$]* | ("[^"]*")+))\.)? # SQL identifier\n    (?P<referred_table>[_a-zA-Z][\w$]* | ("[^"]*")+)         # SQL identifier\n  \s* \(   # FOREIGN KEY, arbitrary whitespace, literal '('\n    (?P<referred_columns> # Start a group to capture the referring columns\n      (?:                # Start a non-capturing group\n        \s*              # Arbitrary whitespace\n        ([_a-zA-Z][\w$]* | ("[^"]+")+)   # SQL identifier\n        \s*              # Arbitrary whitespace\n        ,?               # There will be a colon if this isn't the last one\n      )+                 # Close the non-capturing group; require at least one\n    )                    # Close the 'columns' group\n  \s* \)                 # Arbitrary whitespace and literal ')'\n
+quoted string	javascript	y	^<!doctype[ \n\r\t\f]*([^ \n\r\t\f>]+)[ \n\r\t\f]*(?:public[ \n\r\t\f]*("[^">]*"|'[^'>]*')[ \n\r\t\f]*("[^">]*"|'[^'>]*')?|system[ \n\r\t\f]*("[^">]*"|'[^'>]*'))?([^]*)$
+quoted string	python	y	f'([^'\\]|(\\.))*'
+quoted string	javascript	y	^url\("([^"]+)"\)$
+quoted string	python	y	\n(rel\s*=\s*(?:"(?P<rel1>[^"]*)"|'(?P<rel2>[^']*)'|(?P<rel3>[^>\s\n]*))\s+)?\nhref\s*=\s*(?:"(?P<url1>[^"]*)"|'(?P<url2>[^']*)'|(?P<url3>[^>\s\n]*))\n(\s+rel\s*=\s*(?:"(?P<rel4>[^"]*)"|'(?P<rel5>[^']*)'|(?P<rel6>[^>\s\n]*)))?\n
+quoted string	python	y	([\w:]+)\s*(=|\^=)\s*\"(.*)\"
+quoted string	python	y	^((?:[^"\n]|"(?:[^"\\\n]|\\.)*")*?)//.*
+quoted string	javascript	y	(["'])(?:\\.|(?!\1).)*\1|[^"']+
+quoted string	python	y	\n  [a-zA-Z][^`\t\n\r\f />]*           # tag name\n  [\t\n\r\f /]*                     # optional whitespace before attribute name\n  (?:(?<=['"\t\n\r\f /])[^`\t\n\r\f />][^\t\n\r\f /=>]*  # attribute name\n    (?:=                            # value indicator\n      (?:'[^']*'                    # LITA-enclosed value\n        |"[^"]*"                    # LIT-enclosed value\n        |(?!['"])[^>\t\n\r\f ]*     # bare value\n       )\n     )?\n    [\t\n\r\f /]*                   # possibly followed by a space\n   )*\n   >?\n
+quoted string	javascript	y	<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>| xmlns:xlink="[^"]*"
+quoted string	javascript	y	(?:^|\s)([^\s=]+)=(?:"([^"]*)"|'([^']*)'|([^\s"']+))(?=\s|$)
+quoted string	python	y	(?:^| >> )internal:describe=("(?:[^"\\]|\\.)*")$
+quoted string	python	y	^\s*=\s*\"([^\"\\]*(?:\\.[^\"\\]*)*)\"
+quoted string	javascript	y	"([^"]+)":
+quoted string	python	y	\bcast\s*\((.*?)\s+as\s+\n        (?:"[^"]+"|\w+)(?:\.(?:"[^"]+"|\w+))?    # name, "char", schema.name\n        (?:\s+(?:varying|precision))?            # character varying\n        (?:\s*\(\s*\d+(?:\s*,\s*\d+)?\s*\))?     # (10), (10, 2)\n        (?:\s+with(?:out)?\s+time\s+zone)?       # timestamp with time zone\n        (?:\s*\[\s*\d*\s*\])*                    # text[]\n        \s*\)
+quoted string	javascript	y	version "[^"]+"
+quoted string	python	y	(?i)^(?P<sheet>(?:'[^']+'|\[[^\]]+\]|[^'!\[]+)+)!(?P<left>\$?[A-Z]{1,3}\$?\d+):(?P=sheet)!(?P<right>\$?[A-Z]{1,3}\$?\d+)$
+quoted string	python	y	(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\s]+)["']
+quoted string	python	y	branch\s*=\s*["\']([^"\']+)["\']|\?branch=([A-Za-z0-9._/\-]+)
+quoted string	python	y	(?#double quoted string)"(?:[^"\\\n]|\\.)*"|(?#single quoted string)'(?:[^'\\\n]|\\.)*'|(?#block comment)/\*.*?\*/|(?#line comment)//[^\n]*
+quoted string	python	y	<a[^>]*\shref=["']([^;?"']+?)[;?"']
+quoted string	python	y	(given|when|then) \"(?P<step>.*)\"
+quoted string	python	y	bind\(\s*(?P<lang>[^,]+)(?:\s*,\s*name\s*=\s*["\'](?P<name>[^"\']+)["\']\s*)?\)
+quoted string	python	y	^Class name '.*' contains anti-pattern '.*' - use specific domain terminology$
+quoted string	python	y	"(?:\\.|[^"\\])*"
+quoted string	javascript	y	^\s*([^\s[]+)(?:\s+(?:PUBLIC\s+("[^"]*"|'[^']*')|SYSTEM)\s+("[^"]*"|'[^']*'))?
+quoted string	python	y	(\n        '(?:[^'\\]*(?:\\.[^'\\]*)*)'  |\n        "(?:[^"\\]*(?:\\.[^"\\]*)*)"\n    )
+quoted string	javascript	y	\.|\[(?:[^[\]]*|(["'])(?:(?!\1)[^\\]|\\.)*?\1)\]
+quoted string	python	y	^(?:\w+: )?Importing (?:test )?library '[^']*' failed: 
+quoted string	python	y	extra == "([^"]+)"
+quoted string	python	y	\n    <!DOCTYPE\s+(\n     [a-zA-Z_][a-zA-Z0-9]*\n     (?: \s+      # optional in HTML5\n     [a-zA-Z_][a-zA-Z0-9]*\s+\n     "[^"]*")?\n     )\n     [^>]*>\n
+quoted string	python	y	^extern\s*"[^"]*"\s*\{
+quoted string	python	y	'(?:[^']|'')*'
+quoted string	python	y	".*"
+quoted string	python	y	attachment; filename="(.*?)"
+quoted string	python	y	\s*bind\(\s*(?P<lang>[^,]+)\s*,\s*name\s*=\s*"(?P<lang_name>[^"]+)"\s*\)
+key and value	javascript	y	((?!\d|-{2}|-\d)[\w\u00A0-\uFFFF:!%.~<-]+)=(?:"[^"]*"|'[^']*'|(\{)((?:[`(][^`)]*[`)]|[^}])+)(\}))
+key and value	javascript	y	^([^\:]+)\:(.*)
+key and value	python	y	^([^=]*)=(.*)$
+key and value	javascript	y	^([^=]*)=
+key and value	javascript	y	(^|[?&#;])([^=&;\s?#/]+)=([^&;\s#]+)
+key and value	python	y	([^=]+)="?([^"]+)"?
+key and value	javascript	y	;\s*([^=]+)=([^;]+)
+key and value	javascript	y	([^=]+)\s*=\s*("[^"]*"|'[^']*'|[^>\s]+)\s*
+key and value	python	y	\n        <                         # start of opening tag\n        ([\w.:]+)                 # tag name, possibly namespaced\n        (\s([\w.:]+=              # space and attribute name followed by =\n            ((".*?")|('.*?'))     # attribute value, single or double quoted\n        )?)*/?>                   # end of opening tag, possibly self closing\n        |</([\w.]+)>              # or a closing tag\n        
+key and value	javascript	y	([^=]+)=([^,]*)
+key and value	python	y	\n        <                         # start of opening tag\n        ([\w.:]+)                 # tag name, possibly namespaced\n        (\s([\w.:]+=              # space and attribute name followed by =\n            ((".*?")|('.*?')      # attribute value, single or double quoted\n             |([^\s'"<>]+))       # or unquoted\n        )?)*/?>                   # end of opening tag, possibly self closing\n        |</([\w.]+)>              # or a closing tag\n        
+key and value	python	y	^([^:]*):(.*)$
+key and value	python	y	### ASCCONV BEGIN((?:\s*[^=\s]+=[^=\s]+)*) ###\n(.*?)\n### ASCCONV END ###
+key and value	python	y	(?ms)^([^=]+)=(.*?)$
+key and value	python	y	\s*(\w+)\s*=\s*(?:'([^']*)'|\"([^\"]*)\")
+path	javascript	n	^([^/]+\/[^;,]+)[^,]*?(;base64)?,
+path	javascript	y	\/index$
+path	python	y	<link rel="stylesheet" href="(http([^/"]*/)+)
+path	python	y	/evm/smart-accounts/[^/]+/lend/
+path	python	y	^(https|s3)://([^/]+)/?(.*)$
+path	python	y	^(?P<bucket>projects/[^/]+/buckets/[^/]+)(?:/.*)?$
+path	python	y	^/\* esm\.sh - ((?:@[^/@\s]+/)?[^@\s]+)@([^\s/*]+)
+path	python	y	^(?P<bucket>projects/[^/]+/buckets/[^/]+)/managedFolders(?:/.*)?$
+path	javascript	y	\.[^./\\]+$
+path	python	y	/sse(/|\?|&|$)
+path	python	y	^hf://datasets/([^/@]+/[^/@]+?)(?:@([^/]+))?/(.+)$
+path	javascript	y	^https:\/\/typekit\.com\/api\/v1\/json\/kits\/([^/]+)\/published$
+path	python	y	^/.*/.ipykernel/.*/command-.*
+path	python	y	^(?P<bucket>arn:(aws).*:s3:[a-z\-0-9]*:[0-9]{12}:accesspoint[:/][^/]+)/?(?P<key>.*)$
+path	javascript	y	\\\/\\\*\\\*(?=\\\/|$)
+path	python	y	(^.*)(?:^|/)(\w+).framework(?:/(?:Versions/([^/]+)/)?\2)?$
+path	python	y	\n    (?P<prefix>.+)                          # $HOMEBREW_PREFIX, as printed by `brew --prefix`\n    /(?:opt/python[^/]*                     # formula link: python, python3, python@3.13 or python-freethreading\n       |Cellar/python[^/]*/[0-9._abrc]+)    # formula keg, named by version as sitecustomize matches it, e.g. 3.13.7_1\n    /Frameworks/PythonT?\.framework         # framework build, PythonT for python-freethreading\n    /Versions/[^/]+                         # interpreter version, such as 3.13\n    
+path	javascript	y	\[([^/\\])\]
+path	javascript	y	\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$
+path	javascript	y	^[/\\](?![/\\])|^[/\\]{2}(?!\.)|^[A-Za-z]:[/\\]
+path	python	y	(/registry/registry_[^/]*|/registry_infra_[^/]*)
+path	python	y	(?#optional drive letter)(?:[A-Za-z]:)?(?#a path separator)[/\\](?#path characters up to a space or parenthesis)[^\s()]+
+path	javascript	y	(?:file:\/\/)?(?:[a-zA-Z]:\\|\/).*?:\d+:\d+
+path	python	y	^https?://[^/]+/(?:(datasets|spaces|kernels)/)?([^/?]+(?:/[^/?]+)?)/resolve/
+path	python	n	([^\047"\140/\000-\040]+)|((?:(?:\047[^\047\\\r\n]*(?:\\(?:[^\r\n]|\r?\n|\r)[^\047\\\r\n]*)*\047)|(?:"[^"\\\r\n]*(?:\\(?:[^\r\n]|\r?\n|\r)[^"\\\r\n]*)*")|(?:\140[^\140\\]*(?:\\(?:[^\r\n]|\r?\n|\r)[^\140\\]*)*\140))[^\047"\140/\000-\040]*)|(?<=[)])((?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*(?:(?:(?://[^\r\n]*)?[\r\n])(?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*)*)((?:/(?![\r\n/*])[^/\\\[\r\n]*(?:(?:\\[^\r\n]|(?:\[[^\\\]\r\n]*(?:\\[^\r\n][^\\\]\r\n]*)*\]))[^/\\\[\r\n]*)*/[a-z]*))(?=(?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*(?:(?:(?://[^\r\n]*)?[\r\n])(?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*)*\.(?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*(?:(?:(?://[^\r\n]*)?[\r\n])(?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*)*[a-z])|(?<=[(,=:\[!&|?{};\r\n+*-])((?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*(?:(?:(?://[^\r\n]*)?[\r\n])(?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*)*)((?:/(?![\r\n/*])[^/\\\[\r\n]*(?:(?:\\[^\r\n]|(?:\[[^\\\]\r\n]*(?:\\[^\r\n][^\\\]\r\n]*)*\]))[^/\\\[\r\n]*)*/[a-z]*))((?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*(?:(?:(?://[^\r\n]*)?[\r\n])(?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*)+(?=[^\000-\040&)+,.:;=?\]|}-]))?|(?<=[\000-#%-,./:-@\[-^\140{-~-]return)((?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*(?:((?:(?://[^\r\n]*)?[\r\n]))(?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*)*)((?:/(?![\r\n/*])[^/\\\[\r\n]*(?:(?:\\[^\r\n]|(?:\[[^\\\]\r\n]*(?:\\[^\r\n][^\\\]\r\n]*)*\]))[^/\\\[\r\n]*)*/[a-z]*))((?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*(?:(?:(?://[^\r\n]*)?[\r\n])(?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/*][^*]*\*+)*/))*)+(?=[^\000-\040&)+,.:;=?\]|}-]))?|(?<=[^\000-!#%&(*,./:-@\[\\^{|~])((?:[\000-\011\013\014\016-\040]|(?:/\*[^*]*\*+(?:[^/
+path	javascript	y	^(@babel\/)(?!preset-|[^/]+\/)
+path	python	y	^projects/[^/]+/locations/[^/]+/evaluationMetrics/[^/]+$
+path	javascript	y	^[/\\]{2}
+path	javascript	y	^file:(?:\/\/((?![a-z]:)[^/#?]*)?)?(\/?[^#?]*)(\?[^#]*)?(#.*)?
+path	python	y	~[^/]*(?=/|$)
+path	python	y	^(/p/[^/]+)?/mcp/?$
+path	javascript	n	\/(.*)\/(\w?)$
+path	javascript	y	^[A-Za-z]:\\$
+path	javascript	y	[/\\]node_modules[/\\]
+path	javascript	y	^\^*(?:\\\*\\\*\\\/)+
+path	javascript	y	\bgithub.com[:\/]([^\/"]+)\/([^\/"]+)
+path	python	y	^arn:aws:sagemaker:[^:]+:\d+:model-package-group/[^/]+$
+path	python	y	//aiplatform\.googleapis\.com/projects/(?P<project_id>[^/]+)/locations/(?P<location>[^/]+)/reasoningEngines/(?P<agent_engine_id>[^/]+)
+path	javascript	y	([^\\\/]+)$
+path	javascript	y	[/\\]node_modules[/\\]*$
+host name	python	y	^\d{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com/[a-z0-9._/-]+(:[a-zA-Z0-9._-]+)?$
+host name	python	y	s3[\.\-](?:(?:dualstack|fips)[\.\-])?([^.]*)\.amazonaws\.com
+host name	python	y	\.(?P<region>[^.]+)\.amazonaws\.com
+host name	python	y	https:\/\/[a-z0-9]+\.webhook\.office\.com\/webhookb2\/[a-z0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}@[a-z0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}\/IncomingWebhook\/[a-z0-9]{32}\/[a-z0-9]{8}-([a-z0-9]{4}-){3}[a-z0-9]{12}
+host name	python	y	["']https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?:[/"':]|$)
+host name	python	y	^(\d{12}|arn:aws(-cn|-us-gov)?:iam::\d{12}:(root|role/.+|user/.+)|[a-z0-9-]+\.amazonaws\.com)$
+host name	python	y	bedrock-mantle\.[a-z0-9-]+\.api\.aws|bedrock-runtime(-fips)?\.[a-z0-9-]+\.amazonaws\.com
+host name	python	n	^(?P<env>dev|prod|staging|test|local)\.(?P<domain>[a-z][a-z0-9-]*[a-z0-9]|[a-z])\.(?P<category>commands|events|intents)\.(?P<version>v\d+)$
+host name	python	y	^athena\.([a-z0-9-]+)\.amazonaws\.(com|com.cn)$
+host name	python	n	^[^@]+@[^@]+\.gserviceaccount\.com$
+host name	python	y	^([\w\-]+\-docker\.pkg\.dev|([\w]+\.|)gcr\.io)
+host name	javascript	y	^(?=.{1,253}$)([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$
+host name	python	y	(vpce-.+\.)?git-codecommit(-fips)?\.([^.]+)\.(vpce\.)?amazonaws\.com
+host name	python	n	^onex\.(?P<domain>[a-z][a-z0-9-]*[a-z0-9]|[a-z])\.(?P<type>commands|events|intents|snapshots)$
+host name	javascript	y	^(?!\.)(?!.*\.\.)([A-Za-z0-9_'+\-\.]*)[A-Za-z0-9_+-]@([A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$
+host name	javascript	y	^(?:[A-Za-z0-9_'+\-]+\.)*[A-Za-z0-9_'+\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\-]*\.)+[A-Za-z]{2,}$
+host name	python	y	^(\*\.)?(?:[a-zA-Z0-9](?:[a-zA-Z0-9\-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$
+host name	python	y	[a-z0-9][a-z0-9.-]*\.kafka\.[a-z0-9-]+\.amazonaws\.com(?![a-z0-9.-])
+host name	python	y	(?:(?P<ipv4>(?:\d{1,3}\.){3}\d{1,3})(?=$|[/:#?])|(?P<ipv6>\[[A-F0-9]*:[A-F0-9:]+\])(?=$|[/:#?])|(?P<domain>[^\s/:?#]+))?(?::(?P<port>\d+))?
+log line	python	y	\n    ^ (?:\n      DEBUG | INFO | HINWEIS | WARNUNG | FEHLER | LOG | FATAL | PANIK  # de\n    | DEBUG | INFO | NOTICE | WARNING | ERROR | LOG | FATAL | PANIC  # en\n    | DEBUG | INFO | NOTICE | WARNING | ERROR | LOG | FATAL | PANIC  # es\n    | DEBUG | INFO | NOTICE | ATTENTION | ERREUR | LOG | FATAL | PANIC  # fr\n    | DEBUG | INFO | NOTICE | PERINGATAN | ERROR | LOG | FATAL | PANIK  # id\n    | DEBUG | INFO | NOTIFICA | ATTENZIONE | ERRORE | LOG | FATALE | PANICO  # it\n    | DEBUG | INFO | NOTICE | WARNING | ERROR | LOG | FATAL | PANIC  # ja\n    | \ub514\ubc84\uadf8 | \uc815\ubcf4 | \uc54c\ub9bc | \uacbd\uace0 | \uc624\ub958 | \ub85c\uadf8 | \uce58\uba85\uc801\uc624\ub958 | \uc190\uc0c1  # ko\n    | DEBUG | INFORMACJA | UWAGA | OSTRZE\u017bENIE | B\u0141\u0104D | DZIENNIK | KATASTROFALNY | PANIKA  # pl\n    | DEPURA\xc7\xc3O | INFO | NOTA | AVISO | ERRO | LOG | FATAL | P\xc2NICO  # pt_BR\n    | \u041e\u0422\u041b\u0410\u0414\u041a\u0410 | \u0418\u041d\u0424\u041e\u0420\u041c\u0410\u0426\u0418\u042f | \u0417\u0410\u041c\u0415\u0427\u0410\u041d\u0418\u0415 | \u041f\u0420\u0415\u0414\u0423\u041f\u0420\u0415\u0416\u0414\u0415\u041d\u0418\u0415 | \u041e\u0428\u0418\u0411\u041a\u0410 | \u0421\u041e\u041e\u0411\u0429\u0415\u041d\u0418\u0415 | \u0412\u0410\u0416\u041d\u041e | \u041f\u0410\u041d\u0418\u041a\u0410  # ru\n    | DEBUG | INFO | NOTIS | VARNING | FEL | LOGG | FATALT | PANIK  # sv\n    | DEBUG | B\u0130LG\u0130 | NOT | UYARI | HATA | LOG | \xd6L\xdcMC\xdcL\ \(FATAL\) | KR\u0130T\u0130K  # tr\n    | \u041d\u0410\u041b\u0410\u0413\u041e\u0414\u0416\u0415\u041d\u041d\u042f | \u0406\u041d\u0424\u041e\u0420\u041c\u0410\u0426\u0406\u042f | \u041f\u041e\u0412\u0406\u0414\u041e\u041c\u041b\u0415\u041d\u041d\u042f | \u041f\u041e\u041f\u0415\u0420\u0415\u0414\u0416\u0415\u041d\u041d\u042f | \u041f\u041e\u041c\u0418\u041b\u041a\u0410 | \u0417\u0410\u041f\u0418\u0421\u0423\u0412\u0410\u041d\u041d\u042f | \u0424\u0410\u0422\u0410\u041b\u042c\u041d\u041e | \u041f\u0410\u041d\u0406\u041a\u0410  # uk\n    | \u8c03\u8bd5 | \u4fe1\u606f | \u6ce8\u610f | \u8b66\u544a | \u9519\u8bef | \u65e5\u5fd7 | \u81f4\u547d\u9519\u8bef | \u6bd4\u81f4\u547d\u9519\u8bef\u8fd8\u8fc7\u5206\u7684\u9519\u8bef  # zh_CN\n    ) : \s+\n    
+log line	python	n	(.*T\d\d:\d\d:\d\d)(\.\d+)(.*)
+user agent	javascript	y	Android
+user agent	javascript	y	EdgiOS|EdgA|Edg\/
+user agent	javascript	y	(samsungbrowser|tizen|roku|konqueror|icab|crios|opera|ucbrowser|chatgptbrowser|chrome|safari|firefox|camino|msie|trident(?=\/))\/?\s*(\.?\d+(\.\d+)*)
+user agent	javascript	y	Trident(?:.*rv\:(\d+)\.(\d+)(?:\.(\d+))?)?
+user agent	javascript	y	firefox\/(\d+)
+user agent	javascript	y	Chrome\/(\d+)
+user agent	javascript	y	applewebkit\/(\d+)
+user agent	javascript	y	(edge|trident)\/(\d+)
+user agent	javascript	y	Firefox\/
+user agent	javascript	n	^(?:\.\/)(?!(?:(?:(?:.*\+api)|(?:\+html)|(?:\+middleware)))\.[tj]sx?$).*(?:\.android|\.web)?\.[tj]sx?$
+user agent	javascript	n	^chrome:\/\/chrome\/
+user agent	javascript	y	Safari\/
+user agent	python	n	android_(\d+)_(.+)
+user agent	javascript	y	MSIE(?:\W+(\d+)\.(\d+)(?:\.(\d+))?)?
+user agent	javascript	y	Chrome\/
+user agent	javascript	y	Android ([0-9]{0,}\.[0-9]{0,})
+user agent	javascript	y	iPhone|iPad|iPod
+user agent	javascript	y	(Chrome\/)[\d.]+
+user agent	javascript	y	iPad|iPhone|iPod
+user agent	javascript	y	(Mac|iPhone|iPod|iPad)
+user agent	javascript	n	^(?:\.\/)(?!(?:(?:(?:.*\+api)|(?:\+middleware)|(?:\+(html|native-intent))))\.[tj]sx?$).*(?:\.android|\.ios|\.native)?\.[tj]sx?$
+user agent	javascript	y	Edge\/(\d+)
+user agent	javascript	y	(\w*Chrome\/[\d.]+)
+user agent	rust	n	(?i:(?:\b|_)android(?:eabi)?(?:\b|_))
+user agent	javascript	y	googlebot|google webmaster tools|bingbot|yahoo! slurp|baiduspider|yandexbot|duckduckbot
+user agent	javascript	y	iPad|Macintosh
+MAC address	python	y	\b([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b
+JSON path	javascript	y	\[(\d+)\]
+JSON path	python	n	\[(\d+) (.*?)\] (.*)
+JSON path	python	n	^\[(?P<index>\d+)\]?\s+(?P<percentage_time>\d+\.\d+)\s+(?P<self>\d+\.\d+)\s+(?P<descendants>\d+\.\d+)\s+(?P<name>\S.*?)(?:\s+<cycle\s(?P<cycle>\d+)>)?\s+\[(\d+)\]\s*$
+JSON path	python	n	^\[(?P<index>\d+)\]?\s+(?P<percentage_time>\d+\.\d+)\s+(?P<self>\d+\.\d+)\s+(?P<descendants>\d+\.\d+)\s+<cycle\s(?P<cycle>\d+)\sas\sa\swhole>\s+\[(\d+)\]\s*$
+JSON path	python	n	^\[(?P<index>\d+)\]?\s+(?P<percentage_time>\d+\.\d+)\s+(?P<self>\d+\.\d+)\s+(?P<descendants>\d+\.\d+)\s+(?:(?P<called>\d+)(?:\+(?P<called_self>\d+))?)?\s+(?P<name>\S.*?)(?:\s+<cycle\s(?P<cycle>\d+)>)?\s\[(\d+)\]$
+JSON path	javascript	y	^\[(\d+)\]$
+JSON path	python	n	^\[(?P<index>\d+)\]?\s+(?P<percentage_time>\d+\.\d+)\s+(?P<self>\d+\.\d+)\s+(?P<descendants>\d+\.\d+)\s+(?:(?P<called>\d+)(?:\+(?P<called_self>\d+))?)?\s+<cycle\s(?P<cycle>\d+)\sas\sa\swhole>\s\[(\d+)\]$
+JSON path	javascript	y	^\[(\d+)\]
+JSON path	javascript	y	^\[\d+\]$
+JSON path	python	y	\[\d+\]$
+phone number	javascript	y	^\+[1-9]\d{6,14}$
+phone number	javascript	y	^\+[1-9]\d{1,14}$
+phone number	python	y	^\+?[1-9]\d{1,14}$
+unnamed	python	none	publishers/deepseek-ai/models/deepseek
+unnamed	python	none	^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_:-]*)\s*\(\s*\)\s*\{?\s*$
+unnamed	javascript	none	:
+unnamed	python	none	(?xi)\n      \btests?\b\n    | \bred[\s-]first\b\n    | \bfails?\s+today\b\n    | \brefuses?\b\n    | \braises?\b\n    | \bretr(y|ies|ied)\b\n    | \bstops?\s+after\b\n    | \bhandler\b\n    | \bsuite\b\n    
+unnamed	python	none	^([A-Za-z]|[0-9][0-9])$
+unnamed	javascript	path	\/+
+unnamed	python	none	([\u767e\u4f70])([\u5341\u62fe])
+unnamed	python	none	^gw
+unnamed	python	identifier check	[A-Za-z_][A-Za-z0-9_]*(?:[-.][A-Za-z0-9_]+)*
+unnamed	javascript	none	^[\u0020-\u007f]*$
+unnamed	javascript	none	^\)+$
+unnamed	javascript	none	^[^\\"]
+unnamed	python	white space clean-up	\r\n|\t|\n|\r
+unnamed	python	identifier check	^[A-Za-z0-9](-*[A-Za-z0-9])*$
+unnamed	javascript	date and time	^(\u0641\u0631\u0648\u0631\u062f\u06cc\u0646|\u0627\u0631\u062f\u06cc\u0628\u0647\u0634\u062a|\u062e\u0631\u062f\u0627\u062f|\u062a\u06cc\u0631|\u0645\u0631\u062f\u0627\u062f|\u0634\u0647\u0631\u06cc\u0648\u0631|\u0645\u0647\u0631|\u0622\u0628\u0627\u0646|\u0622\u0630\u0631|\u062f\u06cc|\u0628\u0647\u0645\u0646|\u0627\u0633\u0641\u0646\u062f)
+unnamed	javascript	path	next(\\|\/|\\\\).*(\\|\/|\\\\)target\.css$
+unnamed	javascript	none	^\s*([^;\s]*)(?:;|\s|$)
+unnamed	python	none	^(.*(?:else|\)\s*const)\s*)\{
+unnamed	javascript	white space clean-up	^\r?\n
+unnamed	python	none	#\s*pylint:\s*disable=\s*(\w+)
+unnamed	python	none	([^a-z][a-z]+)
+unnamed	javascript	none	^(?:y|yes|true|1|on)$
+unnamed	javascript	none	^[$\u200c\u200d\p{ID_Continue}]$
+unnamed	python	none	^(?:<<)$
+unnamed	python	key and value	([A-Z_]+)\s*=\s*(\d+)
+unnamed	javascript	none	^[*?]+$
+unnamed	python	none	# Source: .*/training-config\.yaml.*?config\.yaml: \|-\n(.*?)(?=---|\Z)
+unnamed	python	none	timestamp_ltz\(\s*(\d+)\s*\)
+unnamed	javascript	identifier check	^c[a-z0-9]{20,32}$
+unnamed	python	none	cp3\d
+unnamed	python	identifier check	[^\w\-]
+unnamed	javascript	none	^at +
+unnamed	javascript	white space clean-up	^[ \t]+|(?<![ \t])[ \t]+$
+unnamed	javascript	none	\{([a-zA-Z0-9_][a-zA-Z0-9_-]*?)\}
+unnamed	python	none	/\* Class (..) - (.+) \*/
+unnamed	javascript	none	[.\s]$
+unnamed	python	none	extern[\t ]+"[Cc]"[\t \n\r]*{
+unnamed	python	none	^([^\[\]:]+)(:\d+)?$
+unnamed	javascript	none	\r\n?
+unnamed	python	none	^(no|not|non)[-_ ](label|labels|match|matches|category|categories|categ|class|classes|tag|tags|value|values|answer|answers|entity|entities|fit|applicable|other|others|response|responses|intent|intents)\b
+unnamed	javascript	none	<%([\s\S]+?)%>
+unnamed	python	key and value	(?:DISTRIB_RELEASE\s*=)\s*(.*)
+unnamed	javascript	none	exceeds model context window
+unnamed	javascript	none	^Symbol\((.*)\)(.*)$
+unnamed	python	none	;
+unnamed	python	none	(operator|[^\s(<])(?:L|UL|LL|ULL|l|ul|ll|ull)?<<([^\s,=<])
+unnamed	python	path	^projects/(?P<project>.+?)/notificationChannels/(?P<notification_channel>.+?)$
+unnamed	javascript	none	\t
+unnamed	python	none	DECIMAL-PLACES ([0-9]+)
+unnamed	python	none	[A-Z]{2}
+unnamed	python	none	^enum_(.+)\.py$
+unnamed	javascript	none	^\/([\s\S]*)\/([gimy]*)$
+unnamed	javascript	none	\(eval code
+unnamed	javascript	none	[?\uff1f]
+unnamed	javascript	number	^-[0-9]$
+unnamed	python	none	\\u(?P<hexval>[0-9a-fA-F]{4})
+unnamed	python	none	\w+
+unnamed	python	none	window.cdc_adoQpoasnfa76pfcZLmcfl_(Array|Promise|Symbol|Object|Proxy|JSON|Window)
+unnamed	python	none	^\\\w+$
+unnamed	python	path	(?:gh\s+pr\s+(?:view|checks|diff)\s+|/(?:pulls|issues)/)(\d+)
+unnamed	python	none	(?P<pre>.*([^\\]")|^")(?P<str1>([^\\"]|\\.)*)"\s+"(?P<str2>([^\\"]|\\.)*)(?P<post>".*)
+unnamed	javascript	identifier check	[^\dA-Za-z]
+unnamed	javascript	none	^claude-opus-5-5(?=$|[^a-z0-9])
+unnamed	python	path	^(?:\.|%2[eE]){1,2}$
+unnamed	javascript	secret-looking value	\bPMAK-[a-zA-Z0-9]{24,59}\b
+unnamed	javascript	none	RUST_BACKTRACE
+unnamed	rust	none	^(?P<p1>[A-Z_]+)\s+or\s+(?P<p2>[A-Z_]+)$
+unnamed	python	path	/
+unnamed	python	none	coding[:=]\s*([-\w.]+)
+unnamed	javascript	none	\\([.[\]])
+unnamed	python	none	^(?:[A-Z0-9_]*_)?(?:URL|DSN|ENDPOINT)$
+unnamed	python	none	\s*,\s*
+unnamed	python	key and value	^(?:(?P<name>.*?)\s*:\s*)?(?P<type>.*?)$
+unnamed	python	version number	v[0-9]+.*
+unnamed	javascript	none	[?*()[\]]
+unnamed	python	none	\\(x[0-9a-fA-F]{2}|.)
+unnamed	javascript	none	^(?:GET|HEAD)$
+unnamed	python	none	(.+::)?[A-Z][A-Z0-9_]*
+unnamed	javascript	none	\r(?!\n)
+unnamed	python	identifier check	^[a-z0-9]+(?:-[a-z0-9]+)*$
+unnamed	python	none	[<\[][^>\]]*[>\]]
+unnamed	javascript	none	request size exceeds[\s\S]*context window
+unnamed	javascript	none	^(not )?ok(?: ([0-9]+))?(?:(?: -)?( .*?))?(\{?)\n$
+unnamed	python	none	\[\s*\.\.\.\s*\]
+unnamed	rust	none	(?i:(?:\b|_)freebsd(?:\b|_))
+unnamed	python	secret-looking value	\b(Bearer\s+)[A-Za-z0-9._~+/-]{10,}=*
+unnamed	python	number	(-?)0(\d+)$
+unnamed	python	none	\nPss\:\s+(\d+)
+unnamed	javascript	white space clean-up	\s
+unnamed	python	secret-looking value	(?i)(?:yandex)(?:[0-9a-z\-_\t .]{0,20})(?:[\s|']|[\s|"]){0,3}(?:=|>|:{1,3}=|\|\|:|<=|=>|:|\?=)(?:'|\"|\s|=|\x60){0,5}(YC[a-zA-Z0-9_\-]{38})(?:['|\"|\n|\r|\s|\x60|;]|$)
+unnamed	javascript	none	(\\)
+unnamed	javascript	identifier check	[^a-z0-9_-]
+unnamed	python	none	[^a-zA-Z0-9\s\-()\[\]]
+unnamed	python	path	projects/.+/locations/.+/featureGroups/.+/featureMonitors/.+/featureMonitorJobs/.+
+unnamed	javascript	none	^# Subtest(?:: (.*))?\n$
+unnamed	python	URL	%[0-9a-fA-F]{2}
+unnamed	javascript	none	^\W+
+unnamed	python	none	^[ \t]*#[ \t]*(?:line|\d+)\b.*$
+unnamed	python	none	[\x00-\x08\x0A-\x1F\x7F]
+unnamed	javascript	URL	[?#]
+unnamed	javascript	none	[\u2026]|\.\.\.
+unnamed	javascript	none	\\(.)
+unnamed	python	none	(?#a, b, div, or a g followed by up to 15 letters or digits)(?:[ab]|div|g[a-z0-9]{0,15})
+unnamed	javascript	none	^\[.*\]$
+unnamed	javascript	none	\r?\n|\r\n?
+unnamed	javascript	none	Script error\.?
+unnamed	javascript	none	__(vite_ssr_import|vi_import)_\d+__\.
+unnamed	python	none	\s*[:=]*\s+
+unnamed	python	none	\)\s*\)\s*,\s*\(\s*\(
+unnamed	python	date and time	^(?P<person>.*) (?P<time>-?[0-9]+) (?P<timezone>[+-]{0,2}[0-9]+)$
+unnamed	python	none	(\.cpython-|\.cp)\d+t?(?=d?-)
+unnamed	javascript	none	\\([\da-f]{1,6}[\x20\t\r\n\f]?|([\x20\t\r\n\f])|.)
+unnamed	python	none	^\s*(Copyright|\(C\)) .*$
+unnamed	javascript	identifier check	^[0-9a-zA-Z$_]*$
+unnamed	javascript	none	[\n\r]
+unnamed	rust	none	([\|\.\$\+\?\{\}\(\)\[\]])
+unnamed	python	host name	^(\*\.)?[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$
+unnamed	python	none	arn:[\d\w:\-/]*
+unnamed	javascript	none	[\\$.|*+(){^]
+unnamed	javascript	none	\p{M}+
+unnamed	javascript	none	^xyz$
+unnamed	javascript	none	\r\n|\r|\n
+unnamed	python	none	^Evidence-Class:\s+(promotion|hotfix)\s*$
+unnamed	python	URL	^(([^:/?#]+):)?(//([^/?#]*))?([^?#]*)(\?([^#]*))?(#(.*))?
+unnamed	python	none	pdfium-(\d+)\.tar\.bz2
+unnamed	python	none	Raises\n
+unnamed	python	none	\\text\s*{([^{}]*[\u4e00-\u9fff]+[^{}]*)}
+unnamed	python	none	^\s+(?P<self>\d+\.\d+)?\s+(?P<descendants>\d+\.\d+)?\s+(?P<name>\S.*?)(?:\s+<cycle\s(?P<cycle>\d+)>)?(?:\s+\[(?P<index>\d+)\]\s*)?\s*$
+unnamed	javascript	none	\r?\n|\r|\0
+unnamed	javascript	path	\/((?:[^/?()[\]*^\\]|\\.)+)\?(?=\/|$|\()
+unnamed	python	none	^test_(?P<id>[A-Z]{2}(?:_[A-Z]{2,3})?_\d{3})(?:_|$)
+unnamed	javascript	none	\r
+unnamed	javascript	none	###
+unnamed	javascript	none	\{displayName\}
+unnamed	javascript	none	[\.!\?]$
+unnamed	python	none	<patch_index_(\d+)>
+unnamed	python	none	\\\n
+unnamed	javascript	none	(?<![\\$])\{(-?\d+)\.\.(-?\d+)\}
+unnamed	javascript	none	(.*?)\r?\n
+unnamed	rust	none	(?s)(?:<\|start\|>assistant)?<\|channel\|>analysis(?:\s+to=functions\.(?P<name>[\w.\-]+))?.*?<\|message\|>(?P<body>.*?)(?:<\|(?:call|return)\|>|<\|end\|>|\z)
+unnamed	python	none	(?<=CASTEP version )[0-9.]*
+unnamed	python	none	^for\s+((?:\(?)\s*(?:\(?)\s*[A-Za-z_][A-Za-z_0-9]*(?:\s*,\s*(?:[A-Za-z_][A-Za-z_0-9]*),??)*\s*(?:\)?)(?:\s*,\s*(?:(?:\(?)\s*[A-Za-z_][A-Za-z_0-9]*(?:\s*,\s*(?:[A-Za-z_][A-Za-z_0-9]*),??)*\s*(?:\)?)),??)*\s*(?:\)?))\s+in\s+(.*):
+unnamed	javascript	none	^~\-~[0-9a-f]+\.$
+unnamed	javascript	none	[?*()[\]\\{}]
+unnamed	python	none	[a-z]+|\d+
+unnamed	python	none	0+([0-9a-f]+)
+unnamed	python	white space clean-up	(\s)\s+
+unnamed	python	none	[\x00-\x08\x0b\x0c\x0e-\x1f]
+unnamed	javascript	none	~
+unnamed	python	none	/\^(\w+)
+unnamed	javascript	identifier check	[^a-zA-Z0-9_-]
+unnamed	python	none	Config is not currently locked for scope (shared|vsys\d)
+unnamed	javascript	white space clean-up	[\s\uFEFF\xA0]+$
+unnamed	javascript	none	decoder prompt \(length [\d,]+\)(?: plus the number of requested output tokens \(at least 1\))? is longer than the maximum model length of [\d,]+
+unnamed	python	none	\n( *for_aux| *hydro| *ionic| *confined)
+unnamed	javascript	none	[\s,]+
+unnamed	python	none	([\s\S]+)(?:\[RESULT\]\s*)([\d.]+)
+unnamed	python	identifier check	^[a-z0-9][a-z0-9_-]{0,47}$
+unnamed	python	none	{SYM_H\("(?P<keyword>[a-z0-9_]+)",
+unnamed	python	none	[a-z0-9_\])\s]<-(?!-)
+unnamed	javascript	none	.*
+unnamed	javascript	none	^--no-.+
+unnamed	javascript	none	[ -,\.\/:-@\[\]\^`\{-~]
+unnamed	python	none	\s*\+\s*
+unnamed	python	path	^projects/(?P<project_id_or_number>.+?)/zones/(?P<zone>.+?)/reservations/(?P<reservation_name>.+?)$
+unnamed	python	none	^o(\d+)\.
+unnamed	python	none	(?<![\w"$])
+unnamed	javascript	none	[()]
+unnamed	python	none	\n|\x0b
+unnamed	javascript	date and time	^(\d\d):(\d\d):(\d\d)(?:\.\d+)?(?:z|([+-]\d\d)(?::?(\d\d))?)$
+unnamed	python	none	<meta http-equiv="Content-Type"[^>]*>
+unnamed	javascript	none	_
+unnamed	python	none	#include <[a-z_]+>
+unnamed	python	none	^\s*;\s*$
+unnamed	python	none	\W
+unnamed	javascript	none	^eval at ([^(]+) \((.+):(\d+):(\d+)\)$
+unnamed	python	none	arn:(aws|aws-cn|aws-us-gov):iam::[0-9]{12}:role/[A-Za-z0-9+=,.@\-_]{1,64}
+unnamed	python	none	(0+)e
+unnamed	python	none	[+\-/]
+unnamed	javascript	white space clean-up	[\u1680\u2000-\u200A\u202F\u205F\u3000]
+unnamed	python	none	#define\s+ETS_VER\s+([0-9]+)
+unnamed	python	none	(?#a page range such as 1-5, then an opening bracket and a count)[0-9]{1,5}-+[0-9]{1,5}[ \t\n\x0b\f\r]{0,4}\([0-9]{1,5}
+unnamed	python	path	(.+)\.(\w*)$
+unnamed	python	none	\\.
+unnamed	python	none	#[^#]*$
+unnamed	python	none	\n            (?:(?:^::+)|(?P<shebang>^[#]!)) # Shebang or 2 or more colons\n            (?P<path>(?:/\w+)*[/ ])?        # Zero or 1 path\n            (?P<lang>[\w#.+-]*)             # The language\n            \s*                             # Arbitrary whitespace\n            # Optional highlight lines, single- or double-quote-delimited\n            (hl_lines=(?P<quot>"|')(?P<hl_lines>.*?)(?P=quot))?\n            
+unnamed	python	none	^-|[\x00-\x20\x7f\s'`"$\\;&<>|(){}]
+unnamed	python	none	^(.+):(\d+)$
+unnamed	javascript	path	(^|\\|\/)((\.|%2e)(\.|%2e)?|(n|%6e|%4e)(o|%6f|%4f)(d|%64|%44)(e|%65|%45)(_|%5f)(m|%6d|%4d)(o|%6f|%4f)(d|%64|%44)(u|%75|%55)(l|%6c|%4c)(e|%65|%45)(s|%73|%53))?(\\|\/|$)
+unnamed	python	path	\/
+unnamed	python	path	(?i)[a-z0-9_*-]+/[a-z0-9_*-]+
+unnamed	python	none	build qt5core.exe: cpp_LINKER.*Qt5Cored.lib
+unnamed	python	JSON path	\[\*\*?\]|\.\*\*?(?=[.\[]|$)
+unnamed	python	none	(?i)^\s*"?\s*ang\s*"?\s*([*#!].*)?$
+unnamed	python	none	[{};]\s*$
+unnamed	javascript	none	[*?]|^!
+unnamed	python	none	[.]c(pp)?::
+unnamed	javascript	none	\d+x\d+
+unnamed	javascript	none	[\\^$.*+?()[\]{}|]
+unnamed	javascript	none	["&\u00A0]
+email address	python	y	^[^@]+@[^@]+\.gserviceaccount\.com$
+email address	javascript	y	^[^\s@"]{1,64}@[^\s@]{1,255}$
+email address	python	y	(?:\bjonah\b|\buser\b|\bhuman\b|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})
+email address	python	y	[\w\.\-]+@[\w\.\-]+
+email address	python	y	[A-Za-z0-9\._+]*@[\-_0-9A-Za-z]+(\.[A-Za-z]+)*
+email address	python	y	(?u)^(?P<name>[^<>]+)(?: <(?P<email>.+?)>)?$
+email address	python	y	.*<\S+@\S+>.*\d{4,4}
+email address	python	y	\A[^@\s]+@[^@\s]+\.[^@\s]+\Z
+email address	python	y	^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\Z
+email address	javascript	y	^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*$
+email address	python	n	[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^:].*
+email address	python	y	(?P<name>[^<>]+?)(?: <(?P<email>[^<>\s]+)>)?
+email address	javascript	y	^[^@\s]+@[^@\s]+\.[^@\s]+$
+email address	python	y	[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24}
+email address	python	y	^\S+@[a-zA-Z0-9._-]+\.[a-zA-Z0-9._-]+$
+email address	javascript	y	\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b
+email address	javascript	n	serviceAccounts\/(?<email>[^:]+):generateAccessToken$
+${NAME} references	python	n	(?:\/(?:\\.|[^\\/])*\/[a-zA-Z]*)|(?:\"(?:\\.|[^\"\\])*\"|\'(?:\\.|[^\'\\])*\')|(\$\$|\$[A-Za-z0-9_$]+(?:\.[A-Za-z0-9_][A-Za-z0-9_$]*)*|\$)
+${NAME} references	python	y	\$\{[^}]+\}
+${NAME} references	python	y	\$\{\{(.*?)\}\}
+${NAME} references	python	y	\$\{(\w+)\}
+${NAME} references	python	y	\$([A-Z0-9a-z_]*)@([^$]*)(?=\$)
+${NAME} references	python	y	\$\{([A-Za-z_][A-Za-z0-9_]*)\}
+${NAME} references	javascript	y	\$[a-z_.]+
+${NAME} references	python	y	\$\{?(\w*)\}?
+${NAME} references	python	y	^\$([_a-zA-Z]\w*|{[_a-zA-Z]\w*})$
+${NAME} references	python	n	(?=(\$(?:[_A-Z\xc0-\xdc]\w*)?\$))
+${NAME} references	python	y	\$\{env\.(?P<name>[A-Za-z_][A-Za-z0-9_]*)(?::(?P<default>[^}]*))?\}
+${NAME} references	python	y	^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$
+${NAME} references	javascript	y	\$\{$
+${NAME} references	javascript	y	\$\{([^\\}]*(?:\\.[^\\}]*)*)\}
+${NAME} references	python	y	\$\{\{.*?\}\}
+${NAME} references	python	y	\$\{(?P<root>binding\.config|contract\.config|request|result)(?:\.(?P<path>[a-zA-Z_][a-zA-Z0-9_.]*))?(?:\s*\|\s*(?P<function>to_json|from_json))?\}
+${NAME} references	python	y	\n    # Make sure whatever we're matching isn't preceded by a non-whitespace\n    # character.\n    (?<!\S)\n    (\n        # A short command line option or a long command line option\n        # (possibly including a meta variable for a value).\n        (-\w|--\w+(-\w+)*(=\S+)?)\n        # Or ...\n        |\n        # An environment variable.\n        \$[A-Za-z_][A-Za-z0-9_]*\n        # Or ...\n        |\n        # Might be a meta variable (usage() will figure it out).\n        [A-Z][A-Z0-9_]+\n    )\n
+${NAME} references	javascript	y	\$\{[^}]+\}
+${NAME} references	javascript	y	\$\{
+${NAME} references	python	y	(?P<var>\$\{(?P<name>[A-Z0-9_]+)\})
+${NAME} references	python	y	\$([A-Za-z_]\w*)
+${NAME} references	python	n	\{\{\s*[a-zA-Z0-9_]+\s*\}\}
+${NAME} references	javascript	y	\$\{configDir\}
+${NAME} references	javascript	y	(?<!\\)(\\*)\$\{([^${}?]+)(\?)?\}
+${NAME} references	python	y	\$\{?([A-Za-z_][A-Za-z0-9_]*)(?::?-[^}]*)?\}?
+${NAME} references	python	y	^\$\{(?P<root>binding\.config|contract\.config|request|result)(?:\.(?P<path>[a-zA-Z_][a-zA-Z0-9_.]*))?(?:\s*\|\s*(?P<function>to_json|from_json))?\}$
+${NAME} references	python	n	(?P<key>(?#key function call)\bkey\s*\(\s*)(?P<quote>(?#opening quote)['"])(?#quoted key name)[^'"]*(?P=quote)|(?P<literal>(?#quoted literal)'[^']*'|"[^"]*")|(?P<variable>(?#variable reference)\$[A-Za-z_][\w.-]*)
+${NAME} references	javascript	y	\$\{projectName\}
+${NAME} references	python	n	^[A-Za-z0-9_./\-\$\{\}]+$
+${NAME} references	python	y	\$([a-zA-Z_][a-zA-Z_0-9]*)
+${NAME} references	python	y	\$\{\}
+${NAME} references	python	y	\$\{.*?\}
+${NAME} references	python	y	\$\{([^}]+)\}
+${NAME} references	python	y	(?<!\\)(?:\\\\)*(\$\{)((?:(?:[A-Za-z0-9_./+-])|(?:\\[^A-Za-z0-9_./+-]))+)
+${NAME} references	python	y	\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}
+${NAME} references	python	y	(?<!\\)(\\\\)*\$\{(?:(?:[A-Za-z0-9_./+-])|(?:\\[^A-Za-z0-9_./+-]))+\}
+${NAME} references	python	y	\$\{([\w_]+)\}
+${NAME} references	python	y	\$\{?CONTRACT_REPO_DIR\b
+${NAME} references	python	n	\{\{\s*(\w+)(:\s*\w+?)?\s*\}\}
+${NAME} references	python	y	\$([A-Z0-9a-z_]*)(@[^$]*)?(?=\$)
+card number	python	y	\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b
+email address	python	y	\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b
+number	python	y	^\s*([-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?)\s+([-+]?[0-9]*\.?[0-9]+([eE][-+]?[0-9]+)?)

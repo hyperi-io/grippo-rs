@@ -70,6 +70,9 @@ pub enum DissectError {
     /// A modifier this parser doesn't run.
     #[error("dissect: modifier in %{{{0}}} is not supported")]
     Modifier(String),
+    /// Text of a format that a pattern reads as a key's start.
+    #[error("dissect: a pattern can't write the text %{{ at byte {0}")]
+    Literal(usize),
     /// A pattern with no key.
     #[error("dissect: the pattern has no key")]
     NoKey,
@@ -79,6 +82,7 @@ pub enum DissectError {
 }
 
 #[derive(Debug, Clone)]
+#[expect(clippy::struct_excessive_bools, reason = "independent switches")]
 struct Key {
     name: Option<String>,
     append: bool,
@@ -90,6 +94,23 @@ struct Key {
     then: Vec<u8>,
     /// A searcher for `then`, built once.
     finder: memmem::Finder<'static>,
+    /// The value sits between quotes, and a backslash keeps one inside it.
+    quoted: bool,
+}
+
+impl Key {
+    /// Where the delimiter after the value `rest` starts with is.
+    fn end(&self, rest: &[u8]) -> Option<usize> {
+        let mut from = 0;
+        loop {
+            let at = from + self.finder.find(&rest[from..])?;
+            let escapes = || rest[..at].iter().rev().take_while(|&&b| b == b'\\');
+            if !self.quoted || escapes().count() % 2 == 0 {
+                return Some(at);
+            }
+            from = at + 1;
+        }
+    }
 }
 
 /// What a key's value is.
@@ -183,6 +204,19 @@ impl Dissect {
         })
     }
 
+    /// Reads a value the pattern puts between quotes up to a quote no backslash escapes, as a web
+    /// server writes one a client sent.
+    #[cfg(feature = "format-access")]
+    pub(super) fn with_escaped_quotes(mut self) -> Self {
+        let odd = |text: &[u8]| memchr::memchr_iter(b'"', text).count() % 2 == 1;
+        let mut inside = odd(&self.lead);
+        for key in &mut self.keys {
+            key.quoted = inside && key.then.starts_with(b"\"");
+            inside ^= odd(&key.then);
+        }
+        self
+    }
+
     /// Writes each joined name last, in the order its first key sits. Its
     /// value is that key's, then each later `+` key's, after the joiner.
     /// A key that isn't a `+` and repeats a name makes a field of its own.
@@ -237,7 +271,7 @@ impl Dissect {
             let end = if key.then.is_empty() {
                 line.len()
             } else {
-                match key.finder.find(&line[pos..]) {
+                match key.end(&line[pos..]) {
                     Some(n) => pos + n,
                     None => return Parsed::NoMatch,
                 }
@@ -300,6 +334,7 @@ fn parse_key(body: &str) -> Result<Key, DissectError> {
         role,
         then: Vec::new(),
         finder: memmem::Finder::new(b"").into_owned(),
+        quoted: false,
     })
 }
 
@@ -346,20 +381,6 @@ impl Parser for Dissect {
 
     fn hands_on_body(&self) -> bool {
         false
-    }
-
-    /// A dissect line has no escape: a value goes in as it is, and the
-    /// re-parse a write-back runs refuses one that holds the delimiter after it.
-    fn escape_value(
-        &self,
-        _input: &[u8],
-        _field: usize,
-        at: Range<usize>,
-        value: &[u8],
-        out: &mut Vec<u8>,
-    ) -> Option<Range<usize>> {
-        out.extend_from_slice(value);
-        Some(at)
     }
 
     fn parse<'a>(

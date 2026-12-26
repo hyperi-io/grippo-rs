@@ -75,6 +75,18 @@ pub fn settle<T>(buf: &mut Vec<T>, ceiling: usize) {
     }
 }
 
+/// An empty `Vec` on the allocation of `v`, whose item differs from `T` only in
+/// what it borrows.
+#[must_use]
+pub fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
+    const {
+        assert!(size_of::<T>() == size_of::<U>() && align_of::<T>() == align_of::<U>());
+    }
+    v.clear();
+    // An empty source collects in place: the allocation moves across.
+    v.into_iter().filter_map(|_| None).collect()
+}
+
 /// A thread's buffer, taken out for one call and put back when this drops.
 #[derive(Debug)]
 pub struct Lease<B: Scratch> {

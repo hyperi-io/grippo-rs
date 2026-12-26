@@ -36,12 +36,12 @@ use crate::sub::core::hex;
 pub const MAX_DOTTED_PARTS: usize = 8;
 
 /// One field path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Path {
     reading: Reading,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Reading {
     /// One step per key or index.
     Steps(Vec<Step>),
@@ -50,7 +50,7 @@ enum Reading {
 }
 
 /// One step down a path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[doc(hidden)]
 pub enum Step {
     /// A key of an object.
@@ -178,39 +178,14 @@ impl Path {
         if text.is_empty() {
             return Ok(Self::steps(Vec::new()));
         }
-        let Some(rest) = text.strip_prefix('/') else {
-            return Err(syntax(0, "`/` to start a pointer"));
+        let step = |key: String| match index(&key) {
+            Some(i) => Step::Either(key, i),
+            None => Step::Key(key),
         };
-        let mut at = 1;
-        let mut steps = Vec::new();
-        for segment in rest.split('/') {
-            let mut key = String::with_capacity(segment.len());
-            let mut chars = segment.char_indices();
-            while let Some((i, c)) = chars.next() {
-                if c == '~' {
-                    match chars.next() {
-                        Some((_, '0')) => key.push('~'),
-                        Some((_, '1')) => key.push('/'),
-                        _ => return Err(syntax(at + i, "`~0` or `~1`")),
-                    }
-                } else {
-                    key.push(c);
-                }
-            }
-            at += segment.len() + 1;
-            let is_index = !key.is_empty()
-                && key.bytes().all(|b| b.is_ascii_digit())
-                && (key == "0" || !key.starts_with('0'));
-            let index = if is_index {
-                key.parse::<usize>().ok()
-            } else {
-                None
-            };
-            steps.push(match index {
-                Some(i) => Step::Either(key, i),
-                None => Step::Key(key),
-            });
-        }
+        let steps = pointer_keys(text, step).map_err(|at| match at {
+            0 => syntax(0, "`/` to start a pointer"),
+            _ => syntax(at, "`~0` or `~1`"),
+        })?;
         Ok(Self::steps(steps))
     }
 
@@ -280,6 +255,39 @@ impl Path {
     }
 }
 
+/// The keys of a JSON pointer that isn't `""`, with `~1` read as `/` and `~0`
+/// as `~`, or the offset where it isn't one: 0 for text that doesn't start
+/// with `/`, else a `~` not followed by `0` or `1`.
+pub(crate) fn pointer_keys<T>(text: &str, made: impl Fn(String) -> T) -> Result<Vec<T>, usize> {
+    let rest = text.strip_prefix('/').ok_or(0_usize)?;
+    let mut at = 1;
+    let mut keys = Vec::new();
+    for segment in rest.split('/') {
+        let mut key = String::with_capacity(segment.len());
+        for (i, part) in segment.split('~').enumerate() {
+            let (spelled, plain) = match part.as_bytes().first() {
+                _ if i == 0 => ("", part),
+                Some(b'0') => ("~", &part[1..]),
+                Some(b'1') => ("/", &part[1..]),
+                _ => return Err(at - 1),
+            };
+            key.push_str(spelled);
+            key.push_str(plain);
+            at += part.len() + 1;
+        }
+        keys.push(made(key));
+    }
+    Ok(keys)
+}
+
+/// A key read as an array index: `0`, or digits with no leading zero. One past
+/// `usize` reads as its end, which is past any array's.
+pub(crate) fn index(key: &str) -> Option<usize> {
+    let digits = !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit());
+    let plain = digits && (key == "0" || !key.starts_with('0'));
+    plain.then(|| key.parse().unwrap_or(usize::MAX))
+}
+
 /// The `[N]` at `at`, and the offset just past its `]`.
 fn bracketed_index(bytes: &[u8], at: usize) -> Result<(Step, usize), PathError> {
     let digits = bytes[at + 1..]
@@ -346,10 +354,10 @@ fn quoted(bytes: &[u8], at: usize) -> Result<(String, usize), PathError> {
         return Err(syntax(at + 1, "a JSON string after `[`"));
     }
     let (end, _) = string_end(bytes, at + 2).map_err(|_| syntax(at + 1, "a closing quote"))?;
-    let mut key = Vec::new();
-    unescape(&bytes[at + 2..end], |part| key.extend_from_slice(part))
-        .map_err(|_| syntax(at + 1, "a JSON string"))?;
-    let key = String::from_utf8(key).map_err(|_| syntax(at + 1, "a JSON string"))?;
+    let key = unescaped(&bytes[at + 2..end])
+        .ok()
+        .and_then(|key| String::from_utf8(key).ok())
+        .ok_or_else(|| syntax(at + 1, "a JSON string"))?;
     if bytes.get(end + 1) != Some(&b']') {
         return Err(syntax(end + 1, "`]` after the key"));
     }
@@ -380,14 +388,22 @@ pub fn needs_quotes(key: &str) -> bool {
 
 /// `key` as one part of a field name: as it is, or `["..."]` when it is empty
 /// or holds `.`, `[`, `]` or `"`.
+#[inline]
 pub fn key_part(key: Cow<'_, str>) -> Cow<'_, str> {
     if needs_quotes(&key) {
-        let mut part = String::with_capacity(key.len() + 4);
-        push_quoted(&mut part, &key);
-        Cow::Owned(part)
+        Cow::Owned(key_in_brackets(&key))
     } else {
         key
     }
+}
+
+/// `key` in `["..."]`, out of line so a plain key saves no registers for it.
+#[cold]
+#[inline(never)]
+fn key_in_brackets(key: &str) -> String {
+    let mut part = String::with_capacity(key.len() + 4);
+    push_quoted(&mut part, key);
+    part
 }
 
 /// [`key_part`] of a non-empty `key` whose caller has already found whether it
@@ -395,7 +411,7 @@ pub fn key_part(key: Cow<'_, str>) -> Cow<'_, str> {
 pub(crate) fn key_part_flagged(key: &str, quoted: bool) -> Cow<'_, str> {
     debug_assert_eq!(quoted, needs_quotes(key), "the flag reads {key:?} wrongly");
     if quoted {
-        key_part(Cow::Borrowed(key))
+        Cow::Owned(key_in_brackets(key))
     } else {
         Cow::Borrowed(key)
     }
@@ -445,22 +461,25 @@ pub fn push_key(name: &mut String, key: &str) {
     }
 }
 
-/// Appends `["key"]`, the key escaped as a JSON string.
 fn push_quoted(out: &mut String, key: &str) {
     out.push_str("[\"");
-    for c in key.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c @ '\0'..='\u{1f}' => {
-                let [hi, lo] = hex::lower(c as u8);
+    let mut rest = key;
+    while let Some(at) = rest
+        .bytes()
+        .position(|b| matches!(b, b'"' | b'\\' | 0..=0x1f))
+    {
+        out.push_str(&rest[..at]);
+        match rest.as_bytes()[at] {
+            b @ (b'"' | b'\\') => out.extend(['\\', char::from(b)]),
+            b => {
+                let [hi, lo] = hex::lower(b);
                 out.push_str("\\u00");
-                out.push(char::from(hi));
-                out.push(char::from(lo));
+                out.extend([char::from(hi), char::from(lo)]);
             }
-            c => out.push(c),
         }
+        rest = &rest[at + 1..];
     }
+    out.push_str(rest);
     out.push_str("\"]");
 }
 
@@ -487,6 +506,16 @@ fn quoted_part(text: &str) -> Option<(String, usize)> {
     matches!(text.as_bytes().get(end), None | Some(b'.' | b'[')).then_some((key, end))
 }
 
+/// Whether [`quoted_part`] reads a key at the start of `text`, found without decoding it.
+fn opens_with_a_part(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.starts_with("[\"")
+        && string_end(bytes, 2).is_ok_and(|(end, _)| {
+            unescape(&bytes[2..end], |_| ()).is_ok()
+                && matches!(bytes[end + 1..], [b']'] | [b']', b'.' | b'[', ..])
+        })
+}
+
 /// The first key of a field name, decoded, and what follows it.
 ///
 /// What follows is nothing, or text from a `.` or a quoted part. A name is
@@ -503,7 +532,7 @@ pub fn first_key(name: &str) -> (Cow<'_, str>, &str) {
             break bytes.len();
         };
         let j = at + i;
-        if bytes[j] == b'.' || quoted_part(&name[j..]).is_some() {
+        if bytes[j] == b'.' || opens_with_a_part(&name[j..]) {
             break j;
         }
         at = j + 1;
@@ -524,7 +553,7 @@ pub fn after_key(rest: &str) -> Option<&str> {
 /// text after its `.`, or the quoted part it opens with.
 pub fn below(rest: &str) -> Option<&str> {
     rest.strip_prefix('.')
-        .or_else(|| quoted_part(rest).map(|_| rest))
+        .or_else(|| opens_with_a_part(rest).then_some(rest))
 }
 
 /// Every key of a field name a parser wrote, decoded.
@@ -592,7 +621,8 @@ pub fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     word(a, n - 8) == word(b, n - 8)
 }
 
-/// The record ends, or holds something that isn't JSON, where a read needs more.
+/// The record ends, or holds something its format doesn't allow, where a read
+/// needs more.
 #[derive(Debug)]
 #[doc(hidden)]
 pub struct Malformed;
@@ -602,6 +632,7 @@ pub struct Malformed;
 #[inline]
 #[doc(hidden)]
 pub fn string_end(json: &[u8], from: usize) -> Result<(usize, bool), Malformed> {
+    // Reading through `escape::quote_end` costs a record read by path 2% to 4% more.
     let mut at = from;
     let mut escaped = false;
     loop {
@@ -630,27 +661,34 @@ pub fn unescape(mut raw: &[u8], mut out: impl FnMut(&[u8])) -> Result<(), Malfor
         let Some((_, rest)) = rest.split_first() else {
             return Ok(());
         };
-        let (&escape, rest) = rest.split_first().ok_or(Malformed)?;
+        let (c, rest) = escaped(rest)?;
         raw = rest;
-        let byte = match escape {
-            b'"' => b'"',
-            b'\\' => b'\\',
-            b'/' => b'/',
-            b'b' => 0x08,
-            b'f' => 0x0c,
-            b'n' => b'\n',
-            b'r' => b'\r',
-            b't' => b'\t',
-            b'u' => {
-                let (c, rest) = code_point(raw)?;
-                raw = rest;
-                out(c.encode_utf8(&mut [0; 4]).as_bytes());
-                continue;
-            }
-            _ => return Err(Malformed),
-        };
-        out(&[byte]);
+        out(c.encode_utf8(&mut [0; 4]).as_bytes());
     }
+}
+
+/// The character an escape spells, from the byte after its backslash, and what follows it.
+pub(crate) fn escaped(raw: &[u8]) -> Result<(char, &[u8]), Malformed> {
+    let (&letter, rest) = raw.split_first().ok_or(Malformed)?;
+    let c = match letter {
+        b'"' | b'\\' | b'/' => char::from(letter),
+        b'b' => '\u{8}',
+        b'f' => '\u{c}',
+        b'n' => '\n',
+        b'r' => '\r',
+        b't' => '\t',
+        b'u' => return code_point(rest),
+        _ => return Err(Malformed),
+    };
+    Ok((c, rest))
+}
+
+/// A JSON string's contents as [`unescape`] decodes them, in one allocation: decoding never makes
+/// text longer.
+pub(crate) fn unescaped(raw: &[u8]) -> Result<Vec<u8>, Malformed> {
+    let mut out = Vec::with_capacity(raw.len());
+    unescape(raw, |part| out.extend_from_slice(part))?;
+    Ok(out)
 }
 
 /// Whether every escape in the contents of a JSON string, from its first backslash on, is one JSON
@@ -678,7 +716,7 @@ pub fn escapes_ok(mut raw: &[u8]) -> bool {
 
 /// The character a `\u` escape spells, from its first hex digit, and what
 /// follows it. A high surrogate takes the `\u` low surrogate after it.
-fn code_point(raw: &[u8]) -> Result<(char, &[u8]), Malformed> {
+pub(crate) fn code_point(raw: &[u8]) -> Result<(char, &[u8]), Malformed> {
     let high = hex4(raw)?;
     let mut rest = &raw[4..];
     let code = match high {
@@ -697,7 +735,6 @@ fn code_point(raw: &[u8]) -> Result<(char, &[u8]), Malformed> {
     Ok((char::from_u32(code).ok_or(Malformed)?, rest))
 }
 
-/// Four hex digits at the start of `raw`.
 fn hex4(raw: &[u8]) -> Result<u64, Malformed> {
     raw.get(..4).and_then(hex::value).ok_or(Malformed)
 }

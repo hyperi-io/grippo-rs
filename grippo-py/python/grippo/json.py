@@ -8,11 +8,11 @@
 
 """A JSON record read on its bytes, with no parse into Python objects.
 
-`depth_within` guards untrusted input, `read_keys` and `repeated_key` look at the
-top-level members, `edit_keys` strips or sets them in place, `unwrap_strings` writes
-the strings that hold JSON as that JSON, and `LiteralRowSet` answers many
-`path == literal` rows at once. `bytes` and `str` records are both
-taken, and an offset is a byte offset for `bytes` and a `str` index for `str`.
+`depth_within` guards untrusted input, `read_keys` looks at the top-level members
+and `repeated_key` at those of every object, `edit_keys` strips or sets the top-level
+ones in place, `unwrap_strings` writes the strings that hold JSON as that JSON, and
+`LiteralRowSet` answers many `path == literal` rows at once. `bytes` and `str` records
+are both taken, and an offset is a byte offset for `bytes` and a `str` index for `str`.
 """
 
 from grippo._grippo import (

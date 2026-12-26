@@ -19,7 +19,7 @@ use pyo3::types::PyModule;
 use pyo3::{Bound, PyResult};
 
 pub(crate) use layers::LayerPlan;
-pub(crate) use path::Path;
+pub(crate) use path::{Path, path_of};
 
 /// Add the record reads to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

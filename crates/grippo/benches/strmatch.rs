@@ -161,6 +161,7 @@ fn bench_ops(c: &mut Criterion) {
     g.bench_function("replace_all_hit_regex_crate", |b| {
         b.iter(|| std::hint::black_box(re.replace_all(std::hint::black_box(HAYSTACK_SHORT), b" ")));
     });
+    g.throughput(Throughput::Bytes(miss.len() as u64));
     g.bench_function("replace_all_miss", |b| {
         b.iter(|| std::hint::black_box(m.replace_all(std::hint::black_box(miss), &rep)));
     });
@@ -168,6 +169,7 @@ fn bench_ops(c: &mut Criterion) {
         b.iter(|| std::hint::black_box(re.replace_all(std::hint::black_box(miss), b" ")));
     });
 
+    g.throughput(Throughput::Bytes(HAYSTACK_SHORT.len() as u64));
     // A literal pattern with a group: the literal engine finds the hit.
     let m = StrMatcher::new("(user)=").unwrap();
     assert_eq!(m.tier(), Tier::Literal);
@@ -208,12 +210,13 @@ fn bench_ops(c: &mut Criterion) {
         b.iter(|| std::hint::black_box(re.find_iter(std::hint::black_box(HAYSTACK_SHORT)).count()));
     });
 
-    // The longest line of a real key=value firewall log.
+    // The longest line of a made-up key=value firewall log.
     let log = corpus::file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
     let line: &[u8] = corpus::lines(&log)
         .map(|(_, l)| l)
         .max_by_key(|l| l.len())
         .unwrap();
+    g.throughput(Throughput::Bytes(line.len() as u64));
     g.bench_function("find_iter_count_long", |b| {
         b.iter(|| std::hint::black_box(m.find_iter(std::hint::black_box(line)).count()));
     });

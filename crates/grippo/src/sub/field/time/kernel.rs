@@ -29,7 +29,6 @@ use super::{
     EIGHTEEN_DIGITS, EpochUnit, POW10, Stamp, TimeDefaults, TimeError, TimeFormat, date_range,
     general, time_range, year_for,
 };
-#[cfg(test)]
 use crate::sub::core::Value;
 use crate::sub::kernel::kernel::digits::{self, PAIR};
 use crate::sub::kernel::kernel::float;
@@ -330,7 +329,6 @@ impl Kernel {
     }
 }
 
-/// Two ASCII digits.
 #[inline(always)]
 pub(super) fn two(a: u8, b: u8) -> Option<i64> {
     let (a, b) = (a.wrapping_sub(b'0'), b.wrapping_sub(b'0'));
@@ -1055,6 +1053,42 @@ fn float_millis(f: f64) -> Option<Timestamp> {
     Timestamp::from_microsecond(float::thousandths(f)?).ok()
 }
 
+/// The number the digits `h` spell, read with no call so its caller saves no registers for one.
+#[inline(always)]
+fn spelt(h: &[u8]) -> Option<u64> {
+    digits_8_16(head_lanes(h)?, h)
+}
+
+/// [`whole_int`], [`whole_uint`] or [`whole_float`] of a value, an integer tested for first, and
+/// digits as text read as the number they spell.
+#[inline(always)]
+pub(super) fn whole_value(unit: EpochUnit, value: &Value<'_>) -> Option<Timestamp> {
+    if let Value::Int(n) = *value {
+        return whole_int(unit, n);
+    }
+    // Without the hint the kinds become one jump table, which costs an integer eight instructions.
+    std::hint::cold_path();
+    match *value {
+        Value::UInt(n) => whole_uint(unit, n),
+        Value::Float(f) => whole_float(unit, f),
+        Value::Str(ref text) => whole_uint(unit, spelt(text.as_bytes())?),
+        _ => None,
+    }
+}
+
+/// [`whole_value`] by a reader's `count`, of a value that isn't a [`Value::Int`].
+#[inline(always)]
+pub(super) fn gate_other(count: Count, value: &Value<'_>) -> Option<Timestamp> {
+    match *value {
+        Value::UInt(n) => gate_uint(count, n),
+        Value::Float(f) => gate_float(count, f),
+        Value::Str(ref text) if !matches!(count, Count::None) => {
+            gate_uint(count, spelt(text.as_bytes())?)
+        }
+        _ => None,
+    }
+}
+
 /// What a reader whose first format is a count reads a number by, worked out when the reader is
 /// built. Every variant has an arm in [`gate_int`] and [`gate_uint`], so the jump on it tests no
 /// range.
@@ -1140,7 +1174,6 @@ pub(super) fn gate_float(count: Count, f: f64) -> Option<Timestamp> {
 
 /// [`count_int`], [`count_uint`] and [`count_float`] for a value of any kind: none for anything
 /// that isn't a number.
-#[cfg(test)]
 pub(super) fn count_value(unit: EpochUnit, value: &Value<'_>) -> Option<Timestamp> {
     match *value {
         Value::Int(n) => count_int(unit, n),
@@ -1194,7 +1227,7 @@ pub(super) fn count_text(head: u64, h: &[u8], unit: EpochUnit) -> Option<Timesta
 /// the rest of them and the point, and the digits after it are in that word too where the text is
 /// 16 bytes or fewer, or are read by [`fraction`]. A unit keeps the places of the fraction that are
 /// finer than itself, to the nanosecond, as the general reader does. None leaves any other text to
-/// [`count_text_fraction`] and the general reader.
+/// [`count_decimal`] and the general reader.
 #[allow(
     clippy::inline_always,
     reason = "`epoch_fraction` is its one caller, and a call between them copies the instant through memory"
@@ -1257,31 +1290,32 @@ pub(super) fn count_fraction(head: u64, h: &[u8], unit: EpochUnit) -> Option<Tim
     stamp_of(i64::try_from(second).ok()?, i32::try_from(nanos).ok()?)
 }
 
-/// The instant of the epoch count `h` with a fraction: an optional `-`, up to 19 whole digits, a
-/// point and the digits of the fraction, to the end of the text. A unit keeps the places of the
+/// The instant of the epoch count `h`: an optional sign, up to 19 whole digits, and a point and the
+/// digits of a fraction where it has one, to the end of the text. A unit keeps the places of the
 /// fraction that are finer than itself, to the nanosecond, and drops the rest as the general reader
-/// does. None leaves any other text to it: a `+`, an exponent, a point with no digit after it and
-/// every error.
+/// does. None leaves any other text to it: an exponent, a point with no digit after it and every
+/// error.
 #[inline(never)]
-pub(super) fn count_text_fraction(h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
+pub(super) fn count_decimal(h: &[u8], unit: EpochUnit) -> Option<Timestamp> {
     if !on() {
         return None;
     }
     let (neg, text) = match h {
         [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
         _ => (false, h),
     };
-    let point = text.iter().position(|&b| b == b'.')?;
+    let point = text.iter().position(|&b| b == b'.').unwrap_or(text.len());
     let mag = digits::read(&text[..point])?;
     let places = second_digits(unit, neg, mag)?;
-    let fraction = &text[point + 1..];
+    let fraction = text.get(point + 1..).unwrap_or_default();
     let (kept, dropped) = fraction.split_at(fraction.len().min(9 - places));
     let frac = if kept.is_empty() {
         0
     } else {
         digits::read(kept)?
     };
-    if fraction.is_empty() || !dropped.iter().all(u8::is_ascii_digit) {
+    if text.ends_with(b".") || !dropped.iter().all(u8::is_ascii_digit) {
         return None;
     }
     at_scale(neg, mag, places, frac * POW10[9 - places - kept.len()])
@@ -1623,7 +1657,6 @@ pub(super) mod probe {
         static MISSED: Cell<bool> = const { Cell::new(false) };
     }
 
-    /// Note that a general reader read a text a kernel left.
     pub(in crate::sub::field::time) fn miss() {
         MISSED.set(true);
     }
@@ -1646,7 +1679,6 @@ pub(super) mod probe {
         HITS.set(hits);
     }
 
-    /// The hits so far, by `Id`'s order.
     pub(in crate::sub::field::time) fn hits() -> [u32; IDS] {
         HITS.get()
     }
@@ -1655,7 +1687,6 @@ pub(super) mod probe {
         HITS.set([0; IDS]);
     }
 
-    /// Run `f` with the kernels off.
     pub(in crate::sub::field::time) fn without_kernels<T>(f: impl FnOnce() -> T) -> T {
         let was = OFF.replace(true);
         let out = f();

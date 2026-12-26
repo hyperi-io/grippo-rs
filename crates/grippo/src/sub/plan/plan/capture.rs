@@ -12,7 +12,7 @@
 //! ([`Promote`]).
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use crate::sub::core::number::{Number, NumberText};
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, PrefixStack, Scope, SinkMark};
@@ -24,7 +24,7 @@ const KEPT: usize = 16;
 /// The most empty buffers a [`GotPool`] holds, and the most values one may have
 /// room for when it goes back.
 const POOLED: usize = 8;
-const POOLED_ROOM: usize = 128;
+pub(super) const POOLED_ROOM: usize = 128;
 
 /// What keeping one value for the next hop is charged, on top of any copy,
 /// so a flood of tiny values draws on the budget too.
@@ -203,6 +203,14 @@ impl Glob {
             return literal == name;
         }
         let text = name.as_bytes();
+        // The literal end rules most names out without a walk over a long prefix.
+        let tail = self.tokens.iter().rev().map_while(|token| match token {
+            Token::Byte(byte) => Some(byte),
+            Token::Star | Token::One => None,
+        });
+        if tail.zip(text.iter().rev()).any(|(want, byte)| want != byte) {
+            return false;
+        }
         let (mut at, mut seen) = (0, 0);
         let mut star: Option<(usize, usize)> = None;
         while seen < text.len() {
@@ -313,8 +321,6 @@ fn relabel<'b>(mut got: Vec<Captured<'_>>) -> Vec<Captured<'b>> {
 
 /// A value kept for the next hop.
 pub(super) struct Captured<'i> {
-    /// The sink's position when it was written.
-    mark: SinkMark,
     /// Its name, kept for a trace alone.
     pub(super) name: Option<Box<str>>,
     pub(super) value: FieldValue<'i>,
@@ -328,6 +334,11 @@ pub(super) struct Capture<'s, 'i> {
     /// Prefixes the parser pushed, which are part of a field's name.
     prefixes: PrefixStack,
     got: Vec<Captured<'i>>,
+    /// The sink's position when the capture began.
+    began: SinkMark,
+    /// The values kept and the sink's position at each mark given out, as a
+    /// sink that drops a field stays where it was. The driver lends the list.
+    pub(super) marks: RefCell<Vec<(usize, SinkMark)>>,
     budget: &'s Budget,
     /// Keep names, for a trace.
     named: bool,
@@ -343,10 +354,12 @@ impl<'s, 'i> Capture<'s, 'i> {
         named: bool,
     ) -> Self {
         Self {
+            began: inner.mark(),
             inner,
             want,
             prefixes: PrefixStack::new(),
             got,
+            marks: RefCell::default(),
             budget,
             named,
         }
@@ -377,13 +390,22 @@ impl<'s, 'i> Capture<'s, 'i> {
     /// Keep `value` when the next hop reads it. `false` when keeping it
     /// would overrun the budget, so the write is refused.
     fn keep(&mut self, name: &str, value: &FieldValue<'i>, is_body: bool) -> bool {
-        !self.wants(name, &value.bytes, is_body) || self.retain(name, value)
+        !self.wants(name, &value.bytes, is_body) || self.retain(name, cost(value), || value.clone())
     }
 
-    /// Keep `value`, which the next hop reads. `false` when that would
-    /// overrun the budget.
-    fn retain(&mut self, name: &str, value: &FieldValue<'i>) -> bool {
-        if !self.budget.charge(cost(value)) {
+    /// Keep a copy of `bytes` when the next hop reads them. `false` as
+    /// [`Self::keep`] gives it.
+    fn keep_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) -> bool {
+        !self.wants(name, bytes, false)
+            || self.retain(name, VALUE_COST.saturating_add(bytes.len()), || {
+                FieldValue::owned(bytes.to_vec(), hint)
+            })
+    }
+
+    /// Keep the value `make` gives, which the next hop reads, for `cost`.
+    /// `false`, with nothing made, when that would overrun the budget.
+    fn retain(&mut self, name: &str, cost: usize, make: impl FnOnce() -> FieldValue<'i>) -> bool {
+        if !self.budget.charge(cost) {
             return false;
         }
         let name = self
@@ -396,9 +418,8 @@ impl<'s, 'i> Capture<'s, 'i> {
             });
         }
         self.got.push(Captured {
-            mark: self.inner.mark(),
             name,
-            value: value.clone(),
+            value: make(),
         });
         true
     }
@@ -425,10 +446,7 @@ impl<'i> FieldSink<'i> for Capture<'_, 'i> {
             return;
         }
         let mut text = NumberText::new();
-        let bytes = text.write(number);
-        let kept = !self.wants(name, bytes, false)
-            || self.retain(name, &FieldValue::owned(bytes.to_vec(), number.hint()));
-        if kept {
+        if self.keep_copy(name, text.write(number), number.hint()) {
             self.inner.number(name, number);
         }
     }
@@ -436,12 +454,7 @@ impl<'i> FieldSink<'i> for Capture<'_, 'i> {
     /// A value the next hop doesn't read goes on without a copy. One it reads
     /// is copied once for the capture.
     fn field_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) {
-        if self.budget.is_spent() {
-            return;
-        }
-        let kept = !self.wants(name, bytes, false)
-            || self.retain(name, &FieldValue::owned(bytes.to_vec(), hint));
-        if kept {
+        if !self.budget.is_spent() && self.keep_copy(name, bytes, hint) {
             self.inner.field_copy(name, bytes, hint);
         }
     }
@@ -475,18 +488,33 @@ impl<'i> FieldSink<'i> for Capture<'_, 'i> {
         self.inner.input_text(text);
     }
 
+    /// 0 for where the capture began, else a place in `marks`, from 1.
     fn mark(&self) -> SinkMark {
-        self.inner.mark()
+        let now = (self.got.len(), self.inner.mark());
+        if now == (0, self.began) {
+            return SinkMark(0);
+        }
+        let mut marks = self.marks.borrow_mut();
+        if marks.last() != Some(&now) {
+            marks.push(now);
+        }
+        SinkMark(marks.len())
     }
 
-    /// The values written at `mark` or after are dropped and their cost goes
-    /// back to the budget, since nothing reads them. A budget already spent
-    /// stays spent, because the writes it refused don't come back.
+    /// The values written since `mark` are dropped and their cost goes back
+    /// to the budget, since nothing reads them. A budget already spent stays
+    /// spent, because the writes it refused don't come back.
     fn rollback(&mut self, mark: SinkMark) {
-        while let Some(kept) = self.got.pop_if(|c| c.mark >= mark) {
-            self.budget.credit(cost(&kept.value), false);
+        let marks = self.marks.get_mut();
+        marks.truncate(mark.0);
+        let (kept, below) = match marks.last() {
+            Some(&at) if mark.0 > 0 => at,
+            _ => (0, self.began),
+        };
+        for dropped in self.got.drain(kept..) {
+            self.budget.credit(cost(&dropped.value), false);
         }
-        self.inner.rollback(mark);
+        self.inner.rollback(below);
     }
 }
 
@@ -714,6 +742,20 @@ mod tests {
         }
     }
 
+    /// Every field under a long key is matched by its full name, so a miss
+    /// must not walk the key again for each.
+    #[test]
+    fn a_glob_misses_a_long_name_by_its_end() {
+        let glob = Glob::new("*.payload");
+        let name = format!("{}.a", "k".repeat(100_000));
+        match grippo_testkit::instructions::user_instructions(|| {
+            assert!(!glob.matches(std::hint::black_box(&name)));
+        }) {
+            Ok(work) => assert!(work < 50_000, "{work} instructions for one name"),
+            Err(why) => grippo_testkit::instructions::not_counted("a glob's miss", &why),
+        }
+    }
+
     #[test]
     fn names_keeps_every_value_a_glob_or_a_name_matches() {
         let (mut inner, budget) = (Calls::default(), Budget::new(1000));
@@ -805,7 +847,6 @@ mod tests {
         let text = String::from("v");
         let mut got: Vec<Captured<'_>> = Vec::with_capacity(KEPT);
         got.push(Captured {
-            mark: SinkMark(0),
             name: None,
             value: FieldValue::borrowed(text.as_bytes(), Hint::Text),
         });
@@ -849,6 +890,28 @@ mod tests {
         capture.rollback(mark);
         assert_eq!(left(&budget), 1000 - VALUE_COST);
         assert_eq!(capture.into_values().len(), 1);
+    }
+
+    /// A sink that drops a field stays where it was, and a rollback still keeps
+    /// the value captured before its mark.
+    #[test]
+    fn a_rollback_keeps_what_a_sink_dropped_before_the_mark() {
+        use crate::sub::parser::parse::{EditSink, FieldEdits, Fields};
+        let mut edits = FieldEdits::new();
+        edits.exclude = ["a".to_owned()].into();
+        let (mut fields, budget) = (Fields::new(), Budget::new(1000));
+        let mut inner = EditSink::new(&edits, &mut fields);
+        let globs = [Glob::new("*")];
+        let mut capture = Capture::new(&mut inner, Want::Names(&globs), Vec::new(), &budget, false);
+        capture.field("a", FieldValue::borrowed(b"1", Hint::Text));
+        let mark = capture.mark();
+        capture.field("b", FieldValue::borrowed(b"2", Hint::Text));
+        capture.rollback(mark);
+        let kept = capture.into_values();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(&*kept[0].value.bytes, b"1");
+        assert!(fields.is_empty());
+        assert_eq!(left(&budget), 1000 - VALUE_COST);
     }
 
     /// The latch stays thrown through a rollback: the writes a spent budget

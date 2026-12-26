@@ -112,6 +112,7 @@ fn main() -> ExitCode {
         arms.push(Arm::new(format!("grippo/{name}"), move || -> Iteration {
             same_answers(d);
             let list = strings(d);
+            eprintln!("grippo/{name}: {} lines", list.len());
             let rules: Rules = serde_saphyr::from_str(rules_yaml()).unwrap();
             let parser: &'static UaParser = Box::leak(Box::new(UaParser::new(&rules).unwrap()));
             let mut scratch = parser.scratch();

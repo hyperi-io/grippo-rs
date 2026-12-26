@@ -121,6 +121,22 @@ fn a_sink_that_parses_again_gets_buffers_of_its_own() {
     assert_eq!(rows(&sink.inner), written(&plan, LINES[0]));
 }
 
+/// An array takes a mark once a field is written, in a list the scratch keeps.
+#[test]
+fn a_marked_record_allocates_what_a_plain_one_does() {
+    let plan = ParsePlan::from_chain(r#"ndjson > field("msg"):cef"#, &Formats::stock()).unwrap();
+    let mut scratch = plan.scratch();
+    let mut calls = |line: &str| {
+        let mut read = || {
+            plan.parse_with(line.as_bytes(), &mut scratch, &mut Fields::new());
+        };
+        read();
+        grippo_testkit::alloc::calls_by(read).1
+    };
+    let unmarked = calls(r#"{"a":1,"b":"[1]"}"#);
+    assert_eq!(calls(r#"{"a":1,"b":[1]}"#), unmarked);
+}
+
 #[global_allocator]
 static COUNTING: grippo_testkit::alloc::Counting = grippo_testkit::alloc::Counting;
 

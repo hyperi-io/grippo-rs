@@ -36,6 +36,12 @@
 //! - `value-clean`, `value-secret`: a `serde_json::Value` of the 200 B JSON line, with or without
 //!   a token, scrubbed in place, with the `scrub-json` feature.
 //! - `value-clone`: the copy alone, which `value-secret` pays.
+//! - `value-tail`: a copy of each of 64 records of a tailed file, under the policy hyperi-agent
+//!   scrubs them with: the bundled and `net` rules, and the ids and hashes of a Windows event
+//!   excepted.
+//! - `value-windows`: the same over 9 real Sysmon events, each a `system` and an `event_data`
+//!   object, so 7 of the 20 exceptions name a key. `value-windows-all` has no exceptions.
+//! - `value-tail-clone`, `value-windows-clone`: the copy alone, which those arms pay.
 //! - `fields-clean`: a `Fields` of six values, nothing to mask, scrubbed in place.
 //! - `fields-secret`: a copy of a `Fields` with a token in `msg`, scrubbed in place.
 //! - `fields-clone`: the copy alone, which `fields-secret` pays.
@@ -134,7 +140,7 @@ const ANSWERS: &[(&str, u64)] = &[
     ("text-typographic", 0x2eab_fa5d_c99f_faee),
     ("text-pooled", 0x7b50_76ae_5856_1f6f),
     ("text-typographic-raw", 0xa94c_e2d2_64a4_61f2),
-    ("logfp-numbers", 0xa17f_97f0_66ef_4a93),
+    ("logfp-numbers", 0x3892_bb4b_4572_2dc6),
     ("text-many-tokens", 0x19aa_86f7_5b91_c071),
     ("text-winpath", 0x3508_1c61_8d5e_71c9),
     ("text-json-escaped", 0xfd17_ba32_b660_1b57),
@@ -148,9 +154,12 @@ const ANSWERS: &[(&str, u64)] = &[
     ("field-path", 0x3fa6_092d_7d03_672c),
     ("argument-words", 0x494f_763f_f766_c0e6),
     ("argument-path", 0x97c1_4d8b_9fb3_598d),
-    ("xml-event", 0xa5dd_13b2_aec0_e1f4),
+    ("xml-event", 0xa215_93f6_c2de_1c7a),
     ("value-clean", 0xb39b_db2e_d667_704e),
     ("value-secret", 0x3dca_5b08_711e_cdf2),
+    ("value-tail", 0x9eff_0e38_8b5a_207c),
+    ("value-windows", 0x0a3c_58fb_7232_74b6),
+    ("value-windows-all", 0xeb8b_c054_a927_a948),
     ("net-use-command", 0x67d0_3e7e_bbc8_32b8),
     ("net-user-command", 0xf660_6977_c4b3_76e5),
     ("net-json-command", 0xfaf5_13a5_b10e_53b5),
@@ -179,6 +188,14 @@ fn hold<T>(name: &str, inputs: impl IntoIterator<Item = T>, mut left: impl FnMut
     answers.held(name, want.map_or(0, |&(_, figure)| figure));
 }
 
+/// The text arms whose lines each hold a secret.
+const MASKED: &[&str] = &[
+    "text-many-tokens",
+    "text-url-password",
+    "net-use-command",
+    "net-json-command",
+];
+
 /// Holds what `scrub_text_with` leaves of each of `lines` under `scrubber`, which the arm
 /// doesn't share, so its first iterations find their own as cold as before.
 fn hold_text(name: &str, scrubber: &Scrubber, lines: &[String]) {
@@ -186,9 +203,12 @@ fn hold_text(name: &str, scrubber: &Scrubber, lines: &[String]) {
     hold(name, lines, |line| {
         report.clear();
         let text = line.as_bytes();
-        scrubber
-            .scrub_text_with(text, &mut scratch, &mut report)
-            .unwrap_or_else(|| text.to_vec())
+        let left = scrubber.scrub_text_with(text, &mut scratch, &mut report);
+        assert!(
+            left.is_some() || !MASKED.contains(&name),
+            "{name} masks nothing in {line}"
+        );
+        left.unwrap_or_else(|| text.to_vec())
     });
 }
 
@@ -479,24 +499,31 @@ fn regex_rule(id: &str, regex: &str) -> String {
     format!("[[rules]]\nid = \"{id}\"\nregex = '''{regex}'''\nkeywords = [\"net\"]\n")
 }
 
+/// The bundled config with the opt-in `net use` and `net user` rules.
+fn net_config() -> RuleConfig {
+    let mut config = RuleConfig::bundled().unwrap();
+    config.rules.extend(
+        ["windows-net-use-password", "windows-net-user-password"]
+            .map(|id| RuleSpec::opt_in(id).unwrap()),
+    );
+    config
+}
+
+/// A file of the scrub fixtures.
+fn fixture(name: &str) -> String {
+    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/scrub/");
+    std::fs::read_to_string(format!("{FIXTURES}{name}")).unwrap()
+}
+
 /// The bundled rules and the `net` rules of `net`.
 fn net_scrubber(net: Net) -> Scrubber {
-    const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/scrub/");
-    let fixture = |name: &str| std::fs::read_to_string(format!("{FIXTURES}{name}")).unwrap();
     let user_rule = regex_rule(
         "windows-net-user-password",
         &fixture("net_user_regex_0_4_7.txt"),
     );
     let toml = match net {
         Net::None => return Scrubber::bundled().unwrap(),
-        Net::Command => {
-            let mut config = RuleConfig::bundled().unwrap();
-            config.rules.extend(
-                ["windows-net-use-password", "windows-net-user-password"]
-                    .map(|id| RuleSpec::opt_in(id).unwrap()),
-            );
-            return Scrubber::new(&config).unwrap();
-        }
+        Net::Command => return Scrubber::new(&net_config()).unwrap(),
         Net::Regex047 => {
             regex_rule(
                 "windows-net-use-password",
@@ -813,6 +840,11 @@ fn arms() -> Vec<Arm> {
         value_arm("value-clean", false),
         value_arm("value-secret", true),
         value_clone_arm(),
+        agent_arm("value-tail", "tail_events.jsonl", &AGENT_EXCEPTIONS),
+        copy_arm("value-tail-clone", "tail_events.jsonl"),
+        agent_arm("value-windows", "windows_events.jsonl", &AGENT_EXCEPTIONS),
+        agent_arm("value-windows-all", "windows_events.jsonl", &[]),
+        copy_arm("value-windows-clone", "windows_events.jsonl"),
     ]);
     out.extend(net_arms());
     out
@@ -889,6 +921,83 @@ fn value_clone_arm() -> Arm {
                 .clone()
                 .as_object()
                 .map_or(0, |fields| fields.len() as u64)
+        })
+    })
+}
+
+/// The fields hyperi-agent leaves unscrubbed: the ids and hashes of a Windows event.
+#[cfg(feature = "scrub-json")]
+const AGENT_EXCEPTIONS: [&str; 20] = [
+    "system.user_id",
+    "system.provider_guid",
+    "system.activity_id",
+    "system.related_activity_id",
+    "event_data.SubjectUserSid",
+    "event_data.TargetUserSid",
+    "event_data.SubjectLogonId",
+    "event_data.TargetLogonId",
+    "event_data.TargetLinkedLogonId",
+    "event_data.LogonId",
+    "event_data.LogonGuid",
+    "event_data.TargetLogonGuid",
+    "event_data.ProcessGuid",
+    "event_data.ParentProcessGuid",
+    "event_data.SourceProcessGuid",
+    "event_data.TargetProcessGuid",
+    "event_data.SourceProcessGUID",
+    "event_data.TargetProcessGUID",
+    "event_data.Hashes",
+    "event_data.Hash",
+];
+
+/// The records of a fixture, one a line.
+#[cfg(feature = "scrub-json")]
+fn records(file: &str) -> Vec<serde_json::Value> {
+    let lines = fixture(file);
+    let records = lines
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap());
+    records.collect()
+}
+
+/// Each record of `file` scrubbed in place as hyperi-agent does, a fresh copy each time, with
+/// `except` left alone.
+#[cfg(feature = "scrub-json")]
+fn agent_arm(name: &'static str, file: &'static str, except: &'static [&str]) -> Arm {
+    Arm::new(name, move || {
+        let events = records(file);
+        let rules = grippo::scrub::ScrubRules::builder().build(&net_config());
+        let policy = rules.unwrap().policy();
+        let scrubber = policy
+            .except_fields(except.iter().copied())
+            .build()
+            .unwrap();
+        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
+        // The events hold no secret, so a planted one shows what the exceptions leave.
+        let mut planted = serde_json::json!({"event_data": {"Hash": token(), "Image": token()}});
+        scrubber.scrub_in_place_with(&mut planted, &mut scratch, &mut report);
+        let left = ["Hash", "Image"].map(|key| planted["event_data"][key] == token());
+        assert_eq!(left, [!except.is_empty(), false], "{name}");
+        hold(name, &events, |event| {
+            let mut event = event.clone();
+            scrubber.scrub_in_place_with(&mut event, &mut scratch, &mut report);
+            serde_json::to_vec(&event).unwrap()
+        });
+        Box::new(move |i: usize| {
+            let mut event = events[i % events.len()].clone();
+            u64::from(scrubber.scrub_in_place_with(&mut event, &mut scratch, &mut report))
+        })
+    })
+}
+
+/// The copy of a record of `file` alone.
+#[cfg(feature = "scrub-json")]
+fn copy_arm(name: &'static str, file: &'static str) -> Arm {
+    Arm::new(name, move || {
+        let events = records(file);
+        Box::new(move |i: usize| {
+            let event = events[i % events.len()].clone();
+            event.as_object().map_or(0, |fields| fields.len() as u64)
         })
     })
 }

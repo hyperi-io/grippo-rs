@@ -136,7 +136,7 @@ const BSD_JSON: &str = r#"<134>Oct 30 16:05:54 fw01 {"user":"bob","http":{"statu
 const BSD_TAG_JSON: &str = r#"<134>Oct 30 16:05:54 fw01 app[12]: {"user":"bob","n":1.50}"#;
 const IETF_JSON: &str =
     r#"<165>1 2026-11-28T01:02:03.004Z fw01 app 12 ID47 [meta@32473 seq="3"] {"user":"bob"}"#;
-const SHORT_JSON: &str = r#"<5>1 2021-03-08T18:07:51Z vault01 {"format":"x","n":1}"#;
+const SHORT_JSON: &str = r#"<5>1 2021-06-14T09:41:27Z vault01 {"format":"x","n":1}"#;
 const SPACED_JSON: &str = r#"<174>May 24 13:09:53 gw01 uvm[0]:  {"login":"admin"}"#;
 const CEF: &str = "CEF:0|Acme|Gate|1.0|100|login ok|5|src=10.0.0.1 suser=bob";
 const LEEF: &str = "LEEF:1.0|Acme|Gate|1.0|login|src=10.0.0.1\tusrName=bob";
@@ -575,6 +575,19 @@ fn a_candidate_that_takes_nothing_leaves_its_call_to_the_next() {
             1,
         ),
     ];
+    // One that fires at every byte is tried once, so it can't spend the bytes
+    // of the ones ranked after it.
+    let signature = Signature::builder().any_of(["a"]).every_hit(true);
+    let mut parsers = registry();
+    parsers
+        .register(Arc::new(Miss("everya".into(), signature.build().unwrap())))
+        .unwrap();
+    let many = format!(r#"{{"x":"{}"}}"#, "a".repeat(2040));
+    let plan = ParsePlan::from_chain("auto", &parsers).unwrap();
+    let (outcome, steps) = traced(&plan, &many);
+    assert_eq!(outcome.status(), ParseStatus::Parsed);
+    assert_eq!(steps, ["0 record ndjson Parsed"]);
+
     let mut stopped = Vec::new();
     for (record, candidates, calls, depth) in cases {
         let plan = config(json!({
@@ -885,6 +898,23 @@ fn the_fallback_is_raw_a_reject_or_one_parser_per_hop_or_per_plan() {
         );
         assert_eq!(&BSD_TEXT[o.rest().unwrap()], "link up on port 3");
         assert_eq!(text(&out, "hostname"), "fw01");
+    }
+
+    // A fallback parser that fails says why, unless the hop's own parser did.
+    let mut parsers = registry();
+    let signature = Signature::builder().build().unwrap();
+    parsers.register(Arc::new(Fault(signature))).unwrap();
+    let cut = br#"{"user":"bob","msg":"cut"#;
+    for (chain, fallback) in [("cef", "ndjson"), ("ndjson", "fault")] {
+        let chain: ParseConfig =
+            serde_json::from_value(json!({"chain": chain, "fallback": fallback})).unwrap();
+        let plan = ParsePlan::compile(&chain, &parsers).unwrap();
+        let o = plan.parse(cut, &mut Fields::new());
+        assert!(
+            matches!(o.error(), Some(ParseError::Incomplete { len }) if *len == cut.len()),
+            "{fallback}: {:?}",
+            o.error()
+        );
     }
 
     for reject in [
@@ -1326,6 +1356,26 @@ fn a_bound_that_runs_out_ends_the_record_truncated_with_the_rest_kept() {
     assert!(o.rest().is_none(), "the value isn't a range of the record");
 }
 
+/// The object, three `kv` values and no more: each `leef` that takes nothing
+/// gives its call back.
+#[test]
+fn a_fallback_that_takes_nothing_gives_its_call_back() {
+    for (calls, want) in [(5, ParseStatus::Fallback), (3, ParseStatus::Truncated)] {
+        let plan = config(json!({
+            "chain": [
+                "ndjson",
+                {"each": true, "format": "kv"},
+                {"field": "k", "format": "cef", "fallback": "leef"}
+            ],
+            "max_invocations": calls
+        }));
+        let (o, out) = run(&plan, r#"{"a":"k=zzz","b":"k=zzz","c":"k=zzz"}"#);
+        assert_eq!(o.status(), want, "{calls} calls");
+        let read = usize::from(want == ParseStatus::Fallback) + 2;
+        assert_eq!(out.get_all("kv.k").count(), read, "{calls} calls");
+    }
+}
+
 /// Writes its input `writes` times as a value and then fails, as a parser does
 /// that finds its fault late. `takes_back` rolls its own writes back first,
 /// and `outside` fails by naming a body past the end of its input.
@@ -1463,6 +1513,40 @@ fn a_value_its_parser_took_back_is_not_read() {
     assert_eq!(out.get_all("ndjson.n").count(), 1);
 }
 
+/// What a chain parses goes by the record alone. The empty array has `ndjson`
+/// roll back to a mark, which must keep the value read before it though a sink
+/// that holds no field gives one position for both.
+#[test]
+fn a_hop_reads_the_same_value_whatever_the_callers_sink_keeps() {
+    struct Nothing;
+    impl<'a> FieldSink<'a> for Nothing {
+        fn field(&mut self, _: &str, _: FieldValue<'a>) {}
+        fn push_prefix(&mut self, _: &str) {}
+        fn pop_prefix(&mut self) {}
+        fn mark(&self) -> SinkMark {
+            SinkMark(0)
+        }
+        fn rollback(&mut self, _: SinkMark) {}
+    }
+    for selector in [r#"field("a")"#, r#"field("a*")"#, "each"] {
+        let plan = config(json!({"chain": format!("ndjson > {selector}:ndjson")}));
+        for record in [
+            r#"{"a":"{\"v\":1}","b":[]}"#,
+            r#"{"b":[],"a":"{\"v\":1}"}"#,
+            r#"{"a":"{\"v\":1}","b":[[],{"c":[]}],"d":[]}"#,
+        ] {
+            let kept = plan.parse(record.as_bytes(), &mut Fields::new());
+            let none = plan.parse(record.as_bytes(), &mut Nothing);
+            assert_eq!(kept.layers(), 2, "{selector} on {record}");
+            assert_eq!(
+                (none.status(), none.layers()),
+                (kept.status(), kept.layers()),
+                "{selector} on {record}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_reject_below_a_rewritten_value_drops_the_record_and_nothing_before_it() {
     let plan = config(json!({"chain": r#"ndjson > field("event"):cef"#, "fallback": "reject"}));
@@ -1555,6 +1639,11 @@ fn bad_configs_are_refused_at_compile() {
         (
             json!({"chain": ["ndjson", {"format": "cef", "each": true, "fallback": "reject"}]}),
             "it has no fallback",
+        ),
+        // The plan's fallback never runs on a hop that reads many, so its body is none of the chain's.
+        (
+            json!({"chain": "ndjson > each:ndjson > cef", "fallback": "syslog"}),
+            "hop 2 reads a body",
         ),
         (
             json!({"chain": "syslog", "settings": {"grok": {}}}),
@@ -1929,7 +2018,9 @@ fn a_batch_holds_a_grok_parsers_tier_counts() {
     // `grok:steps` twice and `grok:regex` once.
     let tier = |sums: &std::collections::BTreeMap<String, u64>, parser: &str, tier: &str| {
         let hit = |key: &&String| {
-            key.contains("parse_tier_total") && key.contains(parser) && key.contains(tier)
+            key.contains("parse_tier_total")
+                && key.contains(&format!("parser={parser},"))
+                && key.contains(&format!("tier={tier}"))
         };
         sums.iter()
             .filter(|(key, _)| hit(key))
@@ -1943,6 +2034,8 @@ fn a_batch_holds_a_grok_parsers_tier_counts() {
             tier(sums, "grok:outer", "field"),
         ]
     };
+    let other = "grippo_parse_tier_total{parser=grok:regex,tier=field}".to_owned();
+    assert_eq!(totals(&std::iter::once((other, 5)).collect()), [0; 3]);
     let at_once = Sums::default();
     metrics::with_local_recorder(&at_once, || {
         for plan in &plans() {

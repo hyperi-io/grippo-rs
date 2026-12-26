@@ -6,13 +6,14 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-use crate::sub::core::ErrorClass;
+use crate::sub::core::{CustomPart, ErrorClass};
 use regex_automata::meta::Regex;
 use regex_automata::util::primitives::NonMaxUsize;
 use regex_automata::{Anchored, Input, PatternID};
 use regex_syntax::hir::literal::{ExtractKind, Extractor};
 use regex_syntax::hir::{Hir, Look};
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt::Write as _;
 use std::num::NonZeroU32;
@@ -24,14 +25,15 @@ use super::Expanded;
 #[cfg(feature = "backtracking")]
 use super::backtrack::Backtracking;
 use super::backtrack::{Hit, Pattern};
+use super::ends::Ends;
 use super::needs::Needs;
 use super::ondemand::{AT_ONCE, OnDemand};
 use super::plan::{First, Outcome, Plan, Tail, Terms};
-use super::shadow::{Clock, Shadow, agree};
+use super::shadow::{Clock, Shadow};
 use super::spec::{Steps, Undecided, run_steps};
 use super::{
     Capture, Classes, Dialect, GrokError, Library, Possessive, Reads, Render, Span, define_unknown,
-    expand_as, has_possessive, inline_definitions, layer_aliases, unmark,
+    expand_as, inline_definitions, layer_aliases, unmark,
 };
 use crate::sub::grok::cost::{Cost, Linear, REFERENCE_BYTES};
 use crate::sub::grok::field::Edge;
@@ -43,6 +45,10 @@ use crate::sub::grok::parse::{
 use crate::sub::grok::strmatch::dense::{Deferred, Floor};
 use crate::sub::grok::strmatch::{Direct, DirectPlan, Signature};
 use crate::sub::grok::tier::Tier;
+
+mod list;
+
+use list::List;
 
 /// Past this many prefix literals a signature isn't worth building.
 const MAX_PREFIXES: usize = 64;
@@ -75,8 +81,10 @@ pub struct Grok {
     /// The regexes a record needs only once the combined regex's own answer
     /// won't do, built by the first such record.
     fallback: Fallback,
-    /// Native steps per pattern, when every pattern lowers.
+    /// Native steps per pattern, when every pattern lowers, or any in a list.
     native: Option<Native>,
+    /// How a list of two or more patterns looks for its match.
+    list: Option<List>,
     /// The regex's lazy DFA pair, which finds a match with the first try off,
     /// built on the first such line. `None` where the list starts with `^` or
     /// meta searches better on its own.
@@ -92,6 +100,8 @@ pub struct Grok {
     compilable: bool,
     /// The opt-in check of the steps against the regex on live lines.
     shadow: Option<Shadow>,
+    /// The developer's fields the patterns use.
+    custom: Box<[CustomPart]>,
     /// `grippo_parse_tier_total{parser, tier}`: records the steps decided, and
     /// records the regex did.
     on_field: Counter,
@@ -154,6 +164,8 @@ struct Native {
     plans: Vec<Plan>,
     /// Every pattern can only match from the input's start.
     at_start: bool,
+    /// Every pattern lowered, kept so a missed line scans none for its tier.
+    every: bool,
     captures: Vec<Vec<Capture>>,
     /// How recent lines went for a first try, from `-SCORE_MAX` to
     /// `SCORE_MAX`: up when a first try settled the line, down otherwise.
@@ -180,11 +192,39 @@ enum Went {
     First,
     /// Any other line.
     Other,
-    /// A first try ran out of budget on it.
+    /// A first try ran out of budget on it, or left it to a search.
     Spent,
+    /// The first try is off, and it might have settled it.
+    Maybe,
 }
 
 impl Native {
+    /// The steps of the patterns `lowered`, where every one lowered, or any in
+    /// a list.
+    fn of(
+        lowered: Vec<Result<Plan, &'static str>>,
+        captures: Vec<Vec<Capture>>,
+        hirs: &[Option<&Hir>],
+    ) -> Option<Self> {
+        let any = lowered.len() > 1 && lowered.iter().any(Result::is_ok);
+        if !any && lowered.iter().any(Result::is_err) {
+            return None;
+        }
+        let every = lowered.iter().all(Result::is_ok);
+        let plans: Vec<Plan> = lowered
+            .into_iter()
+            .zip(hirs)
+            .map(|(l, hir)| l.unwrap_or_else(|_| Plan::on_regex(*hir)))
+            .collect();
+        Some(Self {
+            at_start: plans.iter().all(Plan::starts_at_zero),
+            every,
+            plans,
+            captures,
+            score: AtomicI32::new(SCORE_MAX),
+        })
+    }
+
     /// Whether to run the steps before the regex: recent lines mostly
     /// matched from the start.
     fn tries_first(&self) -> bool {
@@ -204,28 +244,7 @@ impl Native {
     /// so threads sharing a parser on a steady source don't contend. A lost
     /// update between threads only delays a switch.
     fn score(&self, went: Went) {
-        // Applied to the value as it stands, retried until it lands.
-        let _ = self
-            .score
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
-                let next = match went {
-                    Went::First => (now + SCORE_HIT).min(SCORE_MAX),
-                    Went::Other => (now - 1).max(-SCORE_MAX),
-                    Went::Spent => (now - SCORE_SPENT).max(-SCORE_MAX),
-                };
-                (next != now).then_some(next)
-            });
-    }
-
-    /// Whether a first try would get as far as pattern `pid` on `line`: it
-    /// runs for this list, and every pattern before `pid` settles a miss.
-    /// `steps` is scratch, overwritten.
-    fn reaches(&self, pid: usize, line: &Line<'_>, steps: &mut Vec<(usize, Range<usize>)>) -> bool {
-        self.plans.len() == 1
-            || self.at_start
-                && self.plans[..pid].iter().all(|plan| {
-                    line.reads_as_regex(plan) && plan.first_try(line.bytes, steps) == First::Missed
-                })
+        count(&self.score, went);
     }
 
     /// Write each field the steps captured for pattern `pid`.
@@ -241,6 +260,31 @@ impl Native {
             captures[*i].write(&input[span.clone()], out);
         }
     }
+}
+
+/// Count a line against `score`, applied to the value as it stands and
+/// retried until it lands.
+fn count(score: &AtomicI32, went: Went) {
+    let _ = score.try_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
+        let next = match went {
+            Went::First => (now + SCORE_HIT).min(SCORE_MAX),
+            Went::Other => (now - 1).max(-SCORE_MAX),
+            Went::Spent => (now - SCORE_SPENT).max(-SCORE_MAX),
+            Went::Maybe => (now + 1).min(SCORE_MAX),
+        };
+        (next != now).then_some(next)
+    });
+}
+
+/// Where a list's match lies, as its linear pattern and start.
+#[derive(Clone, Copy)]
+enum Place {
+    /// Not looked for yet.
+    Unasked,
+    /// The leftmost match, or that there is none.
+    At(Option<(usize, usize)>),
+    /// A match on a line whose backtracks are spent.
+    Spent(usize, usize),
 }
 
 /// The code generated for one pattern, as `grok!` writes it.
@@ -325,8 +369,8 @@ pub enum GrokBuildError {
         /// A rewrite that would lower it.
         hint: &'static str,
     },
-    /// A PCRE pattern's possessive repeat that the linear engine can't keep:
-    /// as a greedy repeat it would match lines PCRE doesn't.
+    /// A PCRE or Oniguruma pattern's possessive repeat that the linear engine
+    /// can't keep: as a greedy repeat it would match lines that engine doesn't.
     #[error(
         "pattern {index}: {reason}. Write the greedy repeat if that's meant, or opt the pattern into backtracking"
     )]
@@ -421,11 +465,11 @@ impl GrokBuilder {
 
     /// Read `NUMBER` and `BASE10NUM` as atomic groups, as the upstream grok
     /// library does: a number that has taken its longest match gives no digit
-    /// back to what follows, so `%{NUMBER:a}%{INT:b}` never matches. Off by
-    /// default, where a number gives digits back. A pattern builds when its
-    /// steps show that what follows can't start with a character the number
-    /// holds. Any other fails with [`GrokBuildError::Atomic`], unless it opts
-    /// into backtracking, which keeps the atomic group.
+    /// back to what follows, so `%{NUMBER:a}%{INT:b}` can't split `12` and still
+    /// reads `12-3`. Off by default, where a number gives digits back. A pattern
+    /// builds when its steps show that what follows can't start with a character
+    /// the number holds. Any other fails with [`GrokBuildError::Atomic`], unless
+    /// it opts into backtracking, which keeps the atomic group.
     #[must_use]
     pub const fn atomic_number(mut self, atomic: bool) -> Self {
         self.readings.atomic_number = atomic;
@@ -520,7 +564,10 @@ impl GrokBuilder {
     /// # Errors
     ///
     /// [`GrokBuildError`] for no pattern, one that doesn't expand, or an
-    /// expansion the linear engine can't run.
+    /// expansion its engine can't run. Also for an atomic number or a possessive
+    /// repeat that could give characters back, where the pattern didn't opt into
+    /// backtracking, and under [`GrokBuilder::strict`] for a pattern the native
+    /// steps can't run.
     pub fn build(self) -> Result<Grok, GrokBuildError> {
         if self.patterns.is_empty() {
             return Err(GrokBuildError::Empty);
@@ -532,39 +579,37 @@ impl GrokBuilder {
             && self.dialect == Dialect::Rust
             && self.span == Span::Part
             && self.patterns.len() == 1;
-        let stock = lone_on_stock
-            .then(|| {
-                super::stock::STOCK
-                    .iter()
-                    .find(|(p, _)| *p == self.patterns[0])
-            })
-            .flatten()
+        let stock = super::stock::STOCK
+            .iter()
+            .find(|(p, _)| lone_on_stock && *p == self.patterns[0])
             .map(|&(_, steps)| steps);
         let mut library = self.library.unwrap_or_default();
         option_fields(&mut library, self.readings);
-        let patterns: Vec<String> = layer_aliases(&self.patterns, &self.aliases, &mut library)
+        let layered = layer_aliases(&self.patterns, &self.aliases, &mut library, self.dialect);
+        let patterns: Vec<(String, Cow<'_, Library>)> = layered
             .iter()
-            .map(|p| inline_definitions(p, &mut library))
+            .map(|p| {
+                let (pattern, mut library) = inline_definitions(p, &library, self.dialect);
+                if let Some(definition) = &self.unknown {
+                    define_unknown(&pattern, &mut library, definition, self.dialect);
+                }
+                (pattern, library)
+            })
             .collect();
-        if let Some(definition) = &self.unknown {
-            define_unknown(&patterns, &mut library, definition);
-        }
-        let span = self.span;
+        let (span, number) = (self.span, self.readings.atomic_number);
         let lowered: Vec<Result<Plan, &'static str>> = patterns
             .iter()
-            .map(|p| Plan::lower_with(p, &library, self.dialect, span, self.readings.atomic_number))
+            .map(|(p, l)| Plan::lower_with(p, l, self.dialect, span, number, Ends::force_if_cheap))
             .collect();
-        let atomic = reads_atomic(self.readings, self.dialect, &patterns, &library, span)?;
+        let (atomic, possessive) =
+            not_greedy(&patterns, &lowered, self.dialect, span, self.readings)?;
         // A possessive repeat or an atomic number is the greedy one only
         // where the steps proved it. Elsewhere the backtracking engine alone
         // reads it as the original does.
-        let unproven = |index: usize| {
-            lowered[index].is_err()
-                && (atomic[index] || has_possessive(&patterns[index], self.dialect))
-        };
+        let unproven =
+            |index: usize| lowered[index].is_err() && (atomic[index] || possessive[index]);
         let expansion = Expansion {
             patterns: &patterns,
-            library: &library,
             dialect: self.dialect,
             span,
             atomic: &atomic,
@@ -579,7 +624,7 @@ impl GrokBuilder {
         let (linear, slow) = split(&expanded, &opted, &unproven);
         if let Some(&index) = linear.iter().find(|&&i| unproven(i)) {
             let reason = lowered[index].as_ref().err().copied().unwrap_or_default();
-            return Err(if has_possessive(&patterns[index], self.dialect) {
+            return Err(if possessive[index] {
                 GrokBuildError::Possessive { index, reason }
             } else {
                 GrokBuildError::Atomic { index, reason }
@@ -596,12 +641,14 @@ impl GrokBuilder {
         let (regex, plan) = list_regex(&linear, &expanded, &hir_refs, syntax, floor)?;
         let groups = capture_groups(regex.lazy(), &linear, &expanded);
         let limit = share(&linear, &expanded, slow.len());
+        #[cfg(test)]
+        let limit = BACKTRACKS.get().unwrap_or(limit);
         #[cfg(feature = "backtracking")]
         let backtracking = Backtracking::new(&slow, &rendered, limit)
             .map_err(|e| GrokBuildError::Backtracking(e))?;
         let checks = Checks::each(regex.lazy(), &linear, &expanded, &hir_refs, rendered, limit)?;
         let all: Vec<&str> = expanded.iter().map(|e| e.regex.as_str()).collect();
-        let signature = signature(&hir_refs);
+        let signature = signature(&hir_refs, self.lossy_utf8);
         let regexes_owned: Arc<[String]> = expanded.iter().map(|e| e.regex.clone()).collect();
         let needs = Needs::of(&all, &hir_refs, slow.is_empty().then_some(&regexes_owned));
         let fallback = Fallback::new(linear.len(), syntax);
@@ -625,20 +672,23 @@ impl GrokBuilder {
         // no option it has no form for.
         let compilable = lone_on_stock
             && !self.drop_empty
+            && !self.lossy_utf8
             && self.unknown.is_none()
             && stock.is_none()
             && expanded[0].captures.len() <= super::spec::MAX_CAPTURES
             && lowered[0].as_ref().is_ok_and(|p| p.ops().is_ok());
-        let native = (!slow && lowered.iter().all(Result::is_ok)).then(|| Native {
-            at_start: lowered.iter().flatten().all(Plan::starts_at_zero),
-            plans: lowered.into_iter().flatten().collect(),
-            captures: expanded.into_iter().map(|e| e.captures).collect(),
-            score: AtomicI32::new(SCORE_MAX),
-        });
-        let stock = stock.filter(|_| native.is_some());
+        let custom = library.custom_parts(&expanded);
+        let captures = expanded.into_iter().map(|e| e.captures).collect();
+        let native = (!slow)
+            .then(|| Native::of(lowered, captures, &hir_refs))
+            .flatten();
         let direct = plan
-            .filter(|_| native.as_ref().is_some_and(|n| !n.at_start))
+            .filter(|_| native.as_ref().map_or(linear.len() > 1, |n| !n.at_start))
             .map(Pair::new);
+        let list = (linear.len() > 1).then(|| {
+            let hirs: Vec<Option<&Hir>> = linear.iter().map(|&i| hir_refs[i]).collect();
+            List::new(&hirs, cache_limit(linear.len()), native.as_ref())
+        });
         let compilable = compilable && native.is_some();
         if compilable {
             suggest_compiling(&self.name);
@@ -664,13 +714,15 @@ impl GrokBuilder {
             signature,
             needs,
             fallback,
+            stock: stock.filter(|_| native.is_some()),
             native,
+            list,
             direct,
             blocked,
             regexes: regexes_owned,
-            stock,
             compilable,
             shadow,
+            custom,
             on_field,
             on_regex,
         })
@@ -719,28 +771,27 @@ impl Readings {
     }
 }
 
-/// Put the fields `readings` asks for in `library`, in place of the stock ones.
+/// Put the fields `readings` asks for in `library`, in place of the definitions
+/// nobody has replaced.
 fn option_fields(library: &mut Library, readings: Readings) {
-    use crate::sub::grok::field::{CHECKED, Field, WIDE_ZONE, WIDE_ZONE_CHECKED};
-    let (validate, wide_zone) = (readings.validate, readings.wide_zone);
-    let tables: [(bool, &[Field]); 3] = [
-        (validate, &CHECKED),
-        (wide_zone, &WIDE_ZONE),
-        (validate && wide_zone, &WIDE_ZONE_CHECKED),
-    ];
-    for (on, table) in tables {
-        if on {
-            for f in table {
-                library.add(f.name, f.regex);
-            }
+    use crate::sub::grok::field::{CHECKED, WIDE_ZONE, WIDE_ZONE_CHECKED};
+    let table = match (readings.validate, readings.wide_zone) {
+        (false, false) => return,
+        (true, false) => &CHECKED,
+        (false, true) => &WIDE_ZONE,
+        (true, true) => &WIDE_ZONE_CHECKED,
+    };
+    for f in table {
+        if library.is_stock(f.name) {
+            library.add(f.name, f.regex);
         }
     }
 }
 
 /// What expands a list's patterns.
 struct Expansion<'e> {
-    patterns: &'e [String],
-    library: &'e Library,
+    /// Each pattern, with the library its names are read from.
+    patterns: &'e [(String, Cow<'e, Library>)],
     dialect: Dialect,
     span: Span,
     /// Per pattern, whether it holds a number read as an atomic group.
@@ -783,9 +834,10 @@ impl Expansion<'_> {
             Possessive::Greedy
         };
         let kept = self.atomic[index] && unproven;
+        let (pattern, library) = &self.patterns[index];
         expand_as(
-            &self.patterns[index],
-            self.library,
+            pattern,
+            library,
             self.dialect,
             self.span,
             possessive,
@@ -799,40 +851,38 @@ impl Expansion<'_> {
     }
 }
 
-/// Whether each pattern holds a reference [`GrokBuilder::atomic_number`] reads
-/// as an atomic group, when `on`.
-fn reads_atomic(
-    readings: Readings,
+/// Whether each pattern holds a number [`GrokBuilder::atomic_number`] reads as
+/// an atomic group, and whether one that didn't lower holds a possessive repeat.
+fn not_greedy(
+    patterns: &[(String, Cow<'_, Library>)],
+    lowered: &[Result<Plan, &'static str>],
     dialect: Dialect,
-    patterns: &[String],
-    library: &Library,
     span: Span,
-) -> Result<Vec<bool>, GrokBuildError> {
-    if !readings.atomic_number {
-        return Ok(vec![false; patterns.len()]);
-    }
-    patterns
-        .iter()
-        .enumerate()
-        .map(|(index, p)| {
-            let expand = |atomic| {
-                expand_as(
-                    p,
-                    library,
-                    dialect,
-                    span,
-                    Possessive::Greedy,
-                    readings.reads(atomic),
-                    Render::Groups,
-                )
+    readings: Readings,
+) -> Result<(Vec<bool>, Vec<bool>), GrokBuildError> {
+    let each = patterns.iter().zip(lowered).enumerate();
+    each.map(|(index, ((p, library), lowered))| {
+        let atomic = readings.atomic_number;
+        let possessive = dialect != Dialect::Rust && lowered.is_err();
+        if !atomic && !possessive {
+            return Ok((false, false));
+        }
+        let expand = |possessive, atomic| {
+            let reads = readings.reads(atomic);
+            expand_as(p, library, dialect, span, possessive, reads, Render::Groups)
+                .map(|e| e.regex)
                 .map_err(|source| GrokBuildError::Expand {
                     index,
                     source: unmark(source),
                 })
-            };
-            Ok(expand(true)?.regex != expand(false)?.regex)
-        })
-        .collect()
+        };
+        let greedy = expand(Possessive::Greedy, false)?;
+        Ok((
+            atomic && expand(Possessive::Greedy, true)? != greedy,
+            possessive && expand(Possessive::Kept, false)? != greedy,
+        ))
+    })
+    .collect()
 }
 
 /// The engine the list's regex starts on. Native steps that all start at the
@@ -862,12 +912,10 @@ fn list_regex(
     floor: Floor,
 ) -> Result<(Deferred, Option<DirectPlan>), GrokBuildError> {
     let regexes: Vec<&str> = linear.iter().map(|&i| expanded[i].regex.as_str()).collect();
-    // A long list's lazy DFA outgrows the default 2 MiB cache and falls
-    // to the far slower PikeVM. The cache grows only as a thread needs it,
-    // up to this bound.
-    let cache = (2 << 20_usize).max(regexes.len() * (64 << 10));
+    // Left on, a pattern that can match empty loses each match that ends at a stray `\x80`.
     let config = regex_automata::meta::Config::new()
-        .hybrid_cache_capacity(cache)
+        .utf8_empty(false)
+        .hybrid_cache_capacity(cache_limit(regexes.len()))
         .nfa_size_limit(Some(nfa_limit(regexes.len())));
     let parsed: Option<Vec<&Hir>> = linear.iter().map(|&i| hirs[i]).collect();
     match parsed {
@@ -875,6 +923,13 @@ fn list_regex(
         None => Direct::meta(&regexes, syntax, config, floor),
     }
     .map_err(|e| GrokBuildError::Regex(e))
+}
+
+/// The lazy DFA cache of a list of `patterns`: a long list outgrows the
+/// default 2 MiB and falls to the far slower `PikeVM`. The cache grows only as a
+/// thread needs it, up to this bound.
+fn cache_limit(patterns: usize) -> usize {
+    (2 << 20_usize).max(patterns * (64 << 10))
 }
 
 /// The NFA bound of a list of `patterns`: it grows with them, and past
@@ -887,14 +942,14 @@ fn nfa_limit(patterns: usize) -> usize {
 /// takes the captures once the combined one has found the match. A `PikeVM`
 /// on the combined regex sizes slots for every pattern's groups, so a long
 /// list's cache grows with patterns times groups. The first record that
-/// needs them builds them, and any record that needs them meanwhile waits.
+/// needs one builds it, and any record that needs it meanwhile waits.
 struct Fallback {
     /// For a list, the combined regex's NFA bound.
     each: Option<usize>,
     /// The combined regex's syntax.
     syntax: regex_automata::util::syntax::Config,
-    /// The regexes, or why they didn't build.
-    built: OnceLock<Result<Box<[Regex]>, (ErrorClass, String)>>,
+    /// Each pattern's regex, or why it didn't build.
+    built: Box<[OnceLock<Result<Regex, (ErrorClass, String)>>]>,
 }
 
 impl Fallback {
@@ -904,7 +959,7 @@ impl Fallback {
             // A pattern's NFA is no bigger than the combined one, which built under this bound.
             each: (linear > 1).then(|| nfa_limit(linear)),
             syntax,
-            built: OnceLock::new(),
+            built: (0..linear).map(|_| OnceLock::new()).collect(),
         }
     }
 }
@@ -961,10 +1016,7 @@ fn capture_groups(
             regex
                 .group_info()
                 .pattern_names(PatternID::new_unchecked(pid))
-                .map(|name| {
-                    let i: usize = name?.strip_prefix('g')?.parse().ok()?;
-                    e.captures.get(i).cloned()
-                })
+                .map(|name| e.capture(name))
                 .collect()
         })
         .collect()
@@ -975,7 +1027,11 @@ fn capture_groups(
 /// can only match from the start of the input, the literals are anchored
 /// there, so a set tests them without searching the line. `hirs` is each
 /// pattern parsed, `None` where one doesn't parse.
-fn signature(hirs: &[Option<&Hir>]) -> Signature {
+///
+/// Under `lossy` an invalid byte is read as U+FFFD, so a literal that may hold
+/// one, whose first byte is 0xEF, rules nothing out.
+fn signature(hirs: &[Option<&Hir>], lossy: bool) -> Signature {
+    let usable = |l: &[u8]| !l.is_empty() && (!lossy || !l.contains(&0xEF));
     let mut literals: Vec<Vec<u8>> = Vec::new();
     let mut from_start = true;
     let mut extractor = Extractor::new();
@@ -989,7 +1045,7 @@ fn signature(hirs: &[Option<&Hir>]) -> Signature {
         from_start &= hir.properties().look_set_prefix().contains(Look::Start);
         let seq = extractor.extract(hir);
         match seq.literals() {
-            Some(lits) if !lits.is_empty() && lits.iter().all(|l| !l.is_empty()) => {
+            Some(lits) if !lits.is_empty() && lits.iter().all(|l| usable(l.as_bytes())) => {
                 literals.extend(lits.iter().map(|l| l.as_bytes().to_vec()));
             }
             _ => literals.clear(),
@@ -1022,7 +1078,7 @@ impl Parser for Grok {
         if self.backtracking.is_some() {
             return Tier::Backtracking;
         }
-        if self.native.is_some() {
+        if self.native.as_ref().is_some_and(|n| n.every) {
             Tier::Field
         } else {
             Tier::Regex
@@ -1281,7 +1337,9 @@ impl Grok {
         out: &mut dyn FieldSink<'a>,
         tally: &mut Tally<'_>,
     ) -> Result<Option<usize>, ParseError> {
-        if self.shadow.is_some() {
+        if self.shadow.is_some() || self.list.is_some() {
+            // Unmarked, this exit pushes a lone pattern's DFA pass out of line.
+            std::hint::cold_path();
             return self.run_checked(input, out, tally);
         }
         if let Some(native) = &self.native {
@@ -1381,18 +1439,23 @@ impl Grok {
     #[inline]
     fn regex_locate(&self, native: &Native, input: &[u8]) -> Option<(usize, usize)> {
         if native.at_start {
-            let anchored = Input::new(input).anchored(Anchored::Yes);
-            let half = self.regex.engine(input.len()).search_half(&anchored);
-            half.map(|h| (h.pattern().as_usize(), 0))
-        } else {
-            let m = self.regex.engine(input.len()).search(&Input::new(input));
-            m.map(|m| (m.pattern().as_usize(), m.start()))
+            return self.at_zero(input);
         }
+        let m = self.regex.engine(input.len()).search(&Input::new(input));
+        m.map(|m| (m.pattern().as_usize(), m.start()))
     }
 
-    /// [`Grok::run_into`] on a parser with the shadow check on, out of line so
-    /// the common call holds none of its frame.
-    #[cold]
+    /// The first listed pattern that matches from the line's start, on the
+    /// regex, and that start.
+    #[inline]
+    fn at_zero(&self, input: &[u8]) -> Option<(usize, usize)> {
+        let anchored = Input::new(input).anchored(Anchored::Yes);
+        let half = self.regex.engine(input.len()).search_half(&anchored);
+        half.map(|h| (h.pattern().as_usize(), 0))
+    }
+
+    /// [`Grok::run_into`] on a list or a parser with the shadow check on, out of
+    /// line so a lone pattern's call holds none of its frame.
     #[inline(never)]
     fn run_checked<'a>(
         &self,
@@ -1407,23 +1470,33 @@ impl Grok {
             if shadow.regex_first() {
                 #[cfg(test)]
                 REGEX_FIRST.with(|n| n.set(n.get() + 1));
-                self.tier(tally, Engine::Regex);
-                return self.regex_won(input, out);
+                let won = self.regex_won(input, out);
+                return self.or_steps(won, input, out, tally);
             }
         }
         self.parse_fast(input, out, tally, None)
     }
 
     /// The steps, or the regex where they can't say: the pattern that
-    /// matched. Where the regex decided, `regex_ns` is set to how long it took.
+    /// matched. Where the regex ran, `regex_ns` is set to how long it took, and
+    /// whether it answered.
     fn parse_fast<'a>(
         &self,
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
         tally: &mut Tally<'_>,
-        regex_ns: Option<&mut Option<f32>>,
+        regex_ns: Option<&mut Option<(f32, bool)>>,
     ) -> Result<Option<usize>, ParseError> {
         if let Some(native) = &self.native {
+            if let Some(list) = &self.list {
+                // A missed line is turned down once for the whole list, ahead
+                // of `run_list`'s frame.
+                if list.turns_down(self, input) {
+                    self.tier_missed(tally);
+                    return Ok(None);
+                }
+                return self.run_list((list, native), input, out, tally, regex_ns);
+            }
             let line = Line::new(input);
             // Compiled code is a first try too, under the same score: a miss
             // it settles counts for it where every match starts at 0. One it
@@ -1466,34 +1539,28 @@ impl Grok {
                     }
                 }
             }
-            // A match at the start is the leftmost, and where every pattern
-            // can only match there a no from each is the regex's no. An answer
-            // counts only on input the steps read as the regex does.
-            let first =
-                !tried && (native.plans.len() == 1 || native.at_start) && native.tries_first();
-            if first {
+            // A match at the start is the leftmost, and where the pattern can
+            // only match there a no is the regex's no. The steps run only on
+            // input they read as the regex does.
+            let plan = &native.plans[0];
+            if !tried && native.tries_first() && line.reads_as_regex(plan) {
                 let mut steps = super::scratch::steps();
-                for (pid, plan) in native.plans.iter().enumerate() {
-                    let alike = line.reads_as_regex(plan);
-                    match plan.first_try(input, &mut steps) {
-                        First::Matched if alike => {
-                            native.score(Went::First);
-                            self.tier(tally, Engine::Field);
-                            native.write(pid, &steps, input, out);
-                            return Ok(Some(pid));
-                        }
-                        First::Missed if alike && native.at_start => continue,
-                        First::Spent => spent = true,
-                        First::Matched | First::Missed | First::Open => {}
+                match plan.first_try(input, &mut steps) {
+                    First::Matched => {
+                        native.score(Went::First);
+                        self.tier(tally, Engine::Field);
+                        native.write(0, &steps, input, out);
+                        return Ok(Some(0));
                     }
-                    tried = true;
-                    break;
+                    First::Missed if native.at_start => {
+                        native.score(Went::Other);
+                        self.tier(tally, Engine::Field);
+                        return Ok(None);
+                    }
+                    First::Spent => spent = true,
+                    First::Missed | First::Open => {}
                 }
-                if !tried {
-                    native.score(Went::Other);
-                    self.tier(tally, Engine::Field);
-                    return Ok(None);
-                }
+                tried = true;
             }
             let missed = if spent { Went::Spent } else { Went::Other };
             if !needs_ran && self.needs.as_ref().is_some_and(|n| n.rejects(input)) {
@@ -1522,7 +1589,7 @@ impl Grok {
         if self.backtracking.is_some() && !self.signature.may_match(input) {
             self.tier(tally, Engine::Regex);
             if let Some(slot) = regex_ns {
-                *slot = Some(0.0);
+                *slot = Some((0.0, true));
             }
             return Ok(None);
         }
@@ -1530,7 +1597,11 @@ impl Grok {
         if self.needs.as_ref().is_some_and(|n| n.rejects(input)) {
             return Ok(None);
         }
-        self.regex_timed(input, out, regex_ns)
+        let place = self
+            .list
+            .as_ref()
+            .map_or(Place::Unasked, |l| Place::At(self.leftmost(l, input)));
+        self.regex_timed(input, out, regex_ns, place)
     }
 
     /// A line the DFA found a match in, at `(pattern, start)`: the steps from
@@ -1545,12 +1616,12 @@ impl Grok {
         line: &Line<'a>,
         out: &mut dyn FieldSink<'a>,
         tally: &mut Tally<'_>,
-        regex_ns: Option<&mut Option<f32>>,
+        regex_ns: Option<&mut Option<(f32, bool)>>,
     ) -> Result<Option<usize>, ParseError> {
         let input = line.bytes;
-        // The steps run once a record: after a first try that ran out, the
-        // regex reads the captures.
-        if !spent && line.reads_as_regex(&native.plans[pid]) {
+        // The steps run once at a place: after a first try that ran out there,
+        // the regex reads the captures.
+        if !(spent && start == 0) && line.reads_as_regex(&native.plans[pid]) {
             let mut steps = super::scratch::steps();
             let located = native.plans[pid].run_at(input, start, &mut steps);
             if located.outcome == Outcome::Matched {
@@ -1558,35 +1629,63 @@ impl Grok {
                 native.write(pid, &steps, input, out);
                 // Whether a first try would have won this line. Where compiled
                 // code or a first try ran and couldn't settle it, one would not have.
-                native.score(
-                    if located.first_fits && !tried && native.reaches(pid, line, &mut steps) {
-                        Went::First
-                    } else {
-                        Went::Other
-                    },
-                );
+                native.score(if located.first_fits && !tried {
+                    Went::First
+                } else {
+                    Went::Other
+                });
                 return Ok(Some(pid));
             }
         }
         native.score(missed);
-        self.tier(tally, Engine::Regex);
-        self.regex_timed(input, out, regex_ns)
+        let won = self.regex_timed(input, out, regex_ns, Place::Unasked);
+        self.or_steps(won, input, out, tally)
     }
 
-    /// The regex's answer, with how long it took in `regex_ns` when asked.
+    /// `won`, the regex's answer, or the steps' where it ran out of backtracks,
+    /// counted for the one that decided. How a parser's lines have gone decides
+    /// whether the steps or the regex reads this one, and it may not decide
+    /// whether the line is an error.
+    #[inline]
+    fn or_steps<'a>(
+        &self,
+        won: Result<Option<usize>, ParseError>,
+        input: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+        tally: &mut Tally<'_>,
+    ) -> Result<Option<usize>, ParseError> {
+        let won = match (won, &self.native) {
+            (Err(ParseError::Limit { .. }), Some(native)) => {
+                match self.by_steps(native, input, out) {
+                    Ok(won) => {
+                        self.tier(tally, Engine::Field);
+                        return Ok(won);
+                    }
+                    Err(place) => self.regex_from(input, out, place),
+                }
+            }
+            (won, _) => won,
+        };
+        self.tier(tally, Engine::Regex);
+        won
+    }
+
+    /// The regex's answer, with how long it took and whether it had one in
+    /// `regex_ns` when asked, and a list's match at `place`.
     fn regex_timed<'a>(
         &self,
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
-        regex_ns: Option<&mut Option<f32>>,
+        regex_ns: Option<&mut Option<(f32, bool)>>,
+        place: Place,
     ) -> Result<Option<usize>, ParseError> {
         let Some(slot) = regex_ns else {
-            return self.regex_won(input, out);
+            return self.regex_from(input, out, place);
         };
         let clock = Clock::now();
-        let won = self.regex_won(input, out)?;
-        *slot = Some(clock.ns());
-        Ok(won)
+        let won = self.regex_from(input, out, place);
+        *slot = Some((clock.ns(), won.is_ok()));
+        won
     }
 
     /// A sampled line on both paths, timed and compared, with the steps'
@@ -1603,24 +1702,20 @@ impl Grok {
         let mut by_regex = None;
         let won = self.parse_fast(input, &mut by_steps, tally, Some(&mut by_regex))?;
         let steps_ns = clock.ns();
-        // A record the regex decided has its answer and its time: a second
-        // run would spend the record's backtrack budget again.
-        let (regex_ns, agreed) = if let Some(regex_ns) = by_regex {
-            (regex_ns, true)
+        // A regex that ran out of backtracks disagrees, whichever engine read
+        // the record first. A second run would spend the budget again.
+        let (regex_ns, agreed) = if let Some(ran) = by_regex {
+            ran
         } else {
             let mut by_regex = Fields::new();
             let clock = Clock::now();
-            // The steps' answer is already the record's, so a regex that
-            // runs out of backtracks on a sample is a disagreement, not an
-            // error the record would never have had.
             let regex = match self.regex_won(input, &mut by_regex) {
                 Ok(regex) => Some(regex),
                 Err(ParseError::Limit { .. }) => None,
                 Err(e) => return Err(e),
             };
             let regex_ns = clock.ns();
-            let agreed = regex
-                .is_some_and(|regex| agree(&parsed(won), &by_steps, &parsed(regex), &by_regex));
+            let agreed = super::shadow::agreed(regex, won, &by_steps, &by_regex);
             (regex_ns, agreed)
         };
         shadow.record(steps_ns, regex_ns, agreed);
@@ -1682,8 +1777,10 @@ impl Grok {
                     };
                     format!("{first}{steps}{up}")
                 }
-                None => "lowers, but the list runs on the regex: another of its patterns does"
-                    .to_owned(),
+                None => {
+                    "lowers, but the list runs on the regex: another of its patterns backtracks"
+                        .to_owned()
+                }
                 Some(reason) => {
                     let price = self.cost().map_or_else(String::new, |c| {
                         format!(". About {:.0} ns a hit at {REFERENCE_BYTES} B", c.label())
@@ -1697,9 +1794,16 @@ impl Grok {
         out
     }
 
+    /// The fields of your own that the patterns use, in the order the library
+    /// took them.
+    #[must_use]
+    pub fn custom_parts(&self) -> &[CustomPart] {
+        &self.custom
+    }
+
     /// What kept each pattern on the regex, `None` for one that lowered. A
     /// pattern that lowered still runs on the regex when another in its list
-    /// doesn't: [`Grok::explain`] says so.
+    /// backtracks: [`Grok::explain`] says so.
     #[must_use]
     pub fn blocked(&self) -> &[Option<&'static str>] {
         &self.blocked
@@ -1823,7 +1927,7 @@ impl Grok {
         &self,
         input: &[u8],
     ) -> Option<(
-        Result<Option<(usize, usize, usize)>, crate::sub::grok::strmatch::GaveUp>,
+        Result<Option<(usize, usize, usize)>, regex_automata::MatchError>,
         Option<(usize, usize, usize)>,
     )> {
         let direct = self.direct()?;
@@ -1876,13 +1980,33 @@ impl Grok {
         self.regex_won(input, out).map(parsed)
     }
 
+    /// The combined regex's own answer, with the pattern that matched.
+    #[cfg(test)]
+    pub(super) fn regex_indexed<'a>(
+        &self,
+        input: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+    ) -> Result<Option<usize>, ParseError> {
+        self.regex_won(input, out)
+    }
+
     /// The regex's answer, with the pattern that matched by place in the list.
     fn regex_won<'a>(
         &self,
         input: &'a [u8],
         out: &mut dyn FieldSink<'a>,
     ) -> Result<Option<usize>, ParseError> {
-        let answer = self.linear_answer(input)?;
+        self.regex_from(input, out, Place::Unasked)
+    }
+
+    /// [`Grok::regex_won`] with a list's match at `place`.
+    fn regex_from<'a>(
+        &self,
+        input: &'a [u8],
+        out: &mut dyn FieldSink<'a>,
+        place: Place,
+    ) -> Result<Option<usize>, ParseError> {
+        let answer = self.linear_answer(input, place)?;
         #[cfg(feature = "backtracking")]
         if let Some(hit) = self
             .backtracking
@@ -1916,11 +2040,16 @@ impl Grok {
 
     /// The linear patterns' answer. A match that fails an edge check hands
     /// the record, from that match's start, to fancy-regex.
-    fn linear_answer<'g, 'a>(
-        &'g self,
-        input: &'a [u8],
-    ) -> Result<Option<Answer<'g, 'a>>, ParseError> {
+    fn linear_answer(&self, input: &[u8], place: Place) -> Result<Option<Answer<'_>>, ParseError> {
         let search = Input::new(input);
+        let found = || match place {
+            Place::At(found) => found,
+            Place::Spent(pid, start) => Some((pid, start)),
+            Place::Unasked => {
+                let m = self.regex.engine(input.len()).search(&search);
+                m.map(|m| (m.pattern().as_usize(), m.start()))
+            }
+        };
         // `shape` is the regex whose slots were filled and the pattern's id
         // on it, which is 0 on a pattern's own regex whatever its place in
         // the list.
@@ -1929,12 +2058,13 @@ impl Grok {
             let mut slots = super::scratch::slots(regex.group_info().slot_len());
             let pid = regex.search_slots(&search, &mut slots);
             (pid, pid.map(|pid| (regex, pid)), slots)
-        } else if let Some(m) = regex.search(&search) {
-            let one = &self.own_regexes()?[m.pattern().as_usize()];
+        } else if let Some((pid, start)) = found() {
+            let one = self.own_regex(pid)?;
             let mut slots = super::scratch::slots(one.group_info().slot_len());
-            let at = Input::new(input).range(m.start()..).anchored(Anchored::Yes);
+            let at = Input::new(input).range(start..).anchored(Anchored::Yes);
             let own = one.search_slots(&at, &mut slots);
-            (Some(m.pattern()), own.map(|own| (one, own)), slots)
+            let pid = PatternID::new_unchecked(pid);
+            (Some(pid), own.map(|own| (one, own)), slots)
         } else {
             (None, None, super::scratch::slots(0))
         };
@@ -1943,6 +2073,9 @@ impl Grok {
         };
         if self.keeps(pid.as_usize(), Some(shape), &slots, input) {
             return Ok(Some(Answer::Slots { pid, shape, slots }));
+        }
+        if matches!(place, Place::Spent(..)) {
+            return Err(super::backtrack::spent());
         }
         let start = group_span(Some(shape), &slots, 0).map_or(0, |m| m.start);
         self.refused(input, start)
@@ -1965,20 +2098,32 @@ impl Grok {
                 }))
     }
 
-    /// The leftmost match from `from` on, a tie going to the pattern listed
+    /// The leftmost match from `start` on, a tie going to the pattern listed
     /// first: fancy-regex's for a pattern with a lookaround, the linear
     /// engine's for one without. Each pattern searches once, so the record's
     /// backtracks stay within [`RECORD_BACKTRACKS`].
-    fn refused<'g, 'a>(
-        &'g self,
-        input: &'a [u8],
-        from: usize,
-    ) -> Result<Option<Answer<'g, 'a>>, ParseError> {
-        let mut best: Option<Answer<'g, 'a>> = None;
+    fn refused(&self, input: &[u8], start: usize) -> Result<Option<Answer<'_>>, ParseError> {
+        let mut best: Option<Answer<'_>> = None;
         for (q, c) in self.checks.iter().enumerate() {
+            // In a list the pattern's own regex says where it can match first,
+            // in one pass, which most patterns can't anywhere.
+            let from = match &self.list {
+                None => start,
+                Some(list) if list.rejects(q, input) => continue,
+                Some(_) => {
+                    let rest = Input::new(input).range(start..);
+                    let Some(m) = self.own_regex(q)?.search(&rest) else {
+                        continue;
+                    };
+                    m.start()
+                }
+            };
+            if best.as_ref().is_some_and(|b| b.start() <= from) {
+                continue;
+            }
             let found = if c.groups.is_empty() {
                 let one = match self.fallback.each {
-                    Some(_) => &self.own_regexes()?[q],
+                    Some(_) => self.own_regex(q)?,
                     None => self.regex.engine(input.len()),
                 };
                 let mut slots = super::scratch::slots(one.group_info().slot_len());
@@ -1997,7 +2142,7 @@ impl Grok {
             };
             let Some(found) = found else { continue };
             if best.as_ref().is_none_or(|b| found.start() < b.start()) {
-                let first = found.start() == from;
+                let first = found.start() == start;
                 best = Some(found);
                 // No later pattern can start sooner, and a tie is this one's.
                 if first {
@@ -2008,37 +2153,35 @@ impl Grok {
         Ok(best)
     }
 
-    /// Each linear pattern's own regex, for a list, built now by the first
-    /// record that needs them.
-    fn own_regexes(&self) -> Result<&[Regex], ParseError> {
-        self.fallback
-            .built
-            .get_or_init(|| self.build_own_regexes())
-            .as_deref()
+    /// Linear pattern `pid`'s own regex, for a list, built now by the first
+    /// record that needs it.
+    fn own_regex(&self, pid: usize) -> Result<&Regex, ParseError> {
+        self.fallback.built[pid]
+            .get_or_init(|| self.build_own_regex(pid))
+            .as_ref()
             .map_err(|(class, why)| ParseError::Other {
                 class: *class,
                 source: why.clone().into(),
             })
     }
 
-    /// Each linear pattern's own regex, under the combined regex's NFA bound
+    /// Linear pattern `pid`'s own regex, under the combined regex's NFA bound
     /// and syntax.
     #[cold]
     #[inline(never)]
-    fn build_own_regexes(&self) -> Result<Box<[Regex]>, (ErrorClass, String)> {
+    fn build_own_regex(&self, pid: usize) -> Result<Regex, (ErrorClass, String)> {
         #[cfg(test)]
         OWN_BUILDS.with(|n| n.set(n.get() + 1));
-        let config = regex_automata::meta::Config::new().nfa_size_limit(self.fallback.each);
-        self.checks
-            .iter()
-            .map(|c| {
-                Regex::builder()
-                    .configure(config.clone())
-                    .syntax(self.fallback.syntax)
-                    .build(&self.regexes[c.index])
-                    .map_err(|e| (crate::sub::strmatch::regex_error_class(&e), e.to_string()))
-            })
-            .collect()
+        Regex::builder()
+            .configure(
+                regex_automata::meta::Config::new()
+                    .utf8_empty(false)
+                    .nfa_size_limit(self.fallback.each)
+                    .dfa(false),
+            )
+            .syntax(self.fallback.syntax)
+            .build(&self.regexes[self.checks[pid].index])
+            .map_err(|e| (crate::sub::strmatch::regex_error_class(&e), e.to_string()))
     }
 }
 
@@ -2053,12 +2196,17 @@ thread_local! {
     pub(super) static REGEX_FIRST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The lazy DFA pair reports a miss on every line it finds a match in.
     pub(super) static DIRECT_LIES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Per-pattern regex sets this thread built.
+    /// Lists take their combined DFA as worn out.
+    pub(super) static WORN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The backtracks each search gets, in place of the record's share.
+    pub(super) static BACKTRACKS: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    /// Patterns' own regexes this thread built.
     pub(super) static OWN_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A linear pattern's answer.
-enum Answer<'g, 'a> {
+enum Answer<'g> {
     /// The linear engine's: pattern `pid` on the combined regex, its slots
     /// laid out as `shape`'s.
     Slots {
@@ -2067,10 +2215,10 @@ enum Answer<'g, 'a> {
         slots: crate::sub::core::lease::Lease<Vec<Option<NonMaxUsize>>>,
     },
     /// Fancy-regex's, for a pattern with a lookaround.
-    Fancy(Hit<'g, 'a>),
+    Fancy(Hit<'g>),
 }
 
-impl Answer<'_, '_> {
+impl Answer<'_> {
     fn start(&self) -> usize {
         match self {
             Self::Slots { shape, slots, .. } => {
@@ -2149,18 +2297,13 @@ impl Checks {
         rendered: Option<Expanded>,
         limit: usize,
     ) -> Result<Self, GrokBuildError> {
-        let names: Vec<Option<&str>> = regex
+        let groups: Vec<(usize, Edge)> = regex
             .group_info()
             .pattern_names(PatternID::new_unchecked(pid))
-            .collect();
-        let groups: Vec<(usize, Edge)> = expanded
-            .edges
-            .iter()
             .enumerate()
-            .filter_map(|(k, &edge)| {
-                let name = format!("e{k}");
-                let g = names.iter().position(|n| *n == Some(name.as_str()))?;
-                Some((g, edge))
+            .filter_map(|(g, name)| {
+                let k: usize = name?.strip_prefix('e')?.parse().ok()?;
+                Some((g, *expanded.edges.get(k)?))
             })
             .collect();
         let repeated = !groups.is_empty()
@@ -2170,7 +2313,7 @@ impl Checks {
             });
         let fancy = rendered
             .filter(|_| !groups.is_empty())
-            .map(|e| Pattern::new(index, &e.regex, &e.captures, limit))
+            .map(|e| Pattern::new(index, &e, limit))
             .transpose()
             .map_err(|e| GrokBuildError::Regex(e))?;
         Ok(Self {
@@ -2182,13 +2325,13 @@ impl Checks {
     }
 }
 
-/// Whether an edge group, a capture whose index is in `edges`, sits inside a
-/// repeat of more than one pass in `hir`.
+/// Whether an edge group, a capture whose index is in `edges`, in order, sits
+/// inside a repeat of more than one pass in `hir`.
 fn repeats_an_edge(hir: &regex_syntax::hir::Hir, edges: &[usize], inside: bool) -> bool {
     use regex_syntax::hir::HirKind;
     match hir.kind() {
         HirKind::Capture(c) => {
-            (inside && usize::try_from(c.index).is_ok_and(|i| edges.contains(&i)))
+            (inside && usize::try_from(c.index).is_ok_and(|i| edges.binary_search(&i).is_ok()))
                 || repeats_an_edge(&c.sub, edges, inside)
         }
         HirKind::Repetition(r) => repeats_an_edge(&r.sub, edges, inside || r.max != Some(1)),
@@ -2243,6 +2386,7 @@ fn hint(reason: &str) -> &'static str {
         "a number the next step could make give back digits" => {
             "Put a literal between them that a number can't hold, or opt the pattern into backtracking"
         }
+        "a character written as its code" => "Write the character itself",
         "a repeated group" => "Repeat a field instead of a group, or keep it on the regex",
         "a pattern that runs on the backtracking engine" => {
             "Drop the backtracking opt-in, or rewrite the pattern without lookaround or a backreference"
@@ -2386,6 +2530,7 @@ mod score_tests {
             let native = Native {
                 plans: Vec::new(),
                 at_start: true,
+                every: true,
                 captures: Vec::new(),
                 score: AtomicI32::new(-SCORE_MAX),
             };

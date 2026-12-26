@@ -85,19 +85,26 @@ fn oracle(text: &str, record: &[u8]) -> Answer {
             Answer::Error(EvalError::TypeMismatch)
         }
         Ok(other) => Answer::Other(format!("{other:?}")),
-        Err(e) => Answer::Error(oracle_error(&e)),
+        Err(e) => Answer::Error(reference_error(&e)),
     }
 }
 
-/// The [`EvalError`] the fallback gives for the oracle's error, as
+/// The [`EvalError`] the fallback gives for the reference's error, as
 /// `fallback::error_kind` maps cel's.
-fn oracle_error(error: &cel_oracle::ExecutionError) -> EvalError {
+fn reference_error(error: &cel_oracle::ExecutionError) -> EvalError {
     use cel_oracle::ExecutionError as E;
     match error {
         E::UndeclaredReference(_) => EvalError::Undeclared,
         E::NoSuchKey(_) => EvalError::MissingField,
         E::Overflow(..) => EvalError::Overflow,
-        E::FunctionError { message, .. } if message.ends_with("overflow") => EvalError::Overflow,
+        E::FunctionError { message, .. }
+            if matches!(
+                message.as_str(),
+                "integer overflow" | "unsigned integer overflow"
+            ) =>
+        {
+            EvalError::Overflow
+        }
         E::FunctionError { function, message }
             if matches!(function.as_str(), "int" | "uint" | "double")
                 && message.contains("parse error") =>
@@ -338,6 +345,10 @@ fn fixed_rows() -> Vec<(&'static str, &'static str, Answer, Answer)> {
         ),
         same("timestamp('9999-12-30T22:00:01Z').getHours()", Int(22)),
         same(
+            "timestamp(0).getHours('No/Such/overflow')",
+            Answer::Error(EvalError::Function),
+        ),
+        same(
             "timestamp('9999-12-30T22:00:01Z').getDate('+05:00')",
             Int(31),
         ),
@@ -451,6 +462,10 @@ fn fixed_rows() -> Vec<(&'static str, &'static str, Answer, Answer)> {
         same("string(duration('1e3s'))", Str("1000s".into())),
         same("string(duration('1s and the rest'))", Str("1s".into())),
         same("duration('infs-infs')", f.clone()),
+        // cel's reader takes no sign on `inf` or `nan`, so the text ends before one.
+        same("string(duration('1s-infs'))", Str("1s".into())),
+        same("string(duration('1s+nans'))", Str("1s".into())),
+        same("duration('+infs')", f.clone()),
         same("string(duration('infs-315576000001s'))", Str("0s".into())),
         same("duration('infs')", f.clone()),
         same("duration('nans')", f.clone()),

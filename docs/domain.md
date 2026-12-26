@@ -1,6 +1,6 @@
 # Domains
 
-`domain::split` cuts a host name at its public suffix, the part below which anyone can register a name, such as `com` or `co.uk`. The suffix comes from the list the psl crate compiles in. Each part comes back as a span of the name as written, so nothing is allocated and you build what you need from the spans.
+`domain::split` cuts a host name at its public suffix, the part below which anyone can register a name, such as `com` or `co.uk`. The suffix comes from the list in the psl crate. Each part comes back as a span of the name as written, so nothing is allocated and you build what you need from the spans.
 
 The suffix list is compiled into the crate when it's built, so a split is best effort. The list updates when the psl crate is bumped. A top-level suffix added after the build reads as `Unlisted`, and the name's last label counts as the suffix. A suffix added beneath a listed one reads as the listed one.
 

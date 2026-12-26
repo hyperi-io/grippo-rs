@@ -108,7 +108,6 @@ fn spec_len(tail: &str, from: &str) -> Result<usize, FormatError> {
         .ok_or_else(|| FormatError::Directive(from.to_owned()))
 }
 
-/// Each directive of `format`, `%` through its letter.
 fn specs(format: &str) -> Result<Vec<&str>, FormatError> {
     let mut out = Vec::new();
     let mut rest = format;

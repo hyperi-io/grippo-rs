@@ -96,11 +96,11 @@ fn java_parts_read_as_the_jdk_does() {
         ("/config/", Some(path("/config/"))),
         ("/", Some(path("/"))),
         (
-            "http://172.16.200.55/virus/eicar.com",
+            "http://10.24.7.61/samples/setup.com",
             Some(Want {
                 scheme: Some("http"),
-                host: Some("172.16.200.55"),
-                path: Some("/virus/eicar.com"),
+                host: Some("10.24.7.61"),
+                path: Some("/samples/setup.com"),
                 extension: Some("com"),
                 ..URI
             }),
@@ -113,27 +113,27 @@ fn java_parts_read_as_the_jdk_does() {
             }),
         ),
         (
-            "/api/v2/monitor/system/usb-log?vdom=root",
+            "/api/v1/status/fan-log?zone=lab",
             Some(Want {
-                query: Some("vdom=root"),
-                ..path("/api/v2/monitor/system/usb-log")
+                query: Some("zone=lab"),
+                ..path("/api/v1/status/fan-log")
             }),
         ),
         (
-            "/api/v2/cmdb/log.analyzer/setting?vdom=root",
+            "/api/v1/config/log.export/setting?zone=lab",
             Some(Want {
-                query: Some("vdom=root"),
-                ..path("/api/v2/cmdb/log.analyzer/setting")
+                query: Some("zone=lab"),
+                ..path("/api/v1/config/log.export/setting")
             }),
         ),
         ("subdomain.domain.tld", Some(path("subdomain.domain.tld"))),
         ("url.com", Some(path("url.com"))),
         (
-            "https://172.16.200.88/dlp/files/report.pdf",
+            "https://10.24.7.92/docs/q3/report.pdf",
             Some(Want {
                 scheme: Some("https"),
-                host: Some("172.16.200.88"),
-                path: Some("/dlp/files/report.pdf"),
+                host: Some("10.24.7.92"),
+                path: Some("/docs/q3/report.pdf"),
                 extension: Some("pdf"),
                 ..URI
             }),
@@ -195,11 +195,11 @@ fn java_parts_read_as_the_jdk_does() {
             }),
         ),
         (
-            "mongodb://mongo-1:27017,mongo-2:27018/?replicaSet=rs0",
+            "mongodb://db-a:27017,db-b:27018/?replicaSet=rs1",
             Some(Want {
                 scheme: Some("mongodb"),
                 path: Some("/"),
-                query: Some("replicaSet=rs0"),
+                query: Some("replicaSet=rs1"),
                 ..URI
             }),
         ),
@@ -263,12 +263,12 @@ fn java_parts_read_as_the_jdk_does() {
             }),
         ),
         (
-            "https://89.160.20.112:12443/api/v1/deployments",
+            "https://203.0.113.24:9443/api/v1/jobs",
             Some(Want {
                 scheme: Some("https"),
-                host: Some("89.160.20.112"),
-                port: Some(12443),
-                path: Some("/api/v1/deployments"),
+                host: Some("203.0.113.24"),
+                port: Some(9443),
+                path: Some("/api/v1/jobs"),
                 ..URI
             }),
         ),
@@ -293,6 +293,14 @@ fn java_parts_read_as_the_jdk_does() {
         ),
         // Decoded once on the URI reading, never on the URL reading.
         (
+            "/a%20b?q=%7B1%7D",
+            Some(Want {
+                query: Some("q={1}"),
+                ..path("/a b")
+            }),
+        ),
+        ("/a b", None),
+        (
             "http://h/p?Extra=%255b%2522x%2522%255d",
             Some(Want {
                 scheme: Some("http"),
@@ -303,11 +311,11 @@ fn java_parts_read_as_the_jdk_does() {
             }),
         ),
         (
-            "http://example.com/admin/..%2F..%2F..%2Fdirectory/file",
+            "http://example.com/static/..%2F..%2F..%2Fetc/hosts",
             Some(Want {
                 scheme: Some("http"),
                 host: Some("example.com"),
-                path: Some("/admin/../../../directory/file"),
+                path: Some("/static/../../../etc/hosts"),
                 ..URI
             }),
         ),
@@ -527,13 +535,10 @@ fn java_parts_read_as_the_jdk_does() {
         ),
         // Neither reading.
         ("", None),
-        ("89.160.20.156:8080/maf.html", None),
-        ("hxxp://bad[.]example[.]com/malware/drop", None),
-        (
-            "http://[81.2.69.142:80]/vendor/phpunit/src/eval-stdin.php",
-            None,
-        ),
-        ("http://internal-service-alb.example.com:80-/ ", None),
+        ("203.0.113.24:8080/index.html", None),
+        ("hxxp://c2[.]example[.]net/stage/two", None),
+        ("http://[192.0.2.8:80]/cgi-bin/env.sh", None),
+        ("http://web-pool.example.com:80-/ ", None),
         ("h ttp://example.com/a", None),
         ("http://h:80-/ ", None),
         // The rows docs/uri.md shows.
@@ -611,9 +616,142 @@ fn java_hosts_that_read_as_a_server() {
         "http://./a",
         "http://1.2.3.4.5/a",
         "http://h:+80/a",
+        "http://a@b@h:80/a",
+        "http://u:p@my_host/a",
+        "http://u@/a",
     ] {
-        let got = parts(input).map(|p| (p.reading, p.host, p.port));
-        assert_eq!(got, Some((Reading::Uri, None, None)), "input: {input}");
+        let got = parts(input).map(|p| (p.reading, p.user_info, p.host, p.port));
+        let want = Some((Reading::Uri, None, None, None));
+        assert_eq!(got, want, "input: {input}");
+    }
+}
+
+/// The forms JDK 25 takes, and by which reader, with the user info, host, port and decoded path.
+#[test]
+fn java_forms_read_by_the_reader_the_jdk_uses() {
+    use Reading::{Opaque, Uri, Url};
+    type Row = (
+        &'static str,
+        Reading,
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<u32>,
+        Option<&'static str>,
+    );
+    let rows: [Row; 29] = [
+        (
+            "http://[::1%eth0]/%41",
+            Uri,
+            None,
+            Some("[::1%eth0]"),
+            None,
+            Some("/A"),
+        ),
+        (
+            "http://u@[::1%e_0.]:80",
+            Uri,
+            Some("u"),
+            Some("[::1%e_0.]"),
+            Some(80),
+            Some(""),
+        ),
+        (
+            "http://[::1%25!]/%41",
+            Url,
+            None,
+            Some("[::1%25!]"),
+            None,
+            Some("/%41"),
+        ),
+        (
+            "http://[::1%eth0]/?[::1%eth0]",
+            Url,
+            None,
+            Some("[::1%eth0]"),
+            None,
+            Some("/"),
+        ),
+        ("http://a@b@[::1]:80/x", Url, None, None, None, Some("/x")),
+        ("http://a@b@h:x/a b", Url, None, None, None, Some("/a b")),
+        (
+            "http://u@h:80/a b",
+            Url,
+            Some("u"),
+            Some("h"),
+            Some(80),
+            Some("/a b"),
+        ),
+        (
+            "http://h:+80/a b",
+            Url,
+            None,
+            Some("h"),
+            Some(80),
+            Some("/a b"),
+        ),
+        ("http://h:-1/a b", Url, None, Some("h"), None, Some("/a b")),
+        (
+            "http://h:-0/a b",
+            Url,
+            None,
+            Some("h"),
+            Some(0),
+            Some("/a b"),
+        ),
+        (
+            "http://[1]@h/x",
+            Url,
+            Some("[1]"),
+            Some("h"),
+            None,
+            Some("/x"),
+        ),
+        ("http:", Url, None, None, None, None),
+        ("https:#f", Url, None, None, None, None),
+        ("https://", Url, None, None, None, Some("")),
+        ("https://?q", Uri, None, None, None, Some("")),
+        ("foo://#f", Uri, None, None, None, Some("")),
+        ("//#f", Uri, None, None, None, Some("")),
+        ("//h", Uri, None, Some("h"), None, Some("")),
+        ("foo:///", Uri, None, None, None, Some("/")),
+        ("foo://@/p", Uri, None, None, None, Some("/p")),
+        ("foo://:80/p", Uri, None, None, None, Some("/p")),
+        ("foo:?q", Opaque, None, None, None, None),
+        ("urn:[x]", Opaque, None, None, None, None),
+        ("mailto:u[1]@example.com", Opaque, None, None, None, None),
+        ("urn:a?x[2]#z[", Opaque, None, None, None, None),
+        ("?a[1]", Uri, None, None, None, None),
+        ("#a[1]", Uri, None, None, None, None),
+        ("a/b:c", Uri, None, None, None, Some("a/b:c")),
+        ("mailto:a b", Url, None, None, None, Some("a b")),
+    ];
+    for (input, reading, user_info, host, port, path) in rows {
+        let p = parts(input).unwrap_or_else(|| panic!("no parts for {input}"));
+        let got = (p.reading, p.user_info, p.host, p.port);
+        assert_eq!(got, (reading, user_info, host, port), "input: {input}");
+        assert_eq!(p.decoded_path().as_deref(), path, "path of {input}");
+    }
+    for input in [
+        "foo:",
+        "foo:#f",
+        "foo://",
+        "//",
+        ":a",
+        "x://[::1%25!]/p",
+        "http://[::1%]/p",
+        "http://[::1]x/p",
+        "http://[]/p",
+        "urn:%zz",
+        "/a[1]",
+        "a[1]",
+        "http://h:80:90/a b",
+        "http://h::80/a b",
+        "http://h:80:/a b",
+        "http://::1/a b",
+        "http://h:-2/a b",
+        "http://[x]/a b",
+    ] {
+        assert_eq!(parts(input), None, "input: {input}");
     }
 }
 
@@ -748,7 +886,7 @@ fn split_takes_any_reference_apart() {
 #[test]
 fn extension_is_the_last_segments_suffix() {
     for (input, want) in [
-        ("/virus/eicar.com", Some("com")),
+        ("/samples/setup.com", Some("com")),
         ("/a/b.tar.gz", Some("gz")),
         ("/config/", None),
         ("/a.b/c", None),

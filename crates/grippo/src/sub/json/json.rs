@@ -21,87 +21,39 @@
 //! lazy read that recurses into nested values. grippo's own NDJSON parser
 //! counts depth as it reads and doesn't need it.
 
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_feature = "neon"
-)))]
-use wide::u8x32;
-
-use crate::sub::core::escape::{Spelling, escape_pieces};
-#[cfg(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_feature = "neon"
-))]
-use crate::sub::kernel::kernel::block::masks;
+use crate::sub::kernel::kernel::block::{BLOCK, masks};
 
 mod closer;
 mod keys;
 mod literals;
 mod paths;
 mod unwrap;
+#[cfg(feature = "json-compare-number")]
+pub use crate::sub::core::number::number_form;
 pub use crate::sub::json::path::{MAX_DOTTED_PARTS, Path, PathError};
 pub use closer::{Closed, Closer};
+pub(crate) use keys::string_is;
 pub use keys::{
     Edit, KeyError, KeyIndex, Member, Members, Park, RepeatedKey, Spliced, Text, read_keys,
     repeated_key,
 };
-#[cfg(feature = "json-compare-number")]
-pub use literals::number_form;
 pub use literals::{Compare, LiteralRowSet, Scalar};
 #[doc(hidden)]
 pub use paths::in_range;
+#[cfg(any(feature = "format-ndjson", feature = "record"))]
+pub(crate) use paths::number_or_literal;
+#[cfg(feature = "format-ndjson")]
+pub(crate) use paths::whole_end;
 pub use paths::{Kind, Paths, Raw, Slot, Slots, Values, Wanted};
+#[cfg(feature = "record")]
+pub(crate) use paths::{checked_string, valid_text};
 pub use unwrap::unwrap_strings;
 
-/// The nesting depth grippo accepts. Log records are shallow: 64 is well above
-/// real data and well under a stack hazard.
+/// The nesting depth grippo's parsers accept and [`unwrap_strings`] writes.
+///
+/// Log records are shallow: 64 is well above real data and well under a stack
+/// hazard. A [`Paths`] read builds no value and walks 128 deep.
 pub const MAX_DEPTH: usize = 64;
-
-/// Calls `put` with the pieces of `text` written as a JSON string, quotes
-/// included: the runs that need no escape as they are, and each escape as
-/// `serde_json` writes it. A caller appends the pieces to a `String` or a
-/// `Vec<u8>` as it likes.
-#[doc(hidden)]
-pub fn string_pieces(text: &str, mut put: impl FnMut(&str)) {
-    put("\"");
-    escape_pieces(text, Spelling::Named, &mut put);
-    put("\"");
-}
-
-/// Bytes classified per step, one bit each in a `u64` mask.
-const BLOCK: usize = 64;
-
-/// The bytes of `block` equal to `byte`, one bit each.
-#[cfg(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_feature = "neon"
-))]
-#[inline]
-pub(crate) fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
-    let [bits] = masks(block, [byte], [0]);
-    bits
-}
-
-/// The bytes of `block` equal to `byte`, one bit each.
-#[cfg(not(all(
-    target_arch = "aarch64",
-    target_endian = "little",
-    target_feature = "neon"
-)))]
-#[inline]
-pub(crate) fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
-    let wanted = u8x32::splat(byte);
-    let (halves, _) = block.as_chunks::<32>();
-    halves
-        .iter()
-        .zip([0_u32, 32])
-        .fold(0, |bits, (half, shift)| {
-            bits | u64::from(u8x32::from(*half).simd_eq(wanted).to_bitmask()) << shift
-        })
-}
 
 /// Every odd bit position, which tells an odd run of backslashes from an even one.
 const ODD_BITS: u64 = 0xAAAA_AAAA_AAAA_AAAA;
@@ -130,9 +82,10 @@ const fn escapes(backslashes: u64, carried: u64) -> (u64, u64) {
 ///
 /// Classifies 64 bytes per step into bitmasks and walks only the brackets
 /// outside strings. Iterative, so stack-safe at any depth, and it returns at the
-/// first block that passes `max`, so a pathological payload costs `O(max)`, not
-/// `O(len)`. A backslash outside a string escapes nothing, which the masks
-/// cannot express, so the rest of such a payload is read a byte at a time.
+/// first block that passes `max`, so a payload of open brackets alone costs
+/// `O(max)`. Any other costs at most one pass over it. A backslash outside a
+/// string escapes nothing, which the masks cannot express, so the rest of such a
+/// payload is read a byte at a time.
 ///
 /// # Examples
 ///
@@ -185,17 +138,7 @@ fn bracket_scan<const ROOT: bool>(payload: &[u8], max: usize) -> Brackets {
     if tail.is_empty() {
         return Brackets::Open;
     }
-    let classes = payload.last_chunk::<BLOCK>().map_or_else(
-        || {
-            // A zero byte is in no class, so the padding changes nothing.
-            let mut padded = [0; BLOCK];
-            padded[..tail.len()].copy_from_slice(tail);
-            Classes::of(&padded)
-        },
-        // Re-read the last 64 bytes and shift out the ones already scanned.
-        |last| Classes::of(last).skip(BLOCK - tail.len()),
-    );
-    match scan.block::<ROOT>(classes, max) {
+    match scan.block::<ROOT>(Classes::tail(payload, tail), max) {
         Step::Within => Brackets::Open,
         Step::Done(found) => found,
         Step::Irregular => scan.bytes::<ROOT>(tail, max),
@@ -212,11 +155,6 @@ struct Classes {
 }
 
 impl Classes {
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    ))]
     #[inline]
     fn of(block: &[u8; BLOCK]) -> Self {
         // `[` and `{` differ only in bit 5, as do `]` and `}`.
@@ -229,35 +167,18 @@ impl Classes {
         }
     }
 
-    #[cfg(not(all(
-        target_arch = "aarch64",
-        target_endian = "little",
-        target_feature = "neon"
-    )))]
     #[inline]
-    fn of(block: &[u8; BLOCK]) -> Self {
-        let quote = u8x32::splat(b'"');
-        let backslash = u8x32::splat(b'\\');
-        // `[` and `{` differ only in bit 5, as do `]` and `}`.
-        let fold = u8x32::splat(0x20);
-        let open = u8x32::splat(b'{');
-        let close = u8x32::splat(b'}');
-        let mut classes = Self {
-            quotes: 0,
-            backslashes: 0,
-            opens: 0,
-            closes: 0,
-        };
-        let (halves, _) = block.as_chunks::<32>();
-        for (half, shift) in halves.iter().zip([0_u32, 32]) {
-            let bytes = u8x32::from(*half);
-            let folded = bytes | fold;
-            classes.quotes |= u64::from(bytes.simd_eq(quote).to_bitmask()) << shift;
-            classes.backslashes |= u64::from(bytes.simd_eq(backslash).to_bitmask()) << shift;
-            classes.opens |= u64::from(folded.simd_eq(open).to_bitmask()) << shift;
-            classes.closes |= u64::from(folded.simd_eq(close).to_bitmask()) << shift;
-        }
-        classes
+    fn tail(json: &[u8], tail: &[u8]) -> Self {
+        json.last_chunk::<BLOCK>().map_or_else(
+            || {
+                // A zero byte is in no class, so the padding changes nothing.
+                let mut padded = [0; BLOCK];
+                padded[..tail.len()].copy_from_slice(tail);
+                Self::of(&padded)
+            },
+            // Re-read the last 64 bytes and shift out the ones already scanned.
+            |last| Self::of(last).skip(BLOCK - tail.len()),
+        )
     }
 
     /// Drops the first `seen` bytes, which an earlier block already scanned.
@@ -282,7 +203,6 @@ struct Scan {
     escaped: u64,
 }
 
-/// What one block did to the scan.
 enum Step {
     Within,
     /// The scan's answer: past the bound, or the first container closed.
@@ -408,13 +328,6 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-
-    #[test]
-    fn string_pieces_escape_quotes_and_controls() {
-        let mut out = String::new();
-        string_pieces("a\"b\n\u{1}", |piece| out.push_str(piece));
-        assert_eq!(out, r#""a\"b\n\u0001""#);
-    }
 
     #[test]
     fn brackets_find_the_first_container() {

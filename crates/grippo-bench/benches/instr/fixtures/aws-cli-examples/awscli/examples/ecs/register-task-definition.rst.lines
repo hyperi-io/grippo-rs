@@ -1,0 +1,2 @@
+{"containerDefinitions":[{"name":"sleep","image":"busybox","cpu":10,"command":["sleep","360"],"memory":10,"essential":true}],"family":"sleep360"}
+{"taskDefinition":{"status":"ACTIVE","family":"sleep360","placementConstraints":[],"compatibilities":["EXTERNAL","EC2"],"volumes":[],"taskDefinitionArn":"arn:aws:ecs:us-west-2:123456789012:task-definition/sleep360:1","containerDefinitions":[{"environment":[],"name":"sleep","mountPoints":[],"image":"busybox","cpu":10,"portMappings":[],"command":["sleep","360"],"memory":10,"essential":true,"volumesFrom":[]}],"revision":1}}

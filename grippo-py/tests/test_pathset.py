@@ -50,6 +50,7 @@ from grippo import (
     parse_path,
     read_path,
 )
+from grippo.json import LiteralRowSet
 from test_paths import (
     CORPUS,
     MAX_DEPTH,
@@ -583,8 +584,7 @@ def test_a_chain_map_that_holds_itself_is_refused_not_followed() -> None:
     chain.maps.append(chain)
     with pytest.raises(ValueError, match="deeper than 64"):
         PathSet(["a"]).read_mapping(chain)
-    # Python's own iteration of such a chain recurses, and Python ends it.
-    with pytest.raises(RecursionError):
+    with pytest.raises(ValueError, match="deeper than 64"):
         Program.compile("has(a)", root_presence=True).eval(chain)
 
 
@@ -627,8 +627,24 @@ def test_a_program_reads_a_mapping_with_its_own_get_too() -> None:
     assert Program.compile("a == 1 && b.c == 2").matches(record) is True
     assert ProgramSet.compile(["a == 1", "b.c == 3"]).matching(record) == [0]
     assert ValueProgram.compile("b.c + 1").eval(record) == 3
-    assert record.gets == ["a", "b"] * 3
+    # Each looks up the fields it reads, once, and no others.
+    assert record.gets == ["a", "b"] * 2 + ["b"]
     assert inner.gets == ["c"] * 3
+    record.gets.clear()
+    assert Program.compile("a == 2 && b.c == 2").matches(record) is False
+    assert record.gets == ["a"]
+
+
+@pytest.mark.parametrize("make", [dict, UserDict, types.MappingProxyType, ChainMap])
+def test_a_key_with_a_lone_surrogate_is_read_from_every_kind_of_mapping(
+    make: Any,
+) -> None:
+    record = make({"\ud800": "x", "b": make({"\udfffk": "y"})})
+    assert LiteralRowSet([("\ufffd", "x", "str")]).matching(record) == [0]
+    program = Program.compile('b["\ufffdk"] == "y"')
+    assert program.matches(record) is True
+    whole = ValueProgram.compile("b")
+    assert whole.eval(record) == {"\ufffdk": "y"}
 
 
 def test_a_read_inserts_nothing_and_never_calls_missing() -> None:
@@ -975,8 +991,6 @@ def test_real_json_logs_run_a_program_set_alike_as_a_mapping_and_as_text() -> No
 @pytest.mark.parametrize(
     ("record", "error", "match"),
     [
-        ({1: "x"}, TypeError, "keys are str"),
-        ({"a": {2: "x"}}, TypeError, "keys are str"),
         ([1], TypeError, "bytes or str, or a Mapping"),
         (None, TypeError, "bytes or str, or a Mapping"),
         (1, TypeError, "bytes or str, or a Mapping"),
@@ -1040,9 +1054,9 @@ def test_an_int_past_the_digit_limit_is_a_value_error_to_a_program() -> None:
         pytest.skip("this interpreter converts an int of any size")
     record = {"a": 10 ** (limit + 1), "b": 1}
     with pytest.raises(ValueError, match="digits"):
-        Program.compile("b == 1").eval(record)
+        Program.compile("a == 1 || b == 1").eval(record)
     with pytest.raises(ValueError, match="digits"):
-        ProgramSet.compile(["b == 1"]).matching(record)
+        ProgramSet.compile(["b == 1", "a == 1"]).matching(record)
 
 
 def deep(levels: int) -> dict[str, Any]:
@@ -1054,11 +1068,200 @@ def deep(levels: int) -> dict[str, Any]:
 
 
 def test_a_mapping_past_64_levels_is_refused_as_json_is() -> None:
-    program = Program.compile("has(a)", root_presence=True)
-    assert program.matches(deep(MAX_DEPTH)) is True
-    with pytest.raises(ValueError, match="deeper than 64"):
-        program.eval(deep(MAX_DEPTH + 1))
+    # A program that reads the whole value meets the limit, one that finds it does not.
+    whole = ValueProgram.compile("a")
+    found = Program.compile("has(a.a)")
+    assert nesting(whole.eval(deep(MAX_DEPTH))) == MAX_DEPTH - 1
     cycle: dict[str, Any] = {}
     cycle["a"] = cycle
-    with pytest.raises(ValueError, match="deeper than 64"):
-        program.eval(cycle)
+    for record in (deep(MAX_DEPTH + 1), cycle):
+        with pytest.raises(ValueError, match="deeper than 64"):
+            whole.eval(record)
+        assert found.matches(record) is True
+
+
+class Refuses(Mapping[str, Any]):
+    """A mapping whose every lookup raises."""
+
+    def get(self, key: str, default: Any = None) -> Any:
+        raise LookupError(key)
+
+    def __getitem__(self, key: str) -> Any:
+        raise LookupError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter("ab")
+
+    def __len__(self) -> int:
+        return 2
+
+
+@pytest.mark.parametrize(
+    ("bad", "error"),
+    [
+        ({2: "x"}, TypeError),
+        ({"k": [{2: "x"}]}, TypeError),
+        (deep(MAX_DEPTH + 1), ValueError),
+        (Refuses(), LookupError),
+    ],
+)
+def test_only_a_program_that_reads_a_bad_value_raises_for_it(
+    bad: Any, error: type[Exception]
+) -> None:
+    record = {"a": bad, "b": 1}
+    assert Program.compile("b == 1").matches(record) is True
+    assert Program.compile("a == 1").eval(record).error is None
+    assert ProgramSet.compile(["b == 1", "a == 1"]).matching(record) == [0]
+    assert ValueProgram.compile("b").eval(record) == 1
+    with pytest.raises(error):
+        ValueProgram.compile("a").eval(record)
+    with pytest.raises(error):
+        Program.compile("size(a) == 0 || b == 1").eval(record)
+    # cel is given the whole record as JSON.
+    with pytest.raises(error):
+        Program.compile("[1].exists(t, t == b)", fallback=True).eval(record)
+
+
+def test_a_root_key_that_is_no_str_is_never_found() -> None:
+    record = {1: "x", "a": 1}
+    assert Program.compile("a == 1").matches(record) is True
+    assert Program.compile("has(a) && !has(`1`)", root_presence=True).matches(record)
+
+
+def test_a_lookup_that_raises_is_raised_whatever_the_filter_gives() -> None:
+    record = {"a": Refuses(), "b": 1}
+    for text in ("b == 2 || a.x == 1", "a.x == 1 || b == 1", "!(a.x == 1)"):
+        with pytest.raises(LookupError, match="x"):
+            Program.compile(text).eval(record)
+        with pytest.raises(LookupError, match="x"):
+            ProgramSet.compile([text, "b == 1"]).outcomes(record)
+        with pytest.raises(LookupError, match="x"):
+            ProgramSet.compile([text, "b == 1"]).matching(record)
+
+
+class Asked(Mapping[str, Any]):
+    """A mapping that gives each of `answers` in turn, `KeyError` for an exception raised."""
+
+    def __init__(self, *answers: Any) -> None:
+        self.answers = answers
+        self.asked: list[str] = []
+
+    def get(self, key: str, default: Any = None) -> Any:
+        self.asked.append(key)
+        answer = self.answers[(len(self.asked) - 1) % len(self.answers)]
+        if answer is KeyError:
+            raise KeyError(key)
+        return default if answer is MISSING else answer
+
+    def __getitem__(self, key: str) -> Any:
+        raise AssertionError(key)
+
+    def __iter__(self) -> Iterator[str]:
+        return iter("bc")
+
+    def __len__(self) -> int:
+        return 2
+
+
+@pytest.mark.parametrize("answers", [(1, MISSING), (MISSING, 1)])
+def test_a_field_is_looked_up_once_a_record(answers: tuple[Any, Any]) -> None:
+    present = answers[0] is not MISSING
+    count = 10_000
+    many = ProgramSet.compile(["has(a.b)"] * count + ["a.b == 1"])
+    a = Asked(*answers)
+    got: list[Any] = []
+    # The work a filter adds must not deepen the stack.
+    size = threading.stack_size(256 * 1024)
+    try:
+        thread = threading.Thread(target=lambda: got.extend(many.outcomes({"a": a})))
+        thread.start()
+    finally:
+        threading.stack_size(size)
+    thread.join()
+    assert [bool(each) for each in got] == [present] * (count + 1)
+    assert a.asked == ["b"]
+    for text in ("has(a.b) && !has(a.b)", "!has(a.b) && has(a.b)"):
+        assert Program.compile(text).matches({"a": Asked(*answers)}) is False
+
+
+def test_a_set_of_many_fields_finds_each() -> None:
+    # A set holds 64 paths, and a `has()` two keys down takes only its parent's.
+    parents = ("r.a", "r.a.k0", "r.b")
+    texts = [f"has({parent}.k{i})" for parent in parents for i in range(200)]
+    held = {f"k{i}": i for i in range(0, 200, 2)}
+    record = {"r": {"a": held | {"k0": {"k3": 1}}, "b": {"k5": 1}}}
+    want = [*range(0, 200, 2), 203, 405]
+    assert ProgramSet.compile(texts).matching(record) == want
+    assert ProgramSet.compile(texts).matching(json.dumps(record)) == want
+
+
+def test_no_more_of_a_mapping_runs_once_it_has_raised() -> None:
+    text = "a.b == 1 || has(a.c) || size(a) == 2"
+    for call in (Program.compile(text).eval, ProgramSet.compile([text] * 2).outcomes):
+        a = Asked(KeyError, 1)
+        with pytest.raises(KeyError, match="b"):
+            call({"a": a})
+        assert a.asked == ["b"]
+
+
+def test_whole_record_checks_a_mapping_whole() -> None:
+    record = {"a": {"b": 10**400}, "c": 1}
+    for text in ("has(a.b)", "c == 1"):
+        assert Program.compile(text).matches(record) is True
+        program = Program.compile(text, whole_record=True)
+        assert program.eval(record).error == "malformed"
+        held = ProgramSet.compile([text], whole_record=True)
+        assert held.outcomes(record) == [program.eval(record)]
+    with pytest.raises(ValueError, match="malformed"):
+        ValueProgram.compile("c", whole_record=True).eval(record)
+
+
+def test_an_int_answers_by_its_own_value() -> None:
+    class Short(int):
+        def __format__(self, spec: str) -> str:
+            return "7"
+
+    class Code(int, enum.Enum):
+        LARGE = 2**70
+
+    for given in (2**70, Short(2**70), Code.LARGE):
+        assert Program.compile("a == 7").matches({"a": given}) is False
+        assert Program.compile("a > 7").matches({"a": given}) is True
+
+
+def test_a_set_with_fallback_reads_a_mapping_whole_only_for_cel() -> None:
+    record = {"a": 1, "b": {2: "x"}}
+    assert ProgramSet.compile(["a == 1"], fallback=True).matching(record) == [0]
+    texts = ["a == 1", "[1].exists(t, t == a)"]
+    with pytest.raises(TypeError, match="keys are str"):
+        ProgramSet.compile(texts, fallback=True).matching(record)
+
+
+def test_a_dict_that_changes_size_as_it_is_read_raises_as_python_does() -> None:
+    a = dict.fromkeys(map(str, range(200)), 1)
+    fixed = set(a)
+    done = threading.Event()
+
+    def change() -> None:
+        while not done.is_set():
+            a["new"] = 1
+            a.pop("new", None)
+
+    thread = threading.Thread(target=change)
+    thread.start()
+    whole = ValueProgram.compile("a")
+    raised: set[str] = set()
+    try:
+        for _ in range(5_000):
+            try:
+                assert whole.eval({"a": a}).keys() - {"new"} == fixed
+            except RuntimeError as error:
+                raised.add(str(error))
+    finally:
+        done.set()
+        thread.join()
+    # A free-threaded Python has a second message for the same change.
+    assert raised <= {
+        "dictionary changed size during iteration",
+        "dictionary keys changed during iteration",
+    }

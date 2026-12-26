@@ -32,7 +32,7 @@ use grippo::format::Formats;
 use grippo::format::yaml::Yaml;
 use grippo::framing::{ScanStep, Scanner, StreamConfig, StreamSplit};
 use grippo::parse::{Fields, Parser};
-use grippo::record::{LayerCache, LayerPlan, Walk};
+use grippo::record::{LayerCache, LayerPlan, Record, Walk};
 use instr::{Arm, Iteration};
 
 fn many_keys(n: usize) -> Vec<u8> {
@@ -44,6 +44,22 @@ fn fields_walk(n: usize) -> Arm {
     Arm::new(format!("fields-walk-{n}"), move || -> Iteration {
         let line = many_keys(n);
         let layers = LayerPlan::from_chain("kv", &Formats::stock()).unwrap();
+        {
+            let cache = LayerCache::new();
+            let layered = layers.open(&line, &cache).unwrap();
+            let mut at = 0;
+            layered
+                .walk(|node| {
+                    let (key, value) = (node.key.as_deref(), layered.text(node.at).unwrap());
+                    assert!(
+                        key == Some(&*format!("k{at}")) && value == "1",
+                        "fields-walk-{n}: key {at} walks as {key:?}={value:?}"
+                    );
+                    at += 1;
+                })
+                .unwrap();
+            assert_eq!(at, n, "fields-walk-{n}: keys walked");
+        }
         Box::new(move |_| {
             let cache = LayerCache::new();
             let layered = layers.open(&line, &cache).unwrap();
@@ -59,6 +75,14 @@ fn octet_digits(n: usize) -> Arm {
         let digits = vec![b'7'; n];
         let mut config = StreamConfig::default();
         config.split = StreamSplit::OctetCounted;
+        let mut scanner = Scanner::new(&config);
+        for end in 1..=digits.len() {
+            let step = scanner.next(&digits[..end], false);
+            assert!(
+                step == ScanStep::Need,
+                "octet-digits-{n}: byte {end} gives {step:?}"
+            );
+        }
         Box::new(move |_| {
             let mut scanner = Scanner::new(&config);
             let (mut start, mut steps) = (0, 0_u64);
@@ -82,6 +106,12 @@ fn snappy_raw(n: usize) -> Arm {
         let block = snap::raw::Encoder::new().compress_vec(&plain).unwrap();
         let decoder = Decoder::new(Codec::SnappyRaw);
         let mut out = Vec::with_capacity(n);
+        let mut whole = Vec::new();
+        decoder.decode(&block, &mut whole).unwrap();
+        assert!(
+            whole == plain,
+            "snappy-raw-{n}: the block doesn't decode to its input"
+        );
         Box::new(move |_| {
             out.clear();
             decoder.decode(&block, &mut out).unwrap();
@@ -107,6 +137,22 @@ fn yaml_anchors(n: usize) -> Arm {
             .unwrap();
         }
         let yaml = Yaml::new();
+        let mut read = Fields::new();
+        yaml.parse(doc.as_bytes(), &mut read).unwrap();
+        let services = read.get("services").map(|v| v.bytes).unwrap();
+        let got: serde_json::Value = serde_json::from_slice(&services).unwrap();
+        let want: Vec<_> = (0..n)
+            .map(|i| {
+                let cpu = format!("{}m", i - i % 5);
+                let limits = serde_json::json!({"cpu": cpu, "memory": "256Mi", "replicas": 3});
+                let (name, image) = (format!("svc{i}"), format!("web:1.4.{i}"));
+                serde_json::json!({"name": name, "image": image, "limits": limits})
+            })
+            .collect();
+        assert!(
+            got == serde_json::Value::from(want) && read.len() == 1,
+            "yaml-anchors-{n}: reads {got}"
+        );
         Box::new(move |_| {
             let mut out = Fields::new();
             yaml.parse(doc.as_bytes(), &mut out).unwrap();

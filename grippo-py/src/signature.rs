@@ -8,11 +8,17 @@
 
 //! `Signature` and `SignatureSet`: which of many literal conditions a text meets.
 
+use std::borrow::Cow;
+
 use grippo::strmatch::{Signature as RustSignature, SignatureSet as RustSet, Specificity};
-use pyo3::exceptions::{PyTypeError, PyValueError};
-use pyo3::types::{PyAnyMethods, PyModule, PyModuleMethods, PyString};
+use pyo3::exceptions::PyValueError;
+use pyo3::types::{
+    PyAnyMethods, PyByteArray, PyByteArrayMethods, PyModule, PyModuleMethods, PyString,
+    PyStringMethods,
+};
 use pyo3::{Bound, Py, PyAny, PyResult, Python, pyclass, pymethods};
 
+use crate::arguments::{each, items_of, named, read_each, text, wrong_type};
 use crate::errors::guarded;
 use crate::gil::detached;
 use crate::indices::Indices;
@@ -24,23 +30,23 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SignatureSet>()
 }
 
-/// A `str` or `bytes` literal, as the bytes searched for.
-fn literals(arg: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Vec<u8>>> {
+/// Each `str` or `bytes` literal of `arg`, as the bytes searched for.
+pub fn literals(arg: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Vec<u8>>> {
     let Some(arg) = arg else {
         return Ok(Vec::new());
     };
-    if arg.is_instance_of::<PyString>() {
-        return Err(PyTypeError::new_err(
-            "literals is an iterable of str or bytes, not one str",
-        ));
-    }
-    arg.try_iter()?
-        .map(|item| {
-            let item = item?;
-            item.extract::<Vec<u8>>()
-                .or_else(|_| item.extract::<String>().map(String::into_bytes))
-        })
-        .collect()
+    let wanted = "literals is an iterable of str or bytes, not one str";
+    read_each(each(arg, wanted)?, |item| {
+        if let Ok(array) = item.cast::<PyByteArray>() {
+            return Ok(array.to_vec());
+        }
+        // Not through `text`, which reads a lone surrogate as U+FFFD, a character never written.
+        if let Ok(word) = item.cast::<PyString>() {
+            return Ok(word.to_str()?.as_bytes().to_vec());
+        }
+        let literal = text(&item)?.ok_or_else(|| wrong_type(&item, "a literal is str or bytes"));
+        literal.map(Cow::into_owned)
+    })
 }
 
 /// The literals a text must meet.
@@ -76,15 +82,11 @@ impl Signature {
         priority: u8,
     ) -> PyResult<Self> {
         guarded(|| {
-            let specificity = match specificity {
-                "specific" => Specificity::Specific,
-                "generic" => Specificity::Generic,
-                other => {
-                    return Err(PyValueError::new_err(format!(
-                        "specificity is specific or generic, not {other:?}"
-                    )));
-                }
-            };
+            let words = [
+                ("specific", Specificity::Specific),
+                ("generic", Specificity::Generic),
+            ];
+            let specificity = named(&words, "specificity", specificity)?;
             let mut builder = RustSignature::builder()
                 .anchored(literals(anchored)?)
                 .all_of(literals(all_of)?)
@@ -139,10 +141,9 @@ impl SignatureSet {
     #[new]
     fn new(py: Python<'_>, signatures: &Bound<'_, PyAny>) -> PyResult<Self> {
         guarded(|| {
-            let held = signatures
-                .try_iter()?
-                .map(|s| -> PyResult<Py<Signature>> { Ok(s?.extract::<Py<Signature>>()?) })
-                .collect::<PyResult<Vec<_>>>()?;
+            let held = read_each(items_of(signatures)?, |one| {
+                Ok(one.extract::<Py<Signature>>()?)
+            })?;
             let all: Vec<&RustSignature> = held.iter().map(|s| &s.get().inner).collect();
             detached(py, || RustSet::new(all))
                 .map(|inner| Self {
@@ -171,7 +172,7 @@ impl SignatureSet {
                 let mut scratch = self.inner.scratch();
                 let found = self.inner.best(hay.bytes(), &mut scratch)?;
                 let at = match &hay {
-                    Hay::Str(s) => Indices::new(s).of(found.at),
+                    Hay::Str(s) => Indices::new(s.as_bytes()).of(found.at),
                     Hay::Bytes(_) => found.at,
                 };
                 Some((found.index, at))

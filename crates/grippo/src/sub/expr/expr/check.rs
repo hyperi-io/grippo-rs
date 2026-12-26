@@ -11,9 +11,9 @@
 
 use std::ops::Range;
 
-use cel::common::ast::{EntryExpr, Expr, IdedEntryExpr, IdedExpr};
+use cel::common::ast::{Expr, IdedExpr};
 
-use super::fallback::{self, Fault, Unread};
+use super::fallback::{self, Fault, Unread, operands};
 use super::parse::length_refusal;
 use super::program::{Options, Program};
 
@@ -65,26 +65,14 @@ pub struct Diag {
 /// `Options::allow_regex`.
 pub fn check(text: &str, options: &Options) -> Result<Stats, Vec<Diag>> {
     if let Some(refusal) = length_refusal(text) {
-        return Err(vec![diag(
-            text,
-            Fault {
-                span: Some(refusal.span()),
-                msg: refusal.why().to_owned(),
-            },
-        )]);
+        return Err(vec![diag(text, refusal.into())]);
     }
     let root_presence = options.root_presence;
     match Program::compile_with(text, options) {
         Ok(_) => fallback::with_tree(text, root_presence, stats).map_err(|u| diags(text, u)),
         Err(refusal) => Err(match fallback::with_tree(text, root_presence, |_| ()) {
             Err(unread) => diags(text, unread),
-            Ok(()) => vec![diag(
-                text,
-                Fault {
-                    span: Some(refusal.span()),
-                    msg: refusal.why().to_owned(),
-                },
-            )],
+            Ok(()) => vec![diag(text, refusal.into())],
         }),
     }
 }
@@ -130,54 +118,22 @@ fn stats(root: &IdedExpr) -> Stats {
     let mut nodes = 0_usize;
     let mut deepest = 0_u8;
     let mut todo: Vec<(&IdedExpr, u8)> = vec![(root, 0)];
-    while let Some((expr, depth)) = todo.pop() {
+    while let Some((expr, mut depth)) = todo.pop() {
         nodes += 1;
         match &expr.expr {
-            Expr::Call(call) => {
-                todo.extend(call.target.iter().map(|target| (&**target, depth)));
-                todo.extend(call.args.iter().map(|arg| (arg, depth)));
+            Expr::Comprehension(_) => {
+                depth = depth.saturating_add(1);
+                deepest = deepest.max(depth);
             }
-            Expr::Comprehension(c) => {
-                let inside = depth.saturating_add(1);
-                deepest = deepest.max(inside);
-                let parts = [
-                    &c.iter_range,
-                    &c.accu_init,
-                    &c.loop_cond,
-                    &c.loop_step,
-                    &c.result,
-                ];
-                todo.extend(parts.map(|part| (part, inside)));
-            }
-            Expr::List(list) => todo.extend(list.elements.iter().map(|e| (e, depth))),
-            Expr::Map(map) => entries(&map.entries, depth, &mut nodes, &mut todo),
-            Expr::Struct(s) => entries(&s.entries, depth, &mut nodes, &mut todo),
-            Expr::Select(select) => todo.push((&select.operand, depth)),
-            Expr::Ident(_) | Expr::Literal(_) | Expr::Unspecified => {}
+            Expr::Map(map) => nodes += map.entries.len(),
+            Expr::Struct(s) => nodes += s.entries.len(),
+            _ => {}
         }
+        operands(expr, |e| todo.push((e, depth)));
     }
     Stats {
         nodes,
         max_comprehension_depth: deepest,
-    }
-}
-
-/// Counts each of `entries` as a node and queues the expressions in it.
-fn entries<'a>(
-    entries: &'a [IdedEntryExpr],
-    depth: u8,
-    nodes: &mut usize,
-    todo: &mut Vec<(&'a IdedExpr, u8)>,
-) {
-    for entry in entries {
-        *nodes += 1;
-        match &entry.expr {
-            EntryExpr::StructField(field) => todo.push((&field.value, depth)),
-            EntryExpr::MapEntry(pair) => {
-                todo.push((&pair.key, depth));
-                todo.push((&pair.value, depth));
-            }
-        }
     }
 }
 

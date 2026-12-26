@@ -32,10 +32,6 @@ class ChainError(PlanError):
         super().__init__(message, offset)
         self.offset = offset
 
-    def __str__(self) -> str:
-        """Return the message, which names the offset."""
-        return str(self.args[0])
-
 
 class ResolveError(PlanError):
     """A parser name or its settings the registry can't build.
@@ -52,10 +48,6 @@ class ResolveError(PlanError):
         super().__init__(message, name, kind)
         self.name = name
         self.kind = kind
-
-    def __str__(self) -> str:
-        """Return the message."""
-        return str(self.args[0])
 
 
 class ParseError(GrippoError):

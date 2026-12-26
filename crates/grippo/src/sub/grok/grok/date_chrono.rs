@@ -35,6 +35,9 @@ const SIGN: &str = r"[+\-\x{2212}]";
 /// [`StrptimeDialect::Chrono`]. Numbers are held to their ranges, and a year
 /// to the 0 to 9999 an instant here holds.
 ///
+/// A `%s` has 11 digits at most after any leading zeros. A `%Z` ends where what follows it can match, where chrono's takes all the text up to
+/// white space.
+///
 /// # Errors
 ///
 /// [`GrokError::Date`] for a specifier chrono has no item for, a `%s`, `%.f`

@@ -16,7 +16,9 @@
     reason = "a pattern that fails to build is a test bug"
 )]
 
-use grippo::strmatch::{StrMatcher, Tier};
+use std::fmt::Write;
+
+use grippo::strmatch::{ReplaceSyntax, StrMatcher, StrMatcherSet, Tier};
 use grippo_testkit::alloc::{self, Counting};
 use grippo_testkit::corpus;
 
@@ -29,7 +31,7 @@ fn allocated(run: impl FnOnce()) -> usize {
 }
 
 #[test]
-fn find_iter_and_split_allocate_nothing_on_real_lines() {
+fn find_iter_and_split_allocate_nothing_on_log_lines() {
     // (pattern, tier)
     let rows: &[(&str, Tier)] = &[
         ("[ =]", Tier::Byte),
@@ -38,9 +40,10 @@ fn find_iter_and_split_allocate_nothing_on_real_lines() {
         ("^Jan ", Tier::Literal),
         ("action=|sshd|GET ", Tier::LiteralSet),
         (r"\d+", Tier::Regex),
+        (r"\d+(?:\.\d+)?", Tier::Regex),
         ("a*", Tier::Regex),
         // Its NFA is past the dense state limit, so it upgrades to the lazy DFA.
-        (r"\p{L}+", Tier::Regex),
+        (r"\p{L}+(?:-\p{L}+)?", Tier::Regex),
     ];
     let files: Vec<Vec<u8>> = [
         ("logtriage", "samples/fortigate/benign/fortigate_normal.log"),
@@ -92,6 +95,114 @@ fn find_iter_and_split_allocate_nothing_on_real_lines() {
     assert!(matched >= 1000, "{matched} matches");
 }
 
+/// A replacement that names a group makes the groups' slots once it has a match.
+#[test]
+fn a_replacement_that_matches_nothing_allocates_nothing() {
+    // (pattern, backtracks)
+    let rows: &[(&str, bool)] = &[
+        ("(xyzzy)=", false),
+        #[cfg(feature = "backtracking")]
+        (r"(?<=q)(xyzzy)", true),
+    ];
+    for &(pattern, backtracks) in rows {
+        let builder = StrMatcher::builder();
+        #[cfg(feature = "backtracking")]
+        let builder = builder.backtracking(true);
+        let m = builder.build(pattern).unwrap();
+        assert_eq!(m.tier() == Tier::Backtracking, backtracks, "{pattern}");
+        let rep = m.replacement("<$1>", ReplaceSyntax::Rust);
+        let hay = b"sshd[42]: ann logged in";
+        assert_eq!(&*m.replace_all(hay, &rep), hay);
+        let used = allocated(|| assert_eq!(&*m.replace_all(hay, &rep), hay));
+        assert_eq!(used, 0, "{pattern}");
+    }
+}
+
+/// A set of many regexes holds a bounded cache a thread, however much text that
+/// makes new states it reads.
+#[test]
+fn a_set_holds_a_bounded_cache_a_thread() {
+    const THREADS: usize = 4;
+    let patterns: Vec<String> = (0..200).map(|i| format!("k{i}=.*v{i}!")).collect();
+    let set = StrMatcherSet::new(&patterns).unwrap();
+    let held = |thread: usize| {
+        let before = alloc::live();
+        let mut seed = thread;
+        for _ in 0..1000 {
+            let mut line = String::from("k0= v0! ");
+            for _ in 0..40 {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                write!(line, "k{}=x ", (seed >> 33) % 200).unwrap();
+            }
+            assert!(set.is_match(line.as_bytes()));
+            assert!(set.find_iter(&line.as_bytes()[8..]).next().is_none());
+            assert_eq!(set.find_iter(line.as_bytes()).count(), 1);
+        }
+        alloc::live() - before
+    };
+    let total: isize = std::thread::scope(|scope| {
+        let threads: [_; THREADS] = std::array::from_fn(|t| scope.spawn(move || held(t)));
+        threads.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    // Three lazy DFAs of 2 MB, whose vectors may be twice what they hold.
+    let most = (THREADS * 3 * 2 * (2 << 20)).cast_signed();
+    assert!(total < most, "{total} bytes held, {most} allowed");
+}
+
+/// `grippo::regex` finds up to three matches with no allocation when the text
+/// ends at the last.
+#[cfg(feature = "regex")]
+#[test]
+fn a_short_text_costs_the_drop_in_no_allocation() {
+    for (pattern, hays) in [
+        (",", ["", "a", "a,b", "a,b,c", "a,b,c,"]),
+        (
+            "error|warn",
+            ["", "ok", "warn", "error warn ok", "error warn error ok"],
+        ),
+    ] {
+        let re = grippo::regex::Regex::new(pattern).unwrap();
+        assert_ne!(re.tier(), Tier::Regex, "{pattern}");
+        for hay in hays {
+            let used = allocated(|| {
+                let _ = re.find_iter(hay).count();
+                for _ in re.find_iter(hay) {}
+                for _ in re.split(hay) {}
+            });
+            assert_eq!(used, 0, "{pattern} on {hay:?}");
+        }
+    }
+}
+
+/// A clone of a `grippo::regex` pattern makes a search cache of its own, so
+/// clones on many threads never wait on one.
+#[cfg(feature = "regex")]
+#[test]
+fn a_drop_in_clone_has_its_own_cache() {
+    type Search = fn(&grippo::regex::Regex) -> Option<usize>;
+    const HAY: &str = "error caf\u{e9}";
+    let rows: [(&str, Search); 3] = [
+        (r"\w+$", |re| re.find(HAY).map(|m| m.end())),
+        ("error|warn", |re| re.shortest_match(HAY)),
+        ("(error|warn) ", |re| re.captures(HAY).map(|c| c[0].len())),
+    ];
+    for (pattern, search) in rows {
+        let re = grippo::regex::Regex::new(pattern).unwrap();
+        assert_ne!(re.tier(), Tier::Regex, "{pattern}");
+        assert!(search(&re).is_some(), "{pattern}");
+        let warm = allocated(|| assert!(search(&re).is_some()));
+        let own = re.clone();
+        let first = allocated(|| assert!(search(&own).is_some()));
+        let second = allocated(|| assert!(search(&own).is_some()));
+        let still_warm = allocated(|| assert!(search(&re).is_some()));
+        assert!(
+            first > warm,
+            "{pattern}: {first} bytes, {warm} on the original"
+        );
+        assert_eq!([second, still_warm], [warm; 2], "{pattern}");
+    }
+}
+
 /// On the rung above the floor a count reads only match ends, so the first
 /// span read after a count-only warm-up fills the rest of the regex's cache,
 /// and the next allocates nothing.
@@ -100,7 +211,7 @@ fn a_span_read_after_a_count_warm_up_allocates_once() {
     let log = corpus::file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
     let lines: Vec<&[u8]> = corpus::lines(&log).map(|(_, l)| l).take(40).collect();
     // (pattern, never empty): the run path, then the empty-match rule's path.
-    for (pattern, non_empty) in [(r"\d+", true), (r"\d*", false)] {
+    for (pattern, non_empty) in [(r"\d+(?:\.\d+)?", true), (r"\d*", false)] {
         let m = StrMatcher::new(pattern).unwrap();
         assert_eq!(
             (m.tier(), m.never_empty()),
@@ -133,7 +244,7 @@ fn a_span_read_after_a_count_warm_up_allocates_once() {
 fn finished_and_searchless_splits_hold_no_regex_cache() {
     let log = corpus::file_bytes("own-syslog", "3164/sshd.log");
     let (_, line) = corpus::lines(&log).next().unwrap();
-    let m = StrMatcher::new(r"\d+").unwrap();
+    let m = StrMatcher::new(r"\d+(?:\.\d+)?").unwrap();
     assert_eq!(m.tier(), Tier::Regex);
     // The regex's first search on this thread makes the cache it keeps, and
     // reading each span fills the part a count of match ends leaves out.
@@ -160,7 +271,7 @@ fn finished_and_searchless_splits_hold_no_regex_cache() {
 fn regex_iterators_hold_a_cache_from_when_made() {
     let log = corpus::file_bytes("own-syslog", "3164/sshd.log");
     let (_, line) = corpus::lines(&log).next().unwrap();
-    let m = StrMatcher::new(r"\d+").unwrap();
+    let m = StrMatcher::new(r"\d+(?:\.\d+)?").unwrap();
     assert_eq!(m.tier(), Tier::Regex);
     let _ = m.find_iter(line).count();
     let made = || {

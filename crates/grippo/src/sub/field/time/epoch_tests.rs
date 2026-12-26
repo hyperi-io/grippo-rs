@@ -215,6 +215,16 @@ fn an_epoch_count_reads_with_a_plus_an_exponent_and_each_units_rules() {
         ),
         (EpochUnit::HfsPlus, "-1", Ok(at("1903-12-31 23:59:59"))),
         (EpochUnit::HfsPlus, "0.5", Err(())),
+        // However small the fraction, it is one.
+        (EpochUnit::WebKit, "1e-19", Err(())),
+        (EpochUnit::HfsPlus, "0.0000000000000000001", Err(())),
+        (EpochUnit::HfsPlus, "1e-99", Err(())),
+        (EpochUnit::Excel1904, "-1e-19", Err(())),
+        (
+            EpochUnit::Excel1904,
+            "0.0000000000000115741",
+            Ok(at("1904-01-01 00:00:00.000000001")),
+        ),
         (EpochUnit::Excel1904, "-1", Err(())),
         (EpochUnit::Excel1904, "-0", Ok(at("1904-01-01"))),
         (EpochUnit::Excel1904, "0.5", Ok(at("1904-01-01 12:00:00"))),

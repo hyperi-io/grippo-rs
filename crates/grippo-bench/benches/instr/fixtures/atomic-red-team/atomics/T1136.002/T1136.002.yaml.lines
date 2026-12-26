@@ -1,0 +1,17 @@
+password:
+description: Password of the user to create
+net user "#{username}" "#{password}" /add /domain
+net user "#{username}" >nul 2>&1 /del /domain
+description: "Password of the Account to be created"
+$AccountPassword = ConvertTo-SecureString '#{password}' -AsPlainText -Force
+$TempCred = New-Object System.Management.Automation.PSCredential('a', $AccountPassword)
+$User.SetPassword($TempCred.GetNetworkCredential().Password)
+$User.PasswordNotRequired = $False
+cmd /c "net user #{username} /del >nul 2>&1"
+admin_password:
+description: password of the user with admin privileges referenced in admin_user
+echo "dn: CN=Admin User,CN=Users,DC=#{domain},DC=#{top_level_domain}\nchangetype: add\nobjectClass: top\nobjectClass: person\nobjectClass: organizationalPerson\nobjectClass: user\ncn: Admin User\nsn: User\ngivenName: Atomic User\nuserPrincipalName: adminuser@#{domain}.#{top_level_domain}\nsAMAccountName: adminuser\nuserAccountControl: 512\nuserPassword: {CLEARTEXT}s3CureP4ssword123!\nmemberOf: CN=Domain Admins,CN=Users,DC=#{domain},DC=#{top_level_domain}" > tempadmin.ldif
+echo ldapadd -H ldap://#{domain}.#{top_level_domain}:389 -x -D #{admin_user} -w #{admin_password} -f tempadmin.ldif
+ldapadd -H ldap://#{domain}.#{top_level_domain}:389 -x -D #{admin_user} -w #{admin_password} -f tempadmin.ldif
+ldapmodify -H ldap://#{domain_controller}:389 -x -D #{admin_user} -w #{admin_password} -f deleteuser.ldif
+description: password of the user

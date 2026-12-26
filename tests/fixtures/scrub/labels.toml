@@ -1,0 +1,2776 @@
+# What a scrub must take out of a real record and what it must leave, read by
+# crates/grippo/tests/scrub_labels.rs. docs/testing-reference.md, "Scrub labels", names the keys.
+# A record from `logtriage` is made up, not real.
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"Kestrel\"41"' },
+]
+secrets = ['Kestrel"41']
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = "\"password\":\"Kestrel'42\"" },
+]
+secrets = ["Kestrel'42"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"Kestrel\\43"' },
+]
+secrets = ['Kestrel\43']
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"Kestrel 44 blue"' },
+]
+secrets = ["Kestrel 44 blue"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"Kestrel=45=blue"' },
+]
+secrets = ["Kestrel=45=blue"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"Kestrel,46,blue"' },
+]
+secrets = ["Kestrel,46,blue"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"Kestrel;47;blue"' },
+]
+secrets = ["Kestrel;47;blue"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"Kestrel&48&blue"' },
+]
+secrets = ["Kestrel&48&blue"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"Kestrel#49#blue"' },
+]
+secrets = ["Kestrel#49#blue"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"-Kestrel50"' },
+]
+secrets = ["-Kestrel50"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = "\"password\":\"K\u00E9str\u00EAl\u5BC651\"" },
+]
+secrets = ["K\u00E9str\u00EAl\u5BC651"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"~"' },
+]
+secrets = ["~"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/cowrie-json-logs/cowrie-json-logs.log"
+line = 16
+sha256 = "fc1479efb7e6df19"
+made_up = true
+swap = [
+    { from = '"password":"123456"', to = '"password":"Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw"' },
+]
+secrets = ["Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw"]
+keep = ["root", "192.0.2.45", "cowrie.login.failed", "ssh"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/iam/create-access-key.rst"
+line = 1
+sha256 = "c16ae952c9e0fd43"
+secrets = ["wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY", "AKIAIOSFODNN7EXAMPLE"]
+keep = ["AccessKey"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/iam/change-password.rst"
+line = 1
+sha256 = "11e889c8201714a6"
+secrets = ["3s0K_;xh4~8XXI", "]35d/{pB9Fo9wJ"]
+keep = ["OldPassword", "NewPassword"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/sts/get-session-token.rst"
+line = 1
+sha256 = "04dd756049a8b18c"
+secrets = ["ASIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY", "AQoEXAMPLEH4aoAH0gNCAPyJxz4BlCFFxWNE1OPTgk5TthT+FvwqnKwRcOIfrRh3c/LTo6UDdyJwOOvEVPvLXCrrrUtdnniCEXAMPLE/IvU1dYUg2RVAJBanLiHb4IgRmpRV3zrkuWJOgQs8IZZaIv2BXIa2R4OlgkBN9bkUDNCJiBeb/AXlzBBko7b15fjrBs2+cTQtpZ3CYWFXG8C5zqx37wnOE49mRl/+OtkIKGO7fAE"]
+keep = ["Credentials"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/cognito-idp/initiate-auth.rst"
+line = 1
+sha256 = "7a7ff242617d987e"
+secrets = ["eyJra456defEXAMPLE", "eyJra123abcEXAMPLE", "eyJra789ghiEXAMPLE"]
+keep = ["us-west-2_a1b2c3d4-5678-90ab-cdef-EXAMPLE11111", "Bearer"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/ecs/describe-task-definition.rst"
+line = 1
+sha256 = "5e211f950e7a6aa7"
+secrets = ["password"]
+keep = ["wordpress", "MYSQL_ROOT_PASSWORD", "hello_world", "EXTERNAL"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/ecs/register-task-definition.rst"
+line = 2
+sha256 = "daad99d1c8670b38"
+made_up = true
+swap = [
+    { from = '"environment":[],"name":"sleep"', to = '"environment":[{"name":"LOG_LEVEL","value":"debug"},{"name":"DB_PASSWORD","value":"Heron 7 & co"}],"name":"sleep"' },
+]
+secrets = ["Heron 7 & co"]
+keep = ["LOG_LEVEL", "debug", "busybox"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/ecs/register-task-definition.rst"
+line = 2
+sha256 = "daad99d1c8670b38"
+made_up = true
+swap = [
+    { from = '"environment":[],"name":"sleep"', to = '"environment":[{"value":"Heron-in-key-first","name":"DB_PASSWORD"}],"name":"sleep"' },
+]
+secrets = ["Heron-in-key-first"]
+keep = ["busybox", "DB_PASSWORD"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/ecs/register-task-definition.rst"
+line = 1
+sha256 = "437e79f7a21675e4"
+made_up = true
+swap = [
+    { from = '"family":"sleep360"', to = '"family":"sleep360","tls":{"key":"Heron-under-tls"}' },
+]
+secrets = ["Heron-under-tls"]
+keep = ["busybox", "sleep360"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "jc"
+file = "tests/fixtures/generic/debconf-show.json"
+line = 1
+sha256 = "4595b659bb4ca505"
+secrets = ["aL8ei2iereuzee7cuJ6Cahjah1ixee2ah"]
+keep = ["Authorization", "jwt_header", "5432", "onlyoffice"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/caddy-logs/caddy-logs.log"
+line = 8
+sha256 = "9aa98939d06be71c"
+made_up = true
+swap = [
+    { from = '"Authorization":[]', to = '"Authorization":["Basic Heron:in:basic"]' },
+]
+secrets = ["Heron:in:basic"]
+keep = ["127.0.0.1", "handled request"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/caddy-logs/caddy-logs.log"
+line = 8
+sha256 = "9aa98939d06be71c"
+made_up = true
+swap = [
+    { from = '"headers":{"Authorization":[],"User-Agent":["curl/7.88.1"],"Accept":["*/*"]}', to = '"headers":[["Authorization","Heron-second-item"],["User-Agent","curl/7.88.1"]]' },
+]
+secrets = ["Heron-second-item"]
+keep = ["User-Agent", "handled request"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "logtriage"
+file = "samples/aws-waf/benign/aws_waf_normal.json"
+line = 1
+sha256 = "ba9fbcdd49528700"
+secrets = ["eyJhbGciOiJSUzI1NiJ9"]
+keep = ["/api/v1/products", "category=electronics&page=1", "aaa111bbb222"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "cloud-custodian-events"
+file = "tests/data/cwe/event-cloud-trail-create-volume.json"
+line = 0
+sha256 = "8303858e1da2dc21"
+secrets = ["notasecret"]
+keep = ["AWS_DCS_DEV", "vol-97c02b3e", "101010101111"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "cloud-custodian-events"
+file = "tests/data/cwe/event-cloud-trail-create-db.json"
+line = 0
+sha256 = "ecf73d1dec8ba0c9"
+made_up = true
+swap = [
+    { from = '"tdeCredentialPassword": "****"', to = '"tdeCredentialPassword": "Heron/8@rest"' },
+]
+secrets = ["notasecret", "Heron/8@rest"]
+keep = ["OnenessDB", "MySQL"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/gitlab-logs/gitlab-logs.log"
+line = 1
+sha256 = "e8457cbe21dd9f54"
+made_up = true
+swap = [
+    { from = '"password":"[FILTERED]"', to = '"password":"Heron\\in\\params"' },
+]
+secrets = ['Heron\in\params']
+keep = ["SessionsController", "1.1.1.1"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/authentik-logs/authentik-logs.log"
+line = 1
+sha256 = "1ca8941fe7bf9d7e"
+made_up = true
+swap = [
+    { from = '"password": "********************"', to = '"password": "Heron, comma"' },
+]
+secrets = ["Heron, comma"]
+keep = ["Washington", "login_failed", "myuser"]
+
+[[row]]
+promise = 1
+call = "fields"
+chain = "kv"
+source = "attack-data"
+file = "datasets/attack_techniques/T1190/confluence/nginx_kv_confluence_CVE-2024-21683.log"
+line = 1
+sha256 = "cb401a3fc3888709"
+secrets = ["513BCF9B7FD499DBF5C973D0B83FA5D2"]
+keep = ["/login.action", "35.79.191.111", "1.24.0"]
+
+[[row]]
+promise = 1
+call = "fields"
+chain = "cef"
+source = "logtriage"
+file = "samples/cef/malicious/cef_firewall_attack.log"
+line = 4
+sha256 = "2a3e192c278b31a0"
+made_up = true
+swap = [
+    { from = "act=block-ip", to = "act=block-ip password=Heron=in=cef" },
+]
+secrets = ["Heron=in=cef"]
+keep = ["198.51.100.16", "PA-FW-01", "block-ip"]
+
+[[row]]
+promise = 1
+call = "fields"
+chain = "syslog > leef"
+source = "logtriage"
+file = "samples/leef/malicious/leef_attack_events.log"
+line = 2
+sha256 = "6f51de73ed211637"
+made_up = true
+swap = [
+    { from = "usrName=admin", to = "usrName=admin\tpasswd=Heron-in-leef" },
+]
+secrets = ["Heron-in-leef"]
+keep = ["198.51.100.25", "admin"]
+
+[[row]]
+promise = 1
+call = "fields"
+chain = "kv"
+source = "logtriage"
+file = "samples/fortigate/benign/fortigate_normal.log"
+line = 3
+sha256 = "46709352c1f35570"
+made_up = true
+swap = [
+    { from = 'action="login"', to = 'action="login" password="Heron 5\""' },
+]
+secrets = ['Heron 5"']
+keep = ["FG-HQ-01", "203.0.113.50"]
+
+[[row]]
+promise = 1
+call = "fields"
+chain = "yaml"
+source = "kubernetes-website"
+file = "content/en/examples/pods/inject/dependent-envars.yaml"
+line = 0
+sha256 = "9e40eae136ebb77a"
+made_up = true
+swap = [
+    { from = "- name: PROTOCOL\n          value: \"https\"", to = "- name: DB_PASSWORD\n          value: \"Heron-in-yaml\"" },
+]
+secrets = ["Heron-in-yaml"]
+keep = ["172.17.0.1", "DB_PASSWORD"]
+
+[[row]]
+promise = 1
+call = "fields"
+chain = "yaml"
+source = "kubernetes-website"
+file = "content/en/examples/secret/basicauth-secret.yaml"
+line = 0
+sha256 = "9fae57e26cc61f9e"
+secrets = ["t0p-Secret"]
+keep = ["secret-basic-auth"]
+
+[[row]]
+promise = 1
+call = "scrub_xml"
+source = "attack-data"
+file = "datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log"
+line = 1
+sha256 = "aacb2f3cde0a3652"
+made_up = true
+swap = [
+    { from = "<Data Name='RuleName'>-</Data>", to = "<Data Name='RuleName'>-</Data><Data Name='Password'>Heron&lt;8&gt;</Data>" },
+]
+secrets = ["Heron<8>"]
+keep = ["win-dc-469.attackrange.local", "DefaultAccount"]
+
+[[row]]
+promise = 1
+call = "scrub_xml"
+source = "attack-data"
+file = "datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log"
+line = 1
+sha256 = "aacb2f3cde0a3652"
+made_up = true
+swap = [
+    { from = "<Data Name='RuleName'>-</Data>", to = "<Data Name='RuleName'>-</Data><Password>Heron &amp; 9</Password>" },
+]
+secrets = ["Heron & 9"]
+keep = ["win-dc-469.attackrange.local"]
+
+[[row]]
+promise = 1
+call = "scrub_xml"
+source = "attack-data"
+file = "datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log"
+line = 1
+sha256 = "aacb2f3cde0a3652"
+made_up = true
+swap = [
+    { from = "<Data Name='RuleName'>-</Data>", to = "<Data Name='RuleName'>-</Data><login user='app_svc' password='Heron-in-attr'/>" },
+]
+secrets = ["Heron-in-attr"]
+keep = ["win-dc-469.attackrange.local", "app_svc"]
+
+[[row]]
+promise = 1
+call = "scrub_xml"
+source = "quick-xml-documents"
+file = "tests/documents/test_writer.xml"
+line = 0
+sha256 = "823a8386a3cb3163"
+made_up = true
+swap = [
+    { from = "<application ", to = '<property name="password">Heron-in-property</property><application ' },
+]
+secrets = ["Heron-in-property"]
+keep = ["com.github.sample"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"Kestrel\\\"41\"' },
+]
+secrets = ['Kestrel"41']
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = "\\\"user\\\":\\\"svc-app\\\",\\\"password\\\":\\\"Kestrel'42\\\"" },
+]
+secrets = ["Kestrel'42"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"Kestrel\\\\43\"' },
+]
+secrets = ['Kestrel\43']
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"Kestrel 44 blue\"' },
+]
+secrets = ["Kestrel 44 blue"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"Kestrel=45=blue\"' },
+]
+secrets = ["Kestrel=45=blue"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"Kestrel,46,blue\"' },
+]
+secrets = ["Kestrel,46,blue"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"Kestrel;47;blue\"' },
+]
+secrets = ["Kestrel;47;blue"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"Kestrel&48&blue\"' },
+]
+secrets = ["Kestrel&48&blue"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"Kestrel#49#blue\"' },
+]
+secrets = ["Kestrel#49#blue"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"-Kestrel50\"' },
+]
+secrets = ["-Kestrel50"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = "\\\"user\\\":\\\"svc-app\\\",\\\"password\\\":\\\"K\u00E9str\u00EAl\u5BC651\\\"" },
+]
+secrets = ["K\u00E9str\u00EAl\u5BC651"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"~\"' },
+]
+secrets = ["~"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"user\":\"svc-app\",\"password\":\"Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw\"' },
+]
+secrets = ["Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw"]
+keep = ["2019-04-05T14:54:23.584269761", "svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"tls\":{\"key\":\"Osprey-nested\"}' },
+]
+secrets = ["Osprey-nested"]
+keep = ["2019-04-05T14:54:23.584269761", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"credentials\":[\"Osprey-in-list\"]' },
+]
+secrets = ["Osprey-in-list"]
+keep = ["stdout", "2019-04-05T14:54:23.584269761"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"env\":[{\"name\":\"DB_PASSWORD\",\"value\":\"Osprey-by-name\"}]' },
+]
+secrets = ["Osprey-by-name"]
+keep = ["DB_PASSWORD", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"headers\":[[\"x-api-key\",\"Osprey-as-pair\"],[\"Accept\",\"*/*\"]]' },
+]
+secrets = ["Osprey-as-pair"]
+keep = ["Accept", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"body\":\"{\\\"user\\\":\\\"svc-app\\\",\\\"password\\\":\\\"Osprey two deep\\\"}\"' },
+]
+secrets = ["Osprey two deep"]
+keep = ["svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"body\":\"{\\\"user\\\":\\\"svc-app\\\",\\\"password\\\":\\\"Osprey \\\\\\\"two\\\\\\\" deep\\\"}\"' },
+]
+secrets = ['Osprey "two" deep']
+keep = ["svc-app", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_invalid-json-1.log"
+line = 1
+sha256 = "391557f1d110c7f5"
+made_up = true
+swap = [
+    { from = '\"message\":\"Simple text\"', to = '\"password\":\"Osprey-unclosed\"' },
+]
+secrets = ["Osprey-unclosed"]
+keep = ["2019-04-05T14:54:23.584269761", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/options/options_merge-log-enabled_invalid-json.log"
+line = 1
+sha256 = "628086fee25b85c9"
+made_up = true
+swap = [
+    { from = '\"text\":\"Simple text\"', to = '\"token\":\"Osprey, unclosed\"' },
+]
+secrets = ["Osprey, unclosed"]
+keep = ["stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_multiple-1_container-1.log"
+line = 1
+sha256 = "a7068544533d3bf2"
+made_up = true
+swap = [
+    { from = "Container 1 is logging on stdout", to = "connecting with password=Osprey-in-line" },
+]
+secrets = ["Osprey-in-line"]
+keep = ["2019-04-05T14:54:23.584269761", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/options/options_merge-log-enabled_json.log"
+line = 1
+sha256 = "fe868c22fb750e8a"
+made_up = true
+swap = [
+    { from = "Simple text", to = "retry postgres://app:Osprey-in-url@db.example.com/app" },
+]
+secrets = ["Osprey-in-url"]
+keep = ["db.example.com", "stdout"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/secretsmanager/get-secret-value.rst"
+line = 1
+sha256 = "e1458da3a31f15c4"
+made_up = true
+swap = [
+    { from = '"SecretString"', to = '"Held"' },
+]
+secrets = ["EXAMPLE-PASSWORD"]
+keep = ["diegor", "a1b2c3d4-5678-90ab-cdef-EXAMPLE11111", "AWSCURRENT"]
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/secretsmanager/batch-get-secret-value.rst"
+line = 1
+sha256 = "ad514746af8406a8"
+made_up = true
+swap = [
+    { from = '{"SecretValues"', to = '{"Records"' },
+    { from = 'EXAMPLE11111","SecretString"', to = 'EXAMPLE11111","Held"' },
+    { from = 'EXAMPLE22222","SecretString"', to = 'EXAMPLE22222","Held"' },
+]
+secrets = ["EXAMPLE-PASSWORD"]
+keep = ["diego_ramirez", "akua_mansa", "Errors"]
+
+[[row]]
+promise = 2
+call = "fields"
+chain = "cri"
+source = "fluent-bit-cri"
+file = "tests/internal/parser_cri.c"
+line = 2
+sha256 = "f853112c260a5053"
+made_up = true
+swap = [
+    { from = "stdout F message", to = 'stdout F {"user":"svc-app","password":"Osprey in cri"}' },
+]
+secrets = ["Osprey in cri"]
+keep = ["2019-05-07T18:57:50.904275087+00:00", "svc-app", "stdout"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "docker-docs"
+file = "mysql/content.md"
+line = 6
+sha256 = "d7b1aa81b15c6e85"
+secrets = ["my-secret-pw"]
+keep = ["docker run --name some-%%REPO%%"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "docker-docs"
+file = "mariadb/content.md"
+line = 5
+sha256 = "260d44edbbdb82cb"
+secrets = ["my_cool_secret", "my-secret-pw"]
+keep = ["example-user", "exmple-database"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "docker-docs"
+file = "mariadb/content.md"
+line = 8
+sha256 = "2153a8d6cfc2dce8"
+secrets = ["my_cool_secret"]
+keep = ["example-user", "some-application"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "docker-docs"
+file = "postgres/content.md"
+line = 6
+sha256 = "76bee19b06d8586c"
+secrets = ["mysecretpassword"]
+keep = ["shared_buffers=256MB", "max_connections=200"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "docker-docs"
+file = "rabbitmq/content.md"
+line = 2
+sha256 = "3fca428c020856ce"
+secrets = ["password"]
+keep = ["RABBITMQ_DEFAULT_USER=user", "15672:15672"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "docker-docs"
+file = "mongo/content.md"
+line = 8
+sha256 = "4f146f5c21ef5340"
+secrets = ["secret"]
+keep = ["MONGO_INITDB_ROOT_USERNAME=mongoadmin"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "kubernetes-website"
+file = "content/en/examples/secret/basicauth-secret.yaml"
+line = 8
+sha256 = "b23ac29032f40306"
+secrets = ["t0p-Secret"]
+keep = ["# required field for"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "kubernetes-website"
+file = "content/en/examples/secret/bootstrap-token-secret-base64.yaml"
+line = 11
+sha256 = "64bcacfcd4d70cf2"
+secrets = ["a3E0Z2lodnN6emduMXAwcg=="]
+keep = ["token-secret:"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "postgres-operator-docs"
+file = "docs/user.md"
+line = 6
+sha256 = "36de4476b44bdee5"
+secrets = ["c2VjcmV0"]
+keep = ["password1:"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "crowdsec-hub"
+file = ".tests/dovecot-logs/dovecot-logs.log"
+line = 14
+sha256 = "8249f982203195d4"
+secrets = ["Password123$"]
+keep = ["unknown user", "192.168.1.1"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/MANUAL.md"
+line = 41
+sha256 = "06d6d228248c0d3e"
+secrets = ["12345"]
+keep = ["foobar", "blablabla", "submit"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/cef.out"
+line = 2
+sha256 = "99e9b5084748359e"
+secrets = ["lovely"]
+keep = ["glen", "192.168.100.21", "this is a description"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/secretsmanager/put-secret-value.rst"
+line = 1
+sha256 = "d16ba9354a0ebb2c"
+made_up = true
+swap = [
+    { from = "--secret-string", to = "--cli-input-json" },
+]
+secrets = ["EXAMPLE-PASSWORD"]
+keep = ["diegor"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/secretsmanager/put-secret-value.rst"
+line = 1
+sha256 = "d16ba9354a0ebb2c"
+secrets = ["diegor", "EXAMPLE-PASSWORD"]
+keep = ["aws secretsmanager put-secret-value"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/secretsmanager/put-secret-value.rst"
+line = 2
+sha256 = "b4f3831279e93a12"
+secrets = ["file://mycreds.json"]
+keep = ["aws secretsmanager put-secret-value", "MyTestSecret"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/cognito-idp/admin-initiate-auth.rst"
+line = 1
+sha256 = "8ebddaea643191e6"
+secrets = ["ExampleEncodedClientIdSecretAndUsername=", "My@Example$Password3!"]
+keep = ["us-west-2_EXAMPLE", "192.0.2.1"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+secrets = ["Avaya"]
+keep = ["SUPassword="]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 110
+sha256 = "842ce88da615a013"
+secrets = ["jerry"]
+keep = ["CustomFTPPwd="]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = "SUPassword='Kestrel\"41' next=visible" },
+]
+secrets = ['Kestrel"41']
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = "SUPassword=\"Kestrel'42\" next=visible" },
+]
+secrets = ["Kestrel'42"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = 'SUPassword="Kestrel\43" next=visible' },
+]
+secrets = ['Kestrel\43']
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = 'SUPassword="Kestrel 44 blue" next=visible' },
+]
+secrets = ["Kestrel 44 blue"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = 'SUPassword="Kestrel=45=blue" next=visible' },
+]
+secrets = ["Kestrel=45=blue"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = 'SUPassword="Kestrel,46,blue" next=visible' },
+]
+secrets = ["Kestrel,46,blue"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = 'SUPassword="Kestrel;47;blue" next=visible' },
+]
+secrets = ["Kestrel;47;blue"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = 'SUPassword="Kestrel&48&blue" next=visible' },
+]
+secrets = ["Kestrel&48&blue"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = 'SUPassword="Kestrel#49#blue" next=visible' },
+]
+secrets = ["Kestrel#49#blue"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = "SUPassword=-Kestrel50 next=visible" },
+]
+secrets = ["-Kestrel50"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = "SUPassword=K\u00E9str\u00EAl\u5BC651 next=visible" },
+]
+secrets = ["K\u00E9str\u00EAl\u5BC651"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = "SUPassword=~ next=visible" },
+]
+secrets = ["~"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = "SUPassword=Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw next=visible" },
+]
+secrets = ["Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw7tz-Lm4Kw"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = 'SUPassword="Egret\"6 blue" next=visible' },
+]
+secrets = ['Egret"6 blue']
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = 'SUPassword="Egret no close' },
+]
+secrets = ["Egret no close"]
+keep = ["SUPassword="]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = 'SUPassword: Some("Egret-in-some"), next=visible' },
+]
+secrets = ["Egret-in-some"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/ini-iptelserver.ini"
+line = 31
+sha256 = "2c729d9248c76116"
+made_up = true
+swap = [
+    { from = "SUPassword=Avaya", to = "\u001B[3mpassword\u001B[0m\u001B[2m=\u001B[0mEgret-in-colour next=visible" },
+]
+secrets = ["Egret-in-colour"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/cmdline-opts/header.md"
+line = 1
+sha256 = "8264f6ec49f9e86c"
+made_up = true
+swap = [
+    { from = "X-First-Name: Joe", to = "x-api-key: Token Egret-8c1f" },
+]
+secrets = ["Egret-8c1f"]
+keep = ["$URL"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "valkey-conf"
+file = "valkey.conf"
+line = 72
+sha256 = "5a0d7c00d8ab8261"
+made_up = true
+swap = [
+    { from = "requirepass foobared", to = "otp: 834 591 next=visible" },
+]
+secrets = ["834 591"]
+keep = ["next=visible"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/MANUAL.md"
+line = 17
+sha256 = "fe386b70f2d53174"
+secrets = ["passwd"]
+keep = ["ftp.server.example", "full/path/to/file"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/MANUAL.md"
+line = 19
+sha256 = "e3fb877480dc97d7"
+secrets = ["passwd"]
+keep = ["http.server.example"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/MANUAL.md"
+line = 88
+sha256 = "17d9a073a6aac1fb"
+secrets = ["passwd"]
+keep = ["ldap.example.com", "sub?mail=*"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/TheArtOfHttpScripting.md"
+line = 7
+sha256 = "ade8d5d633e68b86"
+secrets = ["password"]
+keep = ["example.org"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/TheArtOfHttpScripting.md"
+line = 7
+sha256 = "ade8d5d633e68b86"
+made_up = true
+swap = [
+    { from = "user:password@", to = "user:Pel%40ican%3A9@" },
+]
+secrets = ["Pel%40ican%3A9"]
+keep = ["example.org"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "wpt-url"
+file = "url/resources/urltestdata.json"
+line = 19
+sha256 = "fd66eb4e0fc49ccc"
+secrets = ["pass"]
+keep = ["foo:21/bar;par?b#c"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/s3/presign.rst"
+line = 1
+sha256 = "3fd5de3d802fb215"
+secrets = ["AKIAEXAMPLE123456789", "EXAMPLE1234494d5fba3fed607f98018e1dfc62e2529ae96d844123456"]
+keep = ["amzn-s3-demo-bucket", "X-Amz-Expires=3600"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/s3/presign.rst"
+line = 2
+sha256 = "17277ac94e5ad954"
+made_up = true
+swap = [
+    { from = "X-Amz-Signature=", to = "x-goog-signature=" },
+]
+secrets = ["AKIAEXAMPLE123456789", "EXAMPLE1234494d5fba3fed607f98018e1dfc62e2529ae96d844123456"]
+keep = ["X-Amz-Expires=604800"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/iam/update-login-profile.rst"
+line = 1
+sha256 = "7485c79ea201583a"
+secrets = ["<password>"]
+keep = ["aws iam update-login-profile", "Bob"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "otel-log-goldens"
+file = "extension/encoding/azureencodingextension/internal/unmarshaler/logs/testdata/storage/storage-read-log_expected.yaml"
+line = 104
+sha256 = "72145baaf0ae0b31"
+secrets = ["RANDOMSIG"]
+keep = ["&sktid=abcdef12-3456-7890-abcd-ef1234567890"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/cmdline-opts/oauth2-bearer.md"
+line = 1
+sha256 = "c6c7668f79ea669b"
+secrets = ["mF_9.B5f-4.1JqM"]
+keep = ["$URL"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/MANUAL.md"
+line = 12
+sha256 = "7a39401dc072f6bd"
+secrets = ["private_key_password"]
+keep = ["~/.ssh/id_rsa"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/http_headers--google-com.out"
+line = 25
+sha256 = "168a1cbfd706878a"
+secrets = ["Ae3NU9OU79owVo5-35hp-3J9oKndh-rfsAa-zY1qEjSYgasatkOvi9Cc_P8"]
+keep = ["Set-Cookie:"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "jc"
+file = "tests/fixtures/generic/curl_head--ILvs-example-com.out"
+line = 63
+sha256 = "fcf0ffbd33e5e468"
+secrets = ["Ae3NU9Oy-3rzqylRQBgIaeX68Gx3KlkSE8tsoeXZ7xlP6SZ91VmyvVn4vw"]
+keep = ["Set-Cookie:"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "coreruleset"
+file = "tests/regression/tests/REQUEST-921-PROTOCOL-ATTACK/921250.yaml"
+line = 52
+sha256 = "b204bbf97e7ba5af"
+secrets = ["MyVersion=1", "secret"]
+keep = ["Cookie:"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "coreruleset"
+file = "tests/regression/tests/REQUEST-921-PROTOCOL-ATTACK/921250.yaml"
+line = 36
+sha256 = "bd5304924f70014d"
+secrets = ["deadbeef", "PHPSESSID=secret", "qaz"]
+keep = ["Cookie:"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "coreruleset"
+file = "tests/regression/tests/REQUEST-921-PROTOCOL-ATTACK/921250.yaml"
+line = 18
+sha256 = "d30753f25be90a18"
+secrets = ["deadbeef", "PHPSESSID=secret", "qaz"]
+keep = ["Cookie:"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "kubernetes-website"
+file = "content/en/docs/tasks/run-application/run-single-instance-stateful-application.md"
+line = 1
+sha256 = "526a0e3a74ff8d0d"
+secrets = ["password"]
+keep = ["mysql -h mysql", "--image=mysql:9"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "docker-docs"
+file = "mysql/content.md"
+line = 2
+sha256 = "cfc1d15446c4b1d8"
+made_up = true
+swap = [
+    { from = "-uexample-user -p", to = "-uexample-user -p'Pelican;4 blue'" },
+]
+secrets = ["Pelican;4 blue"]
+keep = ["-uexample-user", "some-network"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "docker-docs"
+file = "mysql/content.md"
+line = 3
+sha256 = "59f0f7fbe5f74b23"
+made_up = true
+swap = [
+    { from = "-user -p", to = "-user --password=-Pelican5" },
+]
+secrets = ["-Pelican5"]
+keep = ["some.mysql.host"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "sql-docs"
+file = "docs/linux/configure/mssql-conf.md"
+line = 1
+sha256 = "775abbbe01b72ef6"
+made_up = true
+swap = [{ from = "-P test", to = "-P Pelican9" }]
+secrets = ["Pelican9"]
+keep = ["-S localhost"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "sql-docs"
+file = "docs/linux/configure/mssql-conf.md"
+line = 1
+sha256 = "775abbbe01b72ef6"
+made_up = true
+swap = [
+    { from = "-P test", to = "-P Pelican3" },
+    { from = "<new_tcp_port>", to = "1433" },
+]
+secrets = ["Pelican3"]
+keep = ["-S localhost"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "sql-docs"
+file = "docs/tools/sqlcmd/sqlcmd-utility.md"
+line = 1
+sha256 = "d56446be8c03340d"
+made_up = true
+swap = [
+    { from = "<oldpassword>", to = "Pelican#6" },
+    { from = "<newpassword>", to = "Pelican=7" },
+]
+secrets = ["Pelican#6", "Pelican=7"]
+keep = ["someuser"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "sql-docs"
+file = "docs/tools/sqlcmd/sqlcmd-utility.md"
+line = 2
+sha256 = "a01e504dae4e7e8d"
+made_up = true
+swap = [
+    { from = "<oldpassword>", to = "Pelican#6" },
+    { from = "<newpassword>", to = '"Pelican 8"' },
+]
+secrets = ["Pelican#6", "Pelican 8"]
+keep = ["someuser"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "powershell-docs"
+file = "reference/7.4/Microsoft.PowerShell.Security/ConvertTo-SecureString.md"
+line = 10
+sha256 = "d9465aa0eb79c4db"
+secrets = ["P@ssW0rD!"]
+keep = ["$Secure_String_Pwd", "-AsPlainText -Force"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1552.004/T1552.004.yaml"
+line = 9
+sha256 = "9ff1f14074619c6f"
+secrets = ["AtomicRedTeam"]
+keep = ["$mypwd", "-Force -AsPlainText"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1098/T1098.yaml"
+line = 26
+sha256 = "d411f52a2fd320df"
+made_up = true
+swap = [
+    { from = "#{new_password}", to = "Pelican, 9" },
+]
+secrets = ["Pelican, 9"]
+keep = ["$env:USERNAME", "-AsPlainText -Force"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1136.002/T1136.002.yaml"
+line = 6
+sha256 = "e599505e690465e2"
+made_up = true
+swap = [
+    { from = "#{password}", to = 'Pelican"10' },
+]
+secrets = ['Pelican"10']
+keep = ["-AsPlainText -Force"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1531/T1531.yaml"
+line = 13
+sha256 = "8c1e5b37b0acef33"
+made_up = true
+swap = [
+    { from = "#{super_pass}", to = "'Pelican&11'" },
+]
+secrets = ["Pelican&11"]
+keep = ["-AsPlainText -Force"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "powershell-docs"
+file = "reference/7.4/Microsoft.PowerShell.Security/ConvertTo-SecureString.md"
+line = 8
+sha256 = "c3eaf5842220b873"
+made_up = true
+swap = [
+    { from = "Get-Content Encrypted.txt", to = '"Pelican-piped"' },
+    { from = "-Key (1..16)", to = "-AsPlainText -Force" },
+]
+secrets = ["Pelican-piped"]
+keep = ["-AsPlainText -Force"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/redshift/create-cluster.rst"
+line = 1
+sha256 = "b3fd30ec7609357b"
+secrets = ["TopSecret1"]
+keep = ["adminuser", "mycluster"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/rds/create-db-instance.rst"
+line = 1
+sha256 = "ce56bfbad0a4c643"
+secrets = ["secret99"]
+keep = ["test-mysql-instance", "--allocated-storage 20"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/ds/reset-user-password.rst"
+line = 1
+sha256 = "ade5a20d9e6e5949"
+made_up = true
+swap = [
+    { from = "'password'", to = "'Pelican nine 4'" },
+]
+secrets = ["Pelican nine 4"]
+keep = ["d-1234567890", "john.doe"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/cognito-idp/sign-up.rst"
+line = 1
+sha256 = "9831e0f9ea246452"
+secrets = ["PASSWORD"]
+keep = ["3n4b5urk1ft4fl3mg5e62d9ado", "Jane"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1078.003/T1078.003.yaml"
+line = 7
+sha256 = "873ca53e286ee2b2"
+secrets = ["!pass123!"]
+keep = ["art-tester", "-admin"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1110.003/T1110.003.yaml"
+line = 15
+sha256 = "af8affa6e6de117e"
+secrets = ["Spring2017"]
+keep = ["Invoke-DomainPasswordSpray", "-Force"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1560.001/T1560.001.yaml"
+line = 7
+sha256 = "e7a69f52c10a9440"
+made_up = true
+swap = [
+    { from = "#{encryption_password}", to = 'Pelican\12' },
+]
+secrets = ['Pelican\12']
+keep = ["zip", "./*"]
+
+[[row]]
+promise = 4
+call = "scrub_xml"
+source = "attack-data"
+file = "datasets/attack_techniques/T1059.001/soaphound/sysmon_soaphound.log"
+line = 1
+sha256 = "e0d2cacb591d4e6d"
+secrets = ["P@ssword1"]
+keep = ["ATTACKRANGE.LOCAL", "10.0.1.14", "--buildcache"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1564/T1564.yaml"
+line = 1
+sha256 = "9bb2c7dcdf5bbced"
+on = ["windows-net-user-password"]
+secrets = ["ATOMIC123!"]
+keep = ["net user $", "/add /active:yes"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1136.001/T1136.001.yaml"
+line = 3
+sha256 = "aa425e5d37584df6"
+on = ["windows-net-user-password"]
+made_up = true
+swap = [
+    { from = "#{username}", to = "svcback" },
+    { from = "#{password}", to = "Pelican nine 13" },
+]
+secrets = ["Pelican nine 13"]
+keep = ["svcback", "net user /add"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1136.002/T1136.002.yaml"
+line = 3
+sha256 = "0b766a1b9bbad771"
+on = ["windows-net-user-password"]
+made_up = true
+swap = [
+    { from = "#{username}", to = "svcback" },
+    { from = "#{password}", to = "-Pelican;14" },
+]
+secrets = ["-Pelican;14"]
+keep = ["svcback", "/add /domain"]
+
+[[row]]
+promise = 4
+call = "scrub_xml"
+source = "attack-data"
+file = "datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log"
+line = 7
+sha256 = "c68946a90d9ebf7f"
+on = ["windows-net-user-password"]
+secrets = ["P@ssw0rd"]
+keep = ["DefaultAccount", "win-dc-469.attackrange.local"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1021.002/T1021.002.yaml"
+line = 3
+sha256 = "f74eda924d85917f"
+on = ["windows-net-use-password"]
+made_up = true
+swap = [
+    { from = "#{computer_name}", to = "FILESRV1" },
+    { from = "#{share_name}", to = "C$" },
+    { from = "#{password}", to = "Pelican=15" },
+    { from = "#{user_name}", to = "svcback" },
+]
+secrets = ["Pelican=15"]
+keep = ["FILESRV1", "svcback"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1110.003/T1110.003.yaml"
+line = 11
+sha256 = "018bc1156ea00cfd"
+on = ["windows-net-use-password"]
+made_up = true
+swap = [
+    { from = '"#{password}" 1>NUL', to = '"Pelican 16" 1>NUL' },
+    { from = " && @echo [*] %n:#{password}", to = "" },
+]
+secrets = ["Pelican 16"]
+keep = ['%temp%\users.txt']
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "logtriage"
+file = "samples/nginx-error/benign/nginx_error_normal.log"
+line = 6
+sha256 = "4cd875cd92909b14"
+made_up = true
+swap = [
+    { from = 'user "editor": password mismatch', to = "Illegal header value b'Bearer Pelican-in-refused\\n'" },
+]
+secrets = ["Pelican-in-refused"]
+keep = ["192.0.2.44", "shop.example.com"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = "using AKIA{+}ZQ3DNVKXW5TRE7YM" },
+]
+secrets = ["AKIA{+}ZQ3DNVKXW5TRE7YM"]
+keep = ["web-01", "sshd[1234]"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = "using ghp_{+}Vb7Kd2Rq9Tz4Xm1Lc8Wn5Yp3Hs6Jf0Gt2Aeu" },
+]
+secrets = ["ghp_{+}Vb7Kd2Rq9Tz4Xm1Lc8Wn5Yp3Hs6Jf0Gt2Aeu"]
+keep = ["web-01"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = "using xoxb-{+}730191371820-7481920364512-Vb7Kd2Rq9Tz4Xm1Lc8Wn5Yp3" },
+]
+secrets = ["xoxb-{+}730191371820-7481920364512-Vb7Kd2Rq9Tz4Xm1Lc8Wn5Yp3"]
+keep = ["web-01"]
+
+[[row]]
+promise = 5
+call = "scrub_json"
+source = "logtriage"
+file = "samples/okta/benign/okta_normal_logins.json"
+line = 2
+sha256 = "6cc67ca7f7e31228"
+made_up = true
+swap = [
+    { from = '"domain":"aws.com"}},', to = '"domain":"aws.com"}}' },
+]
+secrets = ["alice@corp.com"]
+keep = ["203.0.113.42", "Seattle", "Alice Smith"]
+
+[[row]]
+promise = 5
+call = "scrub_json"
+source = "logtriage"
+file = "samples/ecs/benign/ecs_normal.json"
+line = 2
+sha256 = "74c013a6061d5f41"
+secrets = ["alice@corp.com"]
+keep = ["DESKTOP-ALICE", "203.0.113.10"]
+
+[[row]]
+promise = 5
+call = "scrub_json"
+source = "logtriage"
+file = "samples/slack-audit/benign/slack_audit_normal.json"
+line = 1
+sha256 = "f82106f8c711cd1c"
+secrets = ["alice@example.com"]
+keep = ["Alice Chen", "W1234567A"]
+
+[[row]]
+promise = 5
+call = "fields"
+chain = "syslog > leef"
+source = "logtriage"
+file = "samples/leef/malicious/leef_attack_events.log"
+line = 3
+sha256 = "436c6769b63ad2a4"
+secrets = ["ceo@corp.com"]
+keep = ["login.microsoft.com", "198.51.100.8"]
+
+[[row]]
+promise = 5
+call = "fields"
+chain = "kv"
+source = "logtriage"
+file = "samples/fortigate/benign/fortigate_normal.log"
+line = 3
+sha256 = "46709352c1f35570"
+secrets = ["alice@corp.com"]
+keep = ["FG600D3916802462", "203.0.113.50"]
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/cef/malicious/cef_firewall_attack.log"
+line = 4
+sha256 = "2a3e192c278b31a0"
+secrets = ["admin@corp.com"]
+keep = ["198.51.100.16", "PA-FW-01"]
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/generic-csv/benign/generic_signups_normal.csv"
+line = 2
+sha256 = "2b43f27640b501b0"
+secrets = ["s.dubois@example.org"]
+keep = ["2026-10-12 09:02:00.5219247"]
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/panos/benign/panos_normal_traffic.log"
+line = 3
+sha256 = "749a39f68753f0d2"
+secrets = ["alice@corp.com"]
+keep = ["GlobalProtect", "007200001111"]
+
+[[row]]
+promise = 5
+call = "scrub_json"
+source = "logtriage"
+file = "samples/traefik/benign/traefik_normal.json"
+line = 1
+sha256 = "20e46c38ab53ee8d"
+made_up = true
+swap = [
+    { from = '"RequestPath":"/api/v1/dashboard"', to = '"RequestPath":"/api/v1/users?email=alice%40corp.example&page=2"' },
+]
+secrets = ["alice%40corp.example"]
+keep = ["203.0.113.10", "TLS_AES_128_GCM_SHA256", "/api/v1/users"]
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/traefik/benign/traefik_normal.json"
+line = 1
+sha256 = "20e46c38ab53ee8d"
+made_up = true
+swap = [
+    { from = '"RequestPath":"/api/v1/dashboard"', to = '"RequestPath":"/invite/bob.smith%40corp.example/accept"' },
+]
+secrets = ["bob.smith%40corp.example"]
+keep = ["api-service@docker", "TLS_AES_128_GCM_SHA256"]
+
+[[row]]
+promise = 5
+call = "scrub_json"
+source = "logtriage"
+file = "samples/traefik/benign/traefik_normal.json"
+line = 1
+sha256 = "20e46c38ab53ee8d"
+made_up = true
+swap = [
+    { from = '"msg":""', to = '"msg":"receipt for 4111 1111 1111 1111"' },
+]
+secrets = ["4111 1111 1111 1111"]
+keep = ["203.0.113.10", "receipt"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "own-syslog"
+file = "3164/system.log"
+line = 47
+sha256 = "ebfe699fa2243275"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "own-syslog"
+file = "3164/system.log"
+line = 48
+sha256 = "f3613bce25bfb7cc"
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = "refund to card 5555555555554444" },
+]
+secrets = ["5555555555554444"]
+keep = ["web-01", "refund"]
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = "refund to 3782 822463 10005" },
+]
+secrets = ["3782 822463 10005"]
+keep = ["web-01", "refund"]
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = "payout to GB82 WEST 1234 5698 7654 32" },
+]
+secrets = ["GB82 WEST 1234 5698 7654 32"]
+keep = ["web-01", "payout"]
+
+[[row]]
+promise = 5
+call = "scrub_json"
+source = "logtriage"
+file = "samples/traefik/benign/traefik_normal.json"
+line = 1
+sha256 = "20e46c38ab53ee8d"
+made_up = true
+swap = [
+    { from = '"msg":""', to = '"msg":"payout DE89370400440532013000 sent"' },
+]
+secrets = ["DE89370400440532013000"]
+keep = ["payout", "203.0.113.10"]
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = "callback to +61 491 570 006" },
+]
+secrets = ["+61 491 570 006"]
+keep = ["web-01", "callback"]
+
+[[row]]
+promise = 5
+call = "scrub_json"
+source = "logtriage"
+file = "samples/traefik/benign/traefik_normal.json"
+line = 1
+sha256 = "20e46c38ab53ee8d"
+made_up = true
+swap = [
+    { from = '"msg":""', to = '"msg":"callback to +1 415-555-0132"' },
+]
+secrets = ["+1 415-555-0132"]
+keep = ["callback", "203.0.113.10"]
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+on = ["au"]
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = "lodged TFN: 123 456 782" },
+]
+secrets = ["123 456 782"]
+keep = ["web-01", "lodged"]
+
+[[row]]
+promise = 5
+call = "scrub_json"
+source = "logtriage"
+file = "samples/traefik/benign/traefik_normal.json"
+line = 1
+sha256 = "20e46c38ab53ee8d"
+on = ["au"]
+made_up = true
+swap = [
+    { from = '"msg":""', to = '"msg":"Customer ABN 51824753556 invoice"' },
+]
+secrets = ["51824753556"]
+keep = ["invoice", "203.0.113.10"]
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+on = ["au"]
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = "Medicare card 2428 77813 2" },
+]
+secrets = ["2428 77813 2"]
+keep = ["web-01"]
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+on = ["au"]
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = "Australian Company Number 004 085 616" },
+]
+secrets = ["004 085 616"]
+keep = ["web-01"]
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/ecs/register-task-definition.rst"
+line = 1
+sha256 = "437e79f7a21675e4"
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/ecs/register-task-definition.rst"
+line = 2
+sha256 = "daad99d1c8670b38"
+
+[[row]]
+promise = 1
+call = "scrub_xml"
+source = "attack-data"
+file = "datasets/attack_techniques/T1003.001/atomic_red_team/windows-sysmon.log"
+line = 7
+sha256 = "c79c993b74c53e62"
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "logtriage"
+file = "samples/cloudflare/malicious/cloudflare_waf_attack.json"
+line = 1
+sha256 = "028b31223216fde7"
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "logtriage"
+file = "samples/ecs/malicious/ecs_attack.json"
+line = 3
+sha256 = "31ff91beaafc72ff"
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "logtriage"
+file = "samples/traefik/benign/traefik_normal.json"
+line = 1
+sha256 = "20e46c38ab53ee8d"
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "logtriage"
+file = "samples/traefik/malicious/traefik_attack.json"
+line = 1
+sha256 = "acd7485e9e6bbf7d"
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "logtriage"
+file = "samples/suricata/benign/suricata_normal_traffic.json"
+line = 1
+sha256 = "4d144145006d6eb5"
+
+[[row]]
+promise = 1
+call = "scrub_json"
+source = "logtriage"
+file = "samples/suricata/malicious/suricata_port_scan.json"
+line = 1
+sha256 = "538e7cbcb6d88839"
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/core/core_unescaping_json.log"
+line = 1
+sha256 = "779af6671d37cdc1"
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/core/core_unescaping_text.log"
+line = 1
+sha256 = "a371958ed1b1c45e"
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_json.log"
+line = 1
+sha256 = "b575801f2e5eb097"
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/annotations-parser/annotations-parser_json-with-time_invalid-json-1.log"
+line = 1
+sha256 = "391557f1d110c7f5"
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "fluent-bit-kubernetes"
+file = "tests/runtime/data/kubernetes/log/options/options_merge-log-trim-enabled_json.log"
+line = 1
+sha256 = "6d0dced182add37e"
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/docker-logs/docker-logs.log"
+line = 1
+sha256 = "ba6bc38aec34726a"
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "crowdsec-hub"
+file = ".tests/docker-logs/docker-logs.log"
+line = 2
+sha256 = "70a88db99efa00b3"
+
+[[row]]
+promise = 2
+call = "scrub_json"
+source = "aws-cli-examples"
+file = "awscli/examples/sts/decode-authorization-message.rst"
+line = 1
+sha256 = "ca57f78bc66dd80b"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 10
+sha256 = "97fa5507946499bb"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 19
+sha256 = "75e9ea68876a87ea"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/malicious/authlog_brute_force.log"
+line = 1
+sha256 = "1473297271f0b3ff"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/apache-error/benign/apache_error_normal.log"
+line = 6
+sha256 = "17ec7f33db787e1d"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/apache-error/malicious/apache_error_attack.log"
+line = 6
+sha256 = "a6ce87bd07afa487"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/apache-error/malicious/apache_error_attack.log"
+line = 12
+sha256 = "d34374740c87bfc7"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/nginx-error/benign/nginx_error_normal.log"
+line = 6
+sha256 = "4cd875cd92909b14"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/postgresql/malicious/postgresql_attack.csv"
+line = 1
+sha256 = "422c6bb82fdc680b"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/mysql/malicious/mysql_attack.log"
+line = 9
+sha256 = "8bf2573502b90c4e"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/mysql/benign/mysql_normal.log"
+line = 14
+sha256 = "d66b0edff11f9423"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auditd/benign/auditd_normal.log"
+line = 7
+sha256 = "31f9d2bf7ce21293"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auditd/malicious/auditd_ssh_bruteforce.log"
+line = 17
+sha256 = "6fe00628c1567f71"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "zeek-baselines"
+file = "testing/btest/Baseline/scripts.base.protocols.mysql.auth/mysql.log"
+line = 10
+sha256 = "5d13ee168c09c4ef"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "zeek-baselines"
+file = "testing/btest/Baseline/scripts.base.protocols.mysql.auth/mysql.log"
+line = 11
+sha256 = "589f3a259f96b418"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "crowdsec-hub"
+file = ".tests/adguardhome-bf/adguardhome-bf.log"
+line = 1
+sha256 = "c473df2e8543a35c"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/azure-ad-signin/malicious/azure_brute_force.json"
+line = 17
+sha256 = "048e7fbdf0fe9ba8"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "own-syslog"
+file = "3164/postfix.log"
+line = 76
+sha256 = "715cf2941233b310"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/iis/malicious/iis_attack.log"
+line = 6
+sha256 = "b1106880f55277e7"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/leef/benign/leef_normal_events.log"
+line = 2
+sha256 = "dc3a19c8e9c43ed9"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/leef/malicious/leef_attack_events.log"
+line = 2
+sha256 = "6f51de73ed211637"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1531/T1531.yaml"
+line = 1
+sha256 = "42e261208592feac"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1531/T1531.yaml"
+line = 2
+sha256 = "e5e37ed888093d7d"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1560.001/T1560.001.yaml"
+line = 1
+sha256 = "d00de27d53806e58"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1531/T1531.yaml"
+line = 4
+sha256 = "3467f4b65c2c663f"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "valkey-conf"
+file = "valkey.conf"
+line = 21
+sha256 = "c69980c59f6bb533"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/haproxy/benign/haproxy_normal.log"
+line = 1
+sha256 = "b7761ac141a5c7df"
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/juniper-srx/malicious/juniper_srx_attack.log"
+line = 1
+sha256 = "50b345c82a6cbf2b"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "docker-docs"
+file = "mysql/content.md"
+line = 3
+sha256 = "59f0f7fbe5f74b23"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "docker-docs"
+file = "postgres/content.md"
+line = 2
+sha256 = "be81fdbfeee0c120"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "docker-docs"
+file = "postgres/content.md"
+line = 11
+sha256 = "4c4661398294e6c1"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "docker-docs"
+file = "mongo/content.md"
+line = 2
+sha256 = "f862d3ac28012099"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "aws-cli-examples"
+file = "awscli/examples/rds/create-db-instance.rst"
+line = 2
+sha256 = "19915667ac7be848"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "postgres-operator-docs"
+file = "docs/user.md"
+line = 4
+sha256 = "92c88e52b648ba07"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "powershell-docs"
+file = "reference/7.4/Microsoft.PowerShell.Security/ConvertTo-SecureString.md"
+line = 1
+sha256 = "a9429129720a6fe1"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "powershell-docs"
+file = "reference/7.4/Microsoft.PowerShell.Security/ConvertTo-SecureString.md"
+line = 3
+sha256 = "a310c018fba86012"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "powershell-docs"
+file = "reference/7.4/Microsoft.PowerShell.Security/ConvertTo-SecureString.md"
+line = 8
+sha256 = "c3eaf5842220b873"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "powershell-docs"
+file = "reference/7.4/Microsoft.PowerShell.Security/Get-Credential.md"
+line = 1
+sha256 = "82e024843a1e18fc"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "powershell-docs"
+file = "reference/7.4/Microsoft.PowerShell.Security/Get-Credential.md"
+line = 2
+sha256 = "81d2077dc34e4251"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/MANUAL.md"
+line = 67
+sha256 = "f1462e5dcd955c25"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/MANUAL.md"
+line = 79
+sha256 = "6e737bb8771851c4"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "curl-docs"
+file = "docs/TheArtOfHttpScripting.md"
+line = 24
+sha256 = "d710ec6edd325eef"
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/postgresql/benign/postgresql_normal.csv"
+line = 1
+sha256 = "ea8df50d8f0b77f6"
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/fortigate/benign/fortigate_normal.log"
+line = 1
+sha256 = "e56f8f811090ebf5"
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1078.003/T1078.003.yaml"
+line = 3
+sha256 = "19f011340ff30113"
+on = ["windows-net-user-password"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1078.003/T1078.003.yaml"
+line = 5
+sha256 = "be5fc44a61b74b85"
+on = ["windows-net-user-password"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1136.001/T1136.001.yaml"
+line = 4
+sha256 = "2ffbd184dbaf4e47"
+on = ["windows-net-user-password"]
+
+[[row]]
+promise = 4
+call = "scrub_text"
+source = "atomic-red-team"
+file = "atomics/T1136.002/T1136.002.yaml"
+line = 4
+sha256 = "64c07c362b15f39e"
+on = ["windows-net-user-password"]
+
+[[row]]
+promise = 1
+call = "scrub_xml"
+source = "attack-data"
+file = "datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log"
+line = 1
+sha256 = "aacb2f3cde0a3652"
+
+[[row]]
+promise = 5
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+on = ["au"]
+
+[[row]]
+promise = 5
+call = "scrub_json"
+source = "logtriage"
+file = "samples/traefik/benign/traefik_normal.json"
+line = 1
+sha256 = "20e46c38ab53ee8d"
+on = ["au"]
+made_up = true
+swap = [
+    { from = '"msg":""', to = '"msg":"Reference number 2428778132, 53 004 085 616 and 4111111111111111"' },
+]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = 'stderr="user=deploy\naccess_key=Kestrel100\naccess_key_id=Kestrel101\naccount_key=Kestrel102\napi-key=Kestrel103\napi_key=Kestrel104\nauth=Kestrel105\nazure_key=Kestrel106\ncard_code=Kestrel107\ncard_number=Kestrel108\ncert=Kestrel109\nclient_key=Kestrel110\nconnection_string=Kestrel111\ncredit_card=Kestrel112\ncreds=Kestrel113\ncsc=Kestrel114\ncsrf=Kestrel115\ncvc=Kestrel116\ncvc2=Kestrel117\ncvv=Kestrel118\ncvv2=Kestrel119\nemail=Kestrel120\nencryption_key=Kestrel121\ngcp_key=Kestrel122\nheader_value=Kestrel123\nheaders_value=Kestrel124\nhmac_key=Kestrel125\nintegration_key=Kestrel126\njaas_config=Kestrel127\njwt_key=Kestrel128\nlaravel_session=Kestrel129\nlicence_key=Kestrel130\nlicense_key=Kestrel131\nmaster_key=Kestrel132\notp=Kestrel133\npass=Kestrel134\nphone=Kestrel135\npin=Kestrel136\nprivate_key=Kestrel137\npw=Kestrel138\npwd=Kestrel139\nrecovery_code=Kestrel140\nsasl_key=Kestrel141\nsecret_key=Kestrel142\nsecurity_code=Kestrel143\nsession_id=Kestrel144\nsession_key=Kestrel145\nshared_key=Kestrel146\nsigning_key=Kestrel147\nssh_key=Kestrel148\nssl_key=Kestrel149\nssn=Kestrel150\ntls_key=Kestrel151\ntoken=Kestrel152\nx-csrftoken=Kestrel153\nx-functions-key=Kestrel154"' },
+]
+secrets = ["Kestrel100", "Kestrel101", "Kestrel102", "Kestrel103", "Kestrel104", "Kestrel105", "Kestrel106", "Kestrel107", "Kestrel108", "Kestrel109", "Kestrel110", "Kestrel111", "Kestrel112", "Kestrel113", "Kestrel114", "Kestrel115", "Kestrel116", "Kestrel117", "Kestrel118", "Kestrel119", "Kestrel120", "Kestrel121", "Kestrel122", "Kestrel123", "Kestrel124", "Kestrel125", "Kestrel126", "Kestrel127", "Kestrel128", "Kestrel129", "Kestrel130", "Kestrel131", "Kestrel132", "Kestrel133", "Kestrel134", "Kestrel135", "Kestrel136", "Kestrel137", "Kestrel138", "Kestrel139", "Kestrel140", "Kestrel141", "Kestrel142", "Kestrel143", "Kestrel144", "Kestrel145", "Kestrel146", "Kestrel147", "Kestrel148", "Kestrel149", "Kestrel150", "Kestrel151", "Kestrel152", "Kestrel153", "Kestrel154"]
+keep = ["web-01", "user=deploy"]
+
+[[row]]
+promise = 3
+call = "scrub_text"
+source = "logtriage"
+file = "samples/auth-log/benign/authlog_normal.log"
+line = 2
+sha256 = "f787025973b80765"
+made_up = true
+swap = [
+    { from = "session opened for user deploy", to = 'stderr="user=deploy\\taccess_key: Kestrel300 \\taccess_key_id: Kestrel301 \\taccount_key: Kestrel302 \\tapi-key: Kestrel303 \\tapi_key: Kestrel304 \\tauth: Kestrel305 \\tazure_key: Kestrel306 \\tcard_code: Kestrel307 \\tcard_number: Kestrel308 \\tcert: Kestrel309 \\tclient_key: Kestrel310 \\tconnection_string: Kestrel311 \\tcredit_card: Kestrel312 \\tcreds: Kestrel313 \\tcsc: Kestrel314 \\tcsrf: Kestrel315 \\tcvc: Kestrel316 \\tcvc2: Kestrel317 \\tcvv: Kestrel318 \\tcvv2: Kestrel319 \\temail: Kestrel320 \\tencryption_key: Kestrel321 \\tgcp_key: Kestrel322 \\theader_value: Kestrel323 \\theaders_value: Kestrel324 \\thmac_key: Kestrel325 \\tintegration_key: Kestrel326 \\tjaas_config: Kestrel327 \\tjwt_key: Kestrel328 \\tlaravel_session: Kestrel329 \\tlicence_key: Kestrel330 \\tlicense_key: Kestrel331 \\tmaster_key: Kestrel332 \\totp: Kestrel333 \\tpass: Kestrel334 \\tphone: Kestrel335 \\tpin: Kestrel336 \\tprivate_key: Kestrel337 \\tpw: Kestrel338 \\tpwd: Kestrel339 \\trecovery_code: Kestrel340 \\tsasl_key: Kestrel341 \\tsecret_key: Kestrel342 \\tsecurity_code: Kestrel343 \\tsession_id: Kestrel344 \\tsession_key: Kestrel345 \\tshared_key: Kestrel346 \\tsigning_key: Kestrel347 \\tssh_key: Kestrel348 \\tssl_key: Kestrel349 \\tssn: Kestrel350 \\ttls_key: Kestrel351 \\ttoken: Kestrel352 \\tx-csrftoken: Kestrel353 \\tx-functions-key: Kestrel354"' },
+]
+secrets = ["Kestrel300", "Kestrel301", "Kestrel302", "Kestrel303", "Kestrel304", "Kestrel305", "Kestrel306", "Kestrel307", "Kestrel308", "Kestrel309", "Kestrel310", "Kestrel311", "Kestrel312", "Kestrel313", "Kestrel314", "Kestrel315", "Kestrel316", "Kestrel317", "Kestrel318", "Kestrel319", "Kestrel320", "Kestrel321", "Kestrel322", "Kestrel323", "Kestrel324", "Kestrel325", "Kestrel326", "Kestrel327", "Kestrel328", "Kestrel329", "Kestrel330", "Kestrel331", "Kestrel332", "Kestrel333", "Kestrel334", "Kestrel335", "Kestrel336", "Kestrel337", "Kestrel338", "Kestrel339", "Kestrel340", "Kestrel341", "Kestrel342", "Kestrel343", "Kestrel344", "Kestrel345", "Kestrel346", "Kestrel347", "Kestrel348", "Kestrel349", "Kestrel350", "Kestrel351", "Kestrel352", "Kestrel353", "Kestrel354"]
+keep = ["web-01", "user=deploy"]

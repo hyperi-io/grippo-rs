@@ -24,7 +24,8 @@
 
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::measurement::WallTime;
+use criterion::{BenchmarkGroup, Criterion, criterion_group, criterion_main};
 use grippo::__private::ByteClass;
 
 /// ASCII bytes that aren't whitespace.
@@ -40,6 +41,7 @@ const NOTSPACE: u128 = {
     bits
 };
 
+// The access line is after Apache's example: <https://httpd.apache.org/docs/2.4/logs.html>.
 const LINE: &[u8] = br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif?session=8f14e45fceea167a5a36dedd4bea2543 HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#;
 
 fn bits(set: u128, h: &[u8]) -> usize {
@@ -50,6 +52,18 @@ fn bits(set: u128, h: &[u8]) -> usize {
 
 fn table(members: &[bool; 256], h: &[u8]) -> usize {
     h.iter().take_while(|&&b| members[usize::from(b)]).count()
+}
+
+/// Times `run` over the tokens of [`LINE`] at `starts`, whose runs sum to `total`.
+fn line_arm(
+    g: &mut BenchmarkGroup<'_, WallTime>,
+    name: &str,
+    (starts, total): (&[usize], usize),
+    run: impl Fn(&[u8]) -> usize,
+) {
+    let sum = || -> usize { starts.iter().map(|&s| run(black_box(&LINE[s..]))).sum() };
+    assert_eq!(sum(), total, "{name}");
+    g.bench_function(name, |b| b.iter(sum));
 }
 
 fn bench(c: &mut Criterion) {
@@ -97,36 +111,10 @@ fn bench(c: &mut Criterion) {
         .collect();
     let total: usize = starts.iter().map(|&s| bits(NOTSPACE, &LINE[s..])).sum();
     let mut g = c.benchmark_group("class_run/line");
-    g.bench_function("bits", |b| {
-        b.iter(|| {
-            let sum: usize = starts
-                .iter()
-                .map(|&s| bits(black_box(NOTSPACE), black_box(&LINE[s..])))
-                .sum();
-            assert_eq!(sum, total);
-            sum
-        });
-    });
-    g.bench_function("table", |b| {
-        b.iter(|| {
-            let sum: usize = starts
-                .iter()
-                .map(|&s| table(black_box(&members), black_box(&LINE[s..])))
-                .sum();
-            assert_eq!(sum, total);
-            sum
-        });
-    });
-    g.bench_function("kernel", |b| {
-        b.iter(|| {
-            let sum: usize = starts
-                .iter()
-                .map(|&s| black_box(&class).run(black_box(&LINE[s..])))
-                .sum();
-            assert_eq!(sum, total);
-            sum
-        });
-    });
+    let tokens = (starts.as_slice(), total);
+    line_arm(&mut g, "bits", tokens, |h| bits(black_box(NOTSPACE), h));
+    line_arm(&mut g, "table", tokens, |h| table(black_box(&members), h));
+    line_arm(&mut g, "kernel", tokens, |h| black_box(&class).run(h));
     g.finish();
 }
 

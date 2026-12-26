@@ -9,8 +9,6 @@
 //! `grippo.uri`: RFC 3986's split, percent-decoding, the Java reading and the
 //! WHATWG reading.
 
-use std::borrow::Cow;
-
 use grippo::uri::java::{self, JavaParts, Reading};
 use grippo::uri::percent::{self, BadEscape, Mode, PercentError as RustPercentError, Plus, Utf8};
 use grippo::uri::whatwg::WhatwgUri as RustWhatwg;
@@ -20,7 +18,9 @@ use pyo3::{
     Bound, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
 };
 
-use super::{PercentError, choice, row};
+use super::PercentError;
+use super::line::or_same;
+use crate::arguments::{Row, named};
 use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::gil::detached_over;
@@ -53,11 +53,14 @@ fn split<'py>(py: Python<'py>, uri: &Bound<'py, PyString>) -> PyResult<Bound<'py
             fragment,
             ..
         } = uri::split(&text);
-        row(py, "UriRef")?.call1((scheme, user_info, host, port, path, query, fragment))
+        static URI_REF: Row = Row::new("grippo._text_types", "UriRef");
+        let fields = (scheme, user_info, host, port, path, query, fragment);
+        URI_REF.of(py, fields)
     })
 }
 
-/// The extension of `path`: the text after the last `.` of its last segment, or `None`.
+/// The extension of `path`: the text after the last `.` that follows its last `/`, or `None`
+/// where there is no `/`, no `.` after it or nothing after the `.`.
 #[pyfunction(name = "uri_extension")]
 fn extension<'py>(path: &Bound<'py, PyString>) -> PyResult<Option<String>> {
     guarded(|| Ok(uri::extension(&readable(path)?).map(str::to_owned)))
@@ -78,33 +81,27 @@ fn percent_decode<'py>(
     utf8: Option<&str>,
 ) -> PyResult<Bound<'py, PyString>> {
     guarded(|| {
-        let mut rules = match choice("mode", mode, &["form", "uri", "lenient"])? {
-            0 => Mode::FORM,
-            1 => Mode::URI,
-            _ => Mode::LENIENT,
-        };
-        if let Some(plus) = plus {
-            rules.plus = match choice("plus", plus, &["space", "literal"])? {
-                0 => Plus::Space,
-                _ => Plus::Literal,
-            };
+        let modes = [
+            ("form", Mode::FORM),
+            ("uri", Mode::URI),
+            ("lenient", Mode::LENIENT),
+        ];
+        let mut rules = named(&modes, "mode", mode)?;
+        if let Some(word) = plus {
+            let words = [("space", Plus::Space), ("literal", Plus::Literal)];
+            rules.plus = named(&words, "plus", word)?;
         }
-        if let Some(bad) = bad_escape {
-            rules.bad_escape = match choice("bad_escape", bad, &["error", "keep"])? {
-                0 => BadEscape::Error,
-                _ => BadEscape::Keep,
-            };
+        if let Some(word) = bad_escape {
+            let words = [("error", BadEscape::Error), ("keep", BadEscape::Keep)];
+            rules.bad_escape = named(&words, "bad_escape", word)?;
         }
-        if let Some(utf8) = utf8 {
-            rules.utf8 = match choice("utf8", utf8, &["error", "replace"])? {
-                0 => Utf8::Error,
-                _ => Utf8::Replace,
-            };
+        if let Some(word) = utf8 {
+            let words = [("error", Utf8::Error), ("replace", Utf8::Replace)];
+            rules.utf8 = named(&words, "utf8", word)?;
         }
         let hay = readable(text)?;
         match detached_over(py, hay.len(), || percent::decode(&hay, rules)) {
-            Ok(Cow::Borrowed(_)) => Ok(text.clone()),
-            Ok(Cow::Owned(decoded)) => Ok(PyString::new(py, &decoded)),
+            Ok(decoded) => Ok(or_same(text, &hay, &decoded)),
             Err(error) => Err(percent_error(&hay, &error)),
         }
     })
@@ -118,7 +115,7 @@ fn percent_error(text: &str, error: &RustPercentError) -> PyErr {
 fn percent_raised(text: &str, error: &RustPercentError) -> PyErr {
     match *error {
         RustPercentError::BadEscape { offset } => {
-            let at = Indices::new(text).of(offset);
+            let at = Indices::new(text.as_bytes()).of(offset);
             let message = format!("a % at index {at} has no two hex digits after it");
             PercentError::new_err((message, "bad_escape", Some(at), None::<usize>))
         }
@@ -159,20 +156,20 @@ fn java_parts<'py>(
             _ => "url",
         };
         let (path_decoded, query_decoded) = (parts.decoded_path(), parts.decoded_query());
-        row(py, "JavaParts")?
-            .call1((
-                reading,
-                scheme,
-                user_info,
-                host,
-                port,
-                path,
-                query,
-                fragment,
-                path_decoded.as_deref(),
-                query_decoded.as_deref(),
-            ))
-            .map(Some)
+        static JAVA_PARTS: Row = Row::new("grippo._text_types", "JavaParts");
+        let fields = (
+            reading,
+            scheme,
+            user_info,
+            host,
+            port,
+            path,
+            query,
+            fragment,
+            path_decoded.as_deref(),
+            query_decoded.as_deref(),
+        );
+        JAVA_PARTS.of(py, fields).map(Some)
     })
 }
 

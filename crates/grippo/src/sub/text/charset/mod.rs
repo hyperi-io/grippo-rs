@@ -83,7 +83,7 @@ pub enum TranscodeError {
         /// Where the bad sequence starts, counted over every chunk pushed.
         offset: u64,
     },
-    /// A chunk too long for its output room to be sized.
+    /// A chunk too long for its output room to be sized, or a room the allocator refused.
     #[error("a chunk too long to size its decoded output")]
     TooLarge,
     /// A chunk pushed after the one marked last, or after an error.
@@ -175,6 +175,8 @@ impl Transcoder {
             .ok_or(TranscodeError::TooLarge)?
             .max(MIN_ROOM);
             let start = out.len();
+            out.try_reserve(room)
+                .map_err(|_| TranscodeError::TooLarge)?;
             out.resize(start + room, 0);
             let step = self.step(rest, &mut out[start..], last);
             out.truncate(start + step.written);

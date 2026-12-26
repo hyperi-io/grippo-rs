@@ -9,6 +9,12 @@
 use super::*;
 use crate::sub::parser::parse::Fields;
 
+// The records are AWS's examples, edited, from the access log pages:
+// <https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html>,
+// <https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-access-logs.html>,
+// <https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/access-log-collection.html>,
+// <https://docs.aws.amazon.com/AmazonS3/latest/userguide/LogFormat.html>
+// and <https://docs.aws.amazon.com/vpc/latest/userguide/flow-logs-records-examples.html>.
 const ALB_OLD: &str = concat!(
     "https 2018-07-02T22:23:00.186641Z app/my-lb/50dc6c495c0c9188 ",
     "192.168.131.39:2817 10.0.0.1:80 0.086 0.048 0.037 200 200 0 57 ",
@@ -43,6 +49,86 @@ const S3: &str = concat!(
     "SigV4 ECDHE-RSA-AES128-SHA AuthHeader bucket1.s3.us-west-1.amazonaws.com TLSV1.2 ",
     "- Yes us-east-1 a-field-not-yet-documented",
 );
+
+/// [`S3`] with `quoted` as its request, referer and user agent.
+fn s3_with(quoted: [&str; 3]) -> String {
+    let [request, referer, agent] = quoted;
+    S3.replace("PUT /bucket1/s3-dg.pdf HTTP/1.1", request)
+        .replace("28 \"-\"", &format!("28 \"{referer}\""))
+        .replace("S3Console/0.4 (say \"hi\")", agent)
+}
+
+/// AWS writes a quote inside a request, a referer or a user agent as it is, so each ends where
+/// the columns after it start, and a line that reads two ways is refused.
+#[test]
+fn an_s3_value_keeps_the_quotes_inside_it() {
+    let p = CloudLog::aws_s3();
+    for quoted in [
+        ["GET /b HTTP/1.1", "-", "Client/1 (say \"hi\" today)"],
+        ["GET /b HTTP/1.1", "-", "a \"b\" - c \"d\""],
+        ["GET /b?q=\"x y\" HTTP/1.1", "-", "curl/7.15.1"],
+        ["GET /b?q=\"x\" 200 HTTP/1.1", "http://h/?q=\"a b\"", "\"\""],
+        ["", "", ""],
+        // A client can write the columns after a value into it.
+        [
+            "GET /b HTTP/1.1",
+            "-",
+            "curl\" - FAKEHOST SigV4 FAKE QueryString fake.example TLSv1.3 - - us-east-1 z",
+        ],
+        ["GET /b HTTP/1.1", "x\" - z", "curl"],
+        // Six words and a quote aren't the columns after a request.
+        ["GET /b?q=\"x\" a b c d e f \"y\"", "-", "curl"],
+        ["GET /b HTTP/1.1", "-", "a \"b\" c d e f g h \"i\""],
+    ] {
+        let line = s3_with(quoted);
+        let got = read(&p, &line).unwrap();
+        assert_eq!(got.len(), 27, "{line}");
+        let of = |name: &str| got.iter().find(|(n, _)| n == name).unwrap().1.clone();
+        assert_eq!(
+            ["request_uri", "referer", "user_agent"].map(of),
+            quoted.map(str::to_owned),
+            "{line}"
+        );
+        assert_eq!(of("http_status"), "200", "{line}");
+        assert_eq!(of("source_region"), "us-east-1", "{line}");
+    }
+    // A value it has none of may be a `-` with no quotes.
+    for [referer, agent] in [["-", "-"], ["-", "a \"b\" c"], ["x \"y\"", "-"]] {
+        let bare = s3_with(["GET /b HTTP/1.1", referer, agent]).replace("\"-\"", "-");
+        let got = read(&p, &bare).unwrap();
+        assert_eq!(got.len(), 27, "{bare}");
+        for (name, value) in [("referer", referer), ("user_agent", agent)] {
+            assert!(got.contains(&(name.to_owned(), value.to_owned())), "{bare}");
+        }
+    }
+    // A megabyte of quotes is read once.
+    let quotes = "\"".repeat(1 << 20);
+    assert_eq!(
+        read(&p, &s3_with(["GET /b HTTP/1.1", "-", &quotes]))
+            .unwrap()
+            .len(),
+        27
+    );
+    for (quoted, value) in [
+        (["GET /b HTTP/1.1", "x", "y\" \"z"], "\"y\" \"z\""),
+        // A client can write a status and the columns after it into a request.
+        (
+            ["GET /b\" 404 - - 0 0 0 \"-\" HTTP/1.1", "-", "curl"],
+            "\"GET",
+        ),
+        (["GET /b\" 404 - - 0 0 0 - HTTP/1.1", "-", "curl"], "\"GET"),
+        (
+            ["GET /b\" 403 - - 1 2 3 \"x HTTP/1.1", "-", "curl"],
+            "\"GET",
+        ),
+    ] {
+        let line = s3_with(quoted);
+        let Err(ParseError::Malformed { offset, .. }) = read(&p, &line) else {
+            panic!("{line}");
+        };
+        assert!(line[offset..].starts_with(value), "{line}");
+    }
+}
 
 /// The fields `p` writes for `line`, by name.
 fn read(p: &CloudLog, line: &str) -> Result<Vec<(String, String)>, ParseError> {

@@ -122,11 +122,17 @@ impl<T> Shelf<T> {
                 .find(|(d, _)| *d == dialect)
                 .map(|(_, format)| Arc::clone(format))
         };
-        let held = found(&self.0.read().unwrap_or_else(PoisonError::into_inner));
-        if let Some(format) = held {
+        let held = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(format) = found(&held) {
             return Ok(format);
         }
+        // Nothing leaves a full shelf, so a text it lacks needs no write lock.
+        let full = held.len() >= limit && !held.contains_key(text);
+        drop(held);
         let format = Arc::new(make()?);
+        if full {
+            return Ok(format);
+        }
         let mut writer = self.0.write().unwrap_or_else(PoisonError::into_inner);
         if let Some(raced) = found(&writer) {
             return Ok(raced);
@@ -142,5 +148,33 @@ impl<T> Shelf<T> {
 
     fn len(&self) -> usize {
         self.0.read().unwrap_or_else(PoisonError::into_inner).len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_shelf_keeps_each_dialect_of_a_text_it_holds() {
+        let cache = FormatCache::new(1);
+        cache.time_format(StrptimeDialect::Jiff, "%H").unwrap();
+        let ask = || cache.time_format(StrptimeDialect::PercentL, "%H").unwrap();
+        assert!(Arc::ptr_eq(&ask(), &ask()));
+    }
+
+    #[test]
+    fn a_full_shelf_takes_no_write_lock() {
+        let cache = FormatCache::new(1);
+        cache.time_format(StrptimeDialect::Jiff, "%H").unwrap();
+        let (sent, got) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let reading = cache.parse.0.read().unwrap();
+            let cache = &cache;
+            s.spawn(move || sent.send(cache.time_format(StrptimeDialect::Jiff, "%M").is_ok()));
+            let built = got.recv_timeout(std::time::Duration::from_secs(30));
+            drop(reading);
+            assert_eq!(built, Ok(true));
+        });
     }
 }

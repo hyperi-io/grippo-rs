@@ -1,0 +1,10 @@
+replication_password:
+description: Password of replication_username
+default: "ReallyStrongPassword"
+$PWord = ConvertTo-SecureString -String "#{replication_password}" -AsPlainText -Force
+password:
+description: password for cert
+default: password
+certutil.exe -p #{password} -exportPFX Root 1F3D38F280635F275BE92B87CF83E40E40458400 #{output}
+$mypwd = ConvertTo-SecureString -String "AtomicRedTeam" -Force -AsPlainText
+Get-ChildItem -Path $cert.Thumbprint | Export-PfxCertificate -FilePath #{pfx_path} -Password $mypwd

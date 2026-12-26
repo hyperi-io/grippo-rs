@@ -11,18 +11,23 @@
 //! A `#Fields:` directive names the columns of the lines after it, other `#`
 //! lines are directives that write nothing, and a record's values are split
 //! on ASCII whitespace, with `-` written as an empty field. A value in `"`
-//! may hold whitespace, and `""` inside one is a quote. The W3C framer reads
-//! its lines the same way, with the same reader.
+//! may hold whitespace, and `""` inside one is a quote. Under a `#Software:`
+//! line naming IIS, which quotes nothing, a quote is part of the value. The
+//! W3C framer reads its lines the same way, with the same reader.
 //!
 //! The names carry from one line to the next, so a reader is kept per file.
 //! [`W3c::names`] and [`W3c::with_names`] save and restore them, for a reader
-//! that picks a file up where it stopped.
+//! that picks a file up where it stopped. They don't say IIS wrote it, so a
+//! new reader of an IIS file takes its `#Software:` and `#Fields:` lines first.
+
+use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::sub::parser::parse::columns::Columns;
-use crate::sub::parser::parse::w3c::{Row, names};
+use crate::sub::core::path::needs_quotes;
+use crate::sub::parser::parse::columns::parts;
+use crate::sub::parser::parse::w3c::{Header, Row};
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint};
 
 /// A W3C reader's settings: the names to start from, as a `#Fields:` line
@@ -71,14 +76,15 @@ pub enum W3cLine {
 /// One file's reader: the names its last `#Fields:` line gave.
 #[derive(Debug, Clone, Default)]
 pub struct W3c {
-    names: Option<Vec<String>>,
-    /// `names` as field-name parts, built at the first record.
-    columns: Option<Columns>,
+    header: Header,
+    /// Its names as field-name parts, made at the first record, and empty when no name needs
+    /// quoting.
+    parts: Option<Vec<String>>,
 }
 
 impl PartialEq for W3c {
     fn eq(&self, other: &Self) -> bool {
-        self.names == other.names
+        self.header == other.header
     }
 }
 
@@ -88,34 +94,38 @@ impl W3c {
     /// A reader with no names yet.
     #[must_use]
     pub const fn new() -> Self {
+        Self::named(None)
+    }
+
+    const fn named(names: Option<Vec<String>>) -> Self {
         Self {
-            names: None,
-            columns: None,
+            header: Header {
+                names,
+                iis: false,
+                opened_by_iis: false,
+            },
+            parts: None,
         }
     }
 
-    /// A reader that goes on with names saved from an earlier one.
+    /// A reader that goes on with names saved from an earlier one. It takes
+    /// quotes as the W3C draft writes them until a header says IIS wrote the
+    /// file, so give a new reader of an IIS file its header lines instead.
     #[must_use]
     pub const fn with_names(names: Vec<String>) -> Self {
-        Self {
-            names: Some(names),
-            columns: None,
-        }
+        Self::named(Some(names))
     }
 
     /// The reader `config` describes.
     #[must_use]
     pub fn from_config(config: &W3cConfig) -> Self {
-        Self {
-            names: config.names.clone(),
-            columns: None,
-        }
+        Self::named(config.names.clone())
     }
 
     /// The names the last `#Fields:` line gave, if one has been read.
     #[must_use]
     pub fn names(&self) -> Option<&[String]> {
-        self.names.as_deref()
+        self.header.names.as_deref()
     }
 
     /// Reads one line, without its line end. A directive writes nothing, and
@@ -132,18 +142,28 @@ impl W3c {
         out: &mut dyn FieldSink<'a>,
     ) -> Result<W3cLine, W3cError> {
         if let Some(directive) = line.strip_prefix(b"#") {
-            if let Some(fields) = directive.strip_prefix(b"Fields:") {
-                self.names = Some(names(fields));
-                self.columns = None;
+            if self.header.directive(directive) {
+                self.parts = None;
             }
             return Ok(W3cLine::Directive);
         }
-        let names = self.names.as_deref().ok_or(W3cError::NoFields)?;
-        let columns = self.columns.get_or_insert_with(|| Columns::new(names));
+        let names = self.header.names.as_deref().ok_or(W3cError::NoFields)?;
+        let quoted = self.parts.get_or_insert_with(|| {
+            if names.iter().any(|name| needs_quotes(name)) {
+                parts(names.iter().map(Cow::from))
+            } else {
+                Vec::new()
+            }
+        });
+        let parts = if quoted.is_empty() { names } else { quoted };
         let mark = out.mark();
         let mut got = 0;
-        for bytes in Row::new(line) {
-            if let Some(part) = columns.part(got) {
+        let row = Row {
+            rest: line,
+            quotes: !self.header.iis,
+        };
+        for bytes in row {
+            if let Some(part) = parts.get(got) {
                 let value = FieldValue {
                     bytes,
                     hint: Hint::Text,
@@ -152,10 +172,10 @@ impl W3c {
             }
             got += 1;
         }
-        if got != columns.len() {
+        if got != names.len() {
             out.rollback(mark);
             return Err(W3cError::Columns {
-                expected: columns.len(),
+                expected: names.len(),
                 got,
             });
         }
@@ -300,6 +320,15 @@ mod tests {
         );
         let mut next = W3c::with_names(first.names().unwrap_or_default().to_vec());
         assert_eq!(read(&mut next, "2024-01-01 -").0, Ok(W3cLine::Record(2)));
+        // An IIS file's header lines say its quotes are the client's, and its names alone don't.
+        let mut iis = W3c::new();
+        for line in ["#Software: Microsoft HTTP Server API 2.0", "#Fields: a b"] {
+            read(&mut iis, line).0.unwrap();
+        }
+        let mut named = W3c::with_names(iis.names().unwrap_or_default().to_vec());
+        for (reader, value) in [(&mut iis, "\"x\""), (&mut named, "x")] {
+            assert_eq!(read(reader, "\"x\" y").1[0].1, value);
+        }
         let config = W3cConfig {
             names: first.names().map(<[String]>::to_vec),
         };

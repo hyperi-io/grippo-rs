@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::sub::core::{Classify, ErrorClass};
 
 fn records(doc: &str, cfg: &XmlConfig) -> Vec<String> {
     to_records(doc.as_bytes(), cfg)
@@ -48,24 +49,49 @@ fn an_atom_feed_splits_into_its_entries() {
 
 #[test]
 fn every_chunk_boundary_gives_the_same_records() {
-    let cfg = Arc::new(XmlConfig::default());
-    let whole = to_records(ATOM.as_bytes(), &cfg).unwrap();
-    let bytes = ATOM.as_bytes();
-    for cut in 0..=bytes.len() {
-        let mut stream = XmlRecords::new(Arc::clone(&cfg));
+    let marked = |doc: &str| format!("\u{feff}{doc}");
+    for (doc, record, first) in [
+        (ATOM.to_owned(), "auto", r#"{"id":["urn:uuid:1"]"#),
+        (marked(ATOM), "auto", r#"{"id":["urn:uuid:1"]"#),
+        (marked(ATOM), "/feed/entry", r#"{"id":["urn:uuid:1"]"#),
+        (marked("<r>x</r>"), "/r", r##"{"#text":"x""##),
+        (marked("<r><r>x</r></r>"), "auto", r#"{"r":["x"]"#),
+        // The mark's character inside a document is text.
+        (
+            "<r><a/>\u{feff}\u{feff}x</r>".to_owned(),
+            "/r",
+            "{\"a\":[\"\"],\"#text\":\"\u{feff}\u{feff}x\"",
+        ),
+        (
+            "<r><![CDATA[a\r\nb\rc]]>\r\n<!-- > -->d<?p > ?>&amp;e</r>".to_owned(),
+            "/r",
+            r##"{"#text":"a\nb\nc\nd&e""##,
+        ),
+    ] {
+        let cfg = Arc::new(XmlConfig {
+            record: RecordSpec::try_from(record.to_owned()).unwrap(),
+            ..XmlConfig::default()
+        });
+        let bytes = doc.as_bytes();
+        let whole = to_records(bytes, &cfg).unwrap();
+        let start = String::from_utf8_lossy(&whole[0]);
+        assert!(start.starts_with(first), "{doc}: {start}");
+        for cut in 0..=bytes.len() {
+            let mut stream = XmlRecords::new(Arc::clone(&cfg));
+            let mut out = Vec::new();
+            stream.feed(&bytes[..cut], &mut out).unwrap();
+            stream.feed(&bytes[cut..], &mut out).unwrap();
+            stream.finish(&mut out).unwrap();
+            assert_eq!(out, whole, "{record} of {doc} cut at {cut}");
+        }
+        let mut stream = XmlRecords::new(cfg);
         let mut out = Vec::new();
-        stream.feed(&bytes[..cut], &mut out).unwrap();
-        stream.feed(&bytes[cut..], &mut out).unwrap();
+        for b in bytes {
+            stream.feed(std::slice::from_ref(b), &mut out).unwrap();
+        }
         stream.finish(&mut out).unwrap();
-        assert_eq!(out, whole, "cut at {cut}");
+        assert_eq!(out, whole, "{record} of {doc} a byte at a time");
     }
-    let mut stream = XmlRecords::new(cfg);
-    let mut out = Vec::new();
-    for b in bytes {
-        stream.feed(std::slice::from_ref(b), &mut out).unwrap();
-    }
-    stream.finish(&mut out).unwrap();
-    assert_eq!(out, whole, "a byte at a time");
 }
 
 const INVENTORY: &str = r#"<inv:inventory xmlns:inv="urn:example:inv" xmlns:h="urn:example:host">
@@ -148,15 +174,24 @@ fn a_record_spec_writes_only_what_reads_back() {
         assert_eq!(json, format!("{text:?}"));
         assert_eq!(serde_json::from_str::<RecordSpec>(&json).unwrap(), spec);
     }
+    // `check` finds what serde rejects.
     for bad in [vec![], vec![String::new()], vec!["a/b".to_owned()]] {
-        assert!(serde_json::to_string(&RecordSpec::Path(bad)).is_err());
+        let cfg = XmlConfig {
+            record: RecordSpec::Path(bad),
+            ..XmlConfig::default()
+        };
+        assert!(serde_json::to_string(&cfg).is_err(), "{:?}", cfg.record);
+        assert!(cfg.check().is_err(), "{:?}", cfg.record);
     }
-    for path in ["/a//b", "a.@id.b", ""] {
+    for path in ["/a//b", "/a/@b/c", "a.@id.b", "a..c", "no/slash", ""] {
         let cfg = XmlConfig {
             carry: vec![("k".to_owned(), path.to_owned())],
             ..XmlConfig::default()
         };
         assert!(serde_json::to_string(&cfg).is_err(), "{path:?}");
+        assert!(cfg.check().is_err(), "{path:?}");
+        let text = format!(r#"{{"carry": {{"k": "{path}"}}}}"#);
+        assert!(serde_json::from_str::<XmlConfig>(&text).is_err(), "{path}");
     }
     let mut twice = XmlConfig::default();
     twice.envelopes.push(twice.envelopes[0].clone());
@@ -301,6 +336,11 @@ fn hostile_and_broken_documents_are_refused() {
         err("<!DOCTYPE x [<!ENTITY a \"aaaa\">]><x>&a;</x>"),
         XmlError::Doctype
     );
+    let mut stream = XmlRecords::new(Arc::new(cfg.clone()));
+    let mut out = Vec::new();
+    let mut bytes = b"<!DOCTYPE".chunks(1);
+    let refused = bytes.find_map(|b| stream.feed(b, &mut out).err());
+    assert_eq!(refused, Some(XmlError::Doctype));
     assert!(matches!(err("<a><b></a>"), XmlError::Malformed { .. }));
     assert!(matches!(err("<a>&nbsp;</a>"), XmlError::Malformed { .. }));
     assert!(matches!(err("<a>"), XmlError::Malformed { .. }));
@@ -475,10 +515,15 @@ fn carry_copies_the_context_a_record_sits_in() {
     assert!(out[2].ends_with(
         r##""context":{"file_header":[{"@fileFormatVersion":"32.435 V10.0","@vendorName":"Company NN","@dnPrefix":"DC=a1.companyNN.com,SubNetwork=1,IRPAgent=1","fileSender":[{"@localDn":"SubNetwork=CountryNN,MeContext=MEC-Gbg-1,ManagedElement=RNC-Gbg-1","@elementType":"RNC"}],"measCollec":[{"@beginTime":"2000-03-01T14:00:00+02:00"}]}],"managed_element":[{"@localDn":"SubNetwork=CountryNN,MeContext=MEC-Gbg-1,ManagedElement=RNC-Gbg-1","@userLabel":"RNC Telecomville"}],"meas_info_id":"Other","meas_types":[{"@p":"1","#text":"x"}]}}}"##
     ));
-    assert!(serde_json::from_str::<XmlConfig>(r#"{"carry": {"k": "no/slash"}}"#).is_err());
-    assert!(serde_json::from_str::<XmlConfig>(r#"{"carry": {"k": "/a/@b/c"}}"#).is_err());
-    assert!(serde_json::from_str::<XmlConfig>(r#"{"carry": {"k": "a.@b.c"}}"#).is_err());
-    assert!(serde_json::from_str::<XmlConfig>(r#"{"carry": {"k": "a..c"}}"#).is_err());
+    // A namespace declaration is no attribute, whatever prefix it binds.
+    let id: XmlConfig =
+        serde_json::from_str(r#"{"record": "/r/i", "carry": {"id": "/r/@id"}}"#).unwrap();
+    for (attrs, want) in [(r#" id="42""#, true), ("", false)] {
+        let doc = format!(r#"<r xmlns:id="urn:example"{attrs}><i/></r>"#);
+        let out = &records(&doc, &id)[0];
+        assert_eq!(out.contains(r#""context":{"id":"42"}"#), want, "{out}");
+        assert!(!out.contains("urn:example"), "{out}");
+    }
 }
 
 #[test]
@@ -529,17 +574,31 @@ fn soap_faults_are_typed_errors() {
     </env:Fault>
   </env:Body>
 </env:Envelope>"#;
-    for (doc, want) in [
-        (
-            v11,
-            r#"{"version":"1.1","code":"Client","reason":"Invalid session","detail":{"code":["401"]}}"#,
-        ),
-        (
-            v12,
-            r#"{"version":"1.2","code":"Sender","subcode":"BadSession","reason":"Invalid session","detail":{"hint":["re-authenticate"]}}"#,
-        ),
+    let v11_json =
+        r#"{"version":"1.1","code":"Client","reason":"Invalid session","detail":{"code":["401"]}}"#;
+    let v12_json = r#"{"version":"1.2","code":"Sender","subcode":"BadSession","reason":"Invalid session","detail":{"hint":["re-authenticate"]}}"#;
+    let long = v11.replace(
+        "<soap:Body>",
+        "<soap:Header><h>1</h></soap:Header><soap:Body>",
+    );
+    let spelled = long.replace("envelope/", "envelope&#47;");
+    // The split settled while the header is still open.
+    let mut early = XmlConfig::default();
+    early.limits.detect_bytes = 90;
+    for (doc, cfg, want) in [
+        (v11, XmlConfig::default(), v11_json),
+        (v12, XmlConfig::default(), v12_json),
+        (&long, XmlConfig::default(), v11_json),
+        (&spelled, XmlConfig::default(), v11_json),
+        (&long, early, v11_json),
     ] {
-        match to_records(doc.as_bytes(), &XmlConfig::default()) {
+        let (mut stream, mut out) = (XmlRecords::new(Arc::new(cfg)), Vec::new());
+        let (start, rest) = doc.as_bytes().split_at(90);
+        let got = stream
+            .feed(start, &mut out)
+            .and_then(|()| stream.feed(rest, &mut out))
+            .and_then(|()| stream.finish(&mut out));
+        match got {
             Err(e @ XmlError::SoapFault(_)) => {
                 assert_eq!(e.kind(), "soap_fault");
                 let XmlError::SoapFault(fault) = e else {
@@ -585,10 +644,53 @@ fn declared_encodings_decode_as_they_stream() {
     let mut bad = b"<?xml version=\"1.0\" encoding=\"Shift_JIS\"?><a>".to_vec();
     bad.extend_from_slice(&[0x81, 0x20]);
     bad.extend_from_slice(b"</a>");
-    assert!(matches!(
-        to_records(&bad, &cfg).unwrap_err(),
-        XmlError::Encoding { .. }
-    ));
+    for bad in [
+        &bad[..],
+        b"\xFF\xFE<\0a\0/\0>\0\0\xD8",
+        b"\xFF\xFE<\0a\0/\0>",
+    ] {
+        let err = to_records(bad, &cfg).unwrap_err();
+        assert_eq!(err.class(), ErrorClass::Malformed, "{err}");
+    }
+
+    // The records before a bad byte or a bad tag come out however the document is cut.
+    let rows = Arc::new(XmlConfig {
+        record: RecordSpec::try_from("/a/b".to_owned()).unwrap(),
+        ..XmlConfig::default()
+    });
+    for doc in [
+        &b"<?xml version=\"1.0\" encoding=\"ISO-8859-8\"?><a><b>x</b><b>y</b>\xBF</a>"[..],
+        b"<a><b>x</b><b>y</b></c>",
+    ] {
+        for size in [1, doc.len()] {
+            let mut stream = XmlRecords::new(Arc::clone(&rows));
+            let mut out = Vec::new();
+            let fed = doc.chunks(size).try_for_each(|c| stream.feed(c, &mut out));
+            assert!(fed.and_then(|()| stream.finish(&mut out)).is_err());
+            assert_eq!(out.len(), 2, "{} bytes in reads of {size}", doc.len());
+        }
+    }
+
+    // An instruction whose target only starts with `xml` declares nothing.
+    for pi in [
+        r#"<?xml-stylesheet encoding="windows-1252"?>"#,
+        r#"<?xml-stylesheet href="encoding" type="text/xsl"?>"#,
+        r#"<?xml version="1.0" standalone="yes"?><?p encoding="latin1"?>"#,
+    ] {
+        let out = &records(&format!("{pi}<r>\u{e9}</r>"), &cfg)[0];
+        assert!(out.starts_with("{\"#text\":\"\u{e9}\""), "{pi}: {out}");
+    }
+
+    // A chunk after `finish` is the caller's mistake in any encoding.
+    for doc in [&b"<a/>"[..], b"\xFF\xFE<\0a\0/\0>\0"] {
+        let (mut stream, mut out) = (XmlRecords::new(Arc::clone(&cfg)), Vec::new());
+        stream.feed(doc, &mut out).unwrap();
+        stream.finish(&mut out).unwrap();
+        stream.finish(&mut out).unwrap();
+        let err = stream.feed(doc, &mut out).unwrap_err();
+        assert_eq!(err.class(), ErrorClass::State, "{err}");
+        assert_eq!(out.len(), 1);
+    }
 }
 
 /// Real documents from the corpus, their XML declarations dropped so each
@@ -922,23 +1024,8 @@ fn stream(mut reader: XmlRecords, doc: &str, size: usize) -> (Vec<String>, Optio
 /// before the bad part.
 #[test]
 fn bad_end_tags_and_truncation_fail_in_any_chunks() {
-    let strip = |doc: &'static str| doc.split_once("?>").map_or(doc, |(_, rest)| rest).trim();
-    let docs = [
-        (
-            strip(include_str!(
-                "../../../../../../crates/grippo-bench/benches/instr/fixtures/jc/tests/fixtures/generic/xml-cd_catalog.xml"
-            )),
-            "CD",
-            "CATALOG",
-        ),
-        (
-            strip(include_str!(
-                "../../../../../../crates/grippo-bench/benches/instr/fixtures/jc/tests/fixtures/generic/xml-foodmenu.xml"
-            )),
-            "food",
-            "breakfast_menu",
-        ),
-    ];
+    let [cds, foods] = corpus_documents();
+    let docs = [(cds, "CD", "CATALOG"), (foods, "food", "breakfast_menu")];
     let early = XmlConfig {
         limits: XmlLimits {
             detect_bytes: 256,
@@ -1025,20 +1112,44 @@ fn feed_until_error(reader: &mut XmlRecords, chunk: &[u8], feeds: usize) -> Opti
 #[test]
 fn text_still_open_at_the_end_of_a_chunk_is_held_within_the_cap() {
     let max = 1024;
-    for (record, opening) in [
-        ("/r/a", &b"<r><a>"[..]),
-        ("/r/a", b"<r><b>"),
-        ("/r/a", b"<r>"),
+    let (text, marks) = ([b'x'; 100], "\u{feff}".repeat(40));
+    for (record, opening, chunk) in [
+        ("/r/a", &b"<r><a>"[..], &text[..]),
+        ("/r/a", b"<r><b>", &text),
+        ("/r/a", b"<r>", &text),
+        ("/r/a", b"<r><a>", marks.as_bytes()),
     ] {
         let mut reader = XmlRecords::new(Arc::new(capped(max, record)));
         reader.feed(opening, &mut Vec::new()).unwrap();
-        let got = feed_until_error(&mut reader, &[b'x'; 100], 100);
+        let got = feed_until_error(&mut reader, chunk, 100);
         assert_eq!(
             got,
             Some(XmlError::RecordTooLarge { max }),
             "{record} after {}",
             String::from_utf8_lossy(opening)
         );
+    }
+}
+
+/// An entity ends at its `;`, so a chunk that ends on one adds nothing held to
+/// the text after it, in a record or between them.
+#[test]
+fn an_entity_at_the_end_of_a_chunk_is_not_held_with_the_text_after_it() {
+    let text = "x".repeat(200);
+    let between = format!("<r>a&#x41;{text}&amp;b<i/></r>");
+    let inside = format!("<r><i>a&#x41;{text}&amp;b</i></r>");
+    let fits = |max: &usize| to_records(inside.as_bytes(), &capped(*max, "/r/i")).is_ok();
+    // The text and `<r>`'s own 3 bytes, and the record with a cut `</i`.
+    let caps = [text.len() + 3, (1..=1024).find(fits).unwrap() + 3];
+    for (doc, max) in [&between, &inside].into_iter().zip(caps) {
+        let cfg = Arc::new(capped(max, "/r/i"));
+        let whole = to_records(doc.as_bytes(), &cfg).unwrap();
+        let whole: Vec<_> = whole.iter().map(|r| String::from_utf8_lossy(r)).collect();
+        for size in 1..=doc.len() {
+            let (out, err) = stream(XmlRecords::new(Arc::clone(&cfg)), doc, size);
+            assert_eq!(err, None, "{doc} in chunks of {size}");
+            assert_eq!(out, whole, "{doc} in chunks of {size}");
+        }
     }
 }
 
@@ -1132,6 +1243,29 @@ fn open_elements_and_namespaces_count_against_the_cap() {
             "{name}"
         );
     }
+    // One declaration lengthens every name it expands, which counts where the
+    // names are read and isn't done where they aren't.
+    let attrs = (0..200)
+        .map(|i| format!(r#" p:a{i}="""#))
+        .collect::<Vec<_>>()
+        .concat();
+    let doc = format!(r#"<r xmlns:p="{}"{attrs}><i/></r>"#, "u".repeat(300));
+    for (record, want) in [
+        ("/r", Err(XmlError::RecordTooLarge { max: 8192 })),
+        ("/r/i", Ok(1)),
+    ] {
+        let mut cfg = capped(8192, record);
+        cfg.namespaces = Namespaces::Expand;
+        let got = to_records(doc.as_bytes(), &cfg).map(|out| out.len());
+        assert_eq!(got, want, "{record}");
+    }
+    // The refusal comes before every name has been written out.
+    let mut cfg = capped(8192, "/r");
+    cfg.namespaces = Namespaces::Expand;
+    let mut reader = stream::Records::borrowed(&cfg);
+    reader.feed(doc.as_bytes(), &mut Vec::new()).unwrap_err();
+    let written = reader.attr_text.len();
+    assert!(written < 2 * 8192, "{written} bytes of names");
 }
 
 /// A record that opens and closes in one event, or passes the cap only at its
@@ -1192,6 +1326,50 @@ fn an_element_named_as_the_metadata_key_is_written_apart_from_it() {
     assert!(
         records("<doc><r><_xml>x</_xml></r><r/></doc>", &meta_less)[0].contains(r#""_xml":["x"]"#)
     );
+    // Two keys a config makes the same are written as two, nested or not.
+    let doc = r#"<r x="1"><_x>2</_x>3<n x="4"><_x>5</_x><_x>6</_x><__x>7</__x></n></r>"#;
+    for (attr_prefix, text_key, meta_key, want) in [
+        (
+            "_",
+            "#text",
+            None,
+            r##"{"_x":"1","__x":["2"],"n":[{"_x":"4","___x":["5","6"],"__x":["7"]}],"#text":"3"}"##,
+        ),
+        (
+            "_",
+            "_x",
+            None,
+            r#"{"_x":"1","__x":["2"],"n":[{"_x":"4","___x":["5","6"],"__x":["7"]}],"___x":"3"}"#,
+        ),
+        (
+            "@",
+            "n",
+            None,
+            r#"{"@x":"1","_x":["2"],"n":[{"@x":"4","_x":["5","6"],"__x":["7"]}],"_n":"3"}"#,
+        ),
+        (
+            "_",
+            "n",
+            Some("_x"),
+            r#"{"__x":"1","___x":["2"],"n":[{"_x":"4","___x":["5","6"],"__x":["7"]}],"_n":"3","_x":{"element":"r","path":"/r","index":0}}"#,
+        ),
+        (
+            "@",
+            "m",
+            Some("m"),
+            r#"{"@x":"1","_x":["2"],"n":[{"@x":"4","_x":["5","6"],"__x":["7"]}],"_m":"3","m":{"element":"r","path":"/r","index":0}}"#,
+        ),
+    ] {
+        let cfg = XmlConfig {
+            attr_prefix: attr_prefix.to_owned(),
+            text_key: text_key.to_owned(),
+            meta_key: meta_key.map(str::to_owned),
+            ..XmlConfig::default()
+        };
+        let got = String::from_utf8(to_json(doc.as_bytes(), &cfg).unwrap()).unwrap();
+        assert_eq!(got, want, "{attr_prefix} {text_key} {meta_key:?}");
+        assert_eq!(repeated_keys(&got), Vec::<String>::new());
+    }
 }
 
 /// An empty attribute prefix, and an element carry entry at or inside another
@@ -1298,39 +1476,183 @@ fn an_envelope_with_no_content_is_not_held_past_detect_bytes() {
         assert_eq!(got.len(), 1, "chunks of {size}");
         assert!(got[0].contains(r#""element":"Envelope""#), "{}", got[0]);
     }
+    // A body still empty at `detect_bytes` gives what it goes on to hold.
+    let doc = soap(SOAP_11, "<row>42</row><row>43</row>");
+    let start = doc.find("<row>").unwrap();
+    let mut open = cfg;
+    open.limits.detect_bytes = start;
+    for cut in [start, start + 2] {
+        let (mut reader, mut out) = (XmlRecords::new(Arc::new(open.clone())), Vec::new());
+        reader.feed(&doc.as_bytes()[..cut], &mut out).unwrap();
+        reader.feed(&doc.as_bytes()[cut..], &mut out).unwrap();
+        reader.finish(&mut out).unwrap();
+        assert_eq!(out.len(), 2, "cut at {cut}");
+        let last = String::from_utf8_lossy(&out[1]);
+        assert!(last.starts_with(r##"{"#text":"43""##), "{last}");
+        assert!(last.contains(r#""path":"/Envelope/Body/row""#), "{last}");
+    }
 }
 
-/// Finding the record element reads each held byte once for each level of
-/// the spine, however the document arrives.
+/// A `<!` that starts no comment, CDATA section or DOCTYPE is refused as soon
+/// as its bytes say so, never held for the rest.
 #[test]
-fn detection_reads_each_held_byte_once_per_level() {
+fn an_opening_no_markup_starts_is_refused_as_it_arrives() {
+    let envelope = format!(r#"<s:Envelope xmlns:s="{SOAP_11}">"#);
+    let cases: [(&str, &str, usize); 6] = [
+        ("/r", "", 0),
+        ("auto", "", 0),
+        ("auto", "<r>", 0),
+        ("auto", "<r><a/><b><c/>", 0),
+        ("auto", "<r><a/><a/>", 2),
+        ("auto", &envelope, 0),
+    ];
+    for (record, before, rows) in cases {
+        for held in ["<!", "<!D", "<!-", "<!["] {
+            let mut reader = XmlRecords::new(Arc::new(capped(1 << 20, record)));
+            let mut out = Vec::new();
+            reader
+                .feed(format!("{before}{held}").as_bytes(), &mut out)
+                .unwrap();
+            let got = reader.feed(b"x", &mut out);
+            assert!(
+                matches!(got, Err(XmlError::Malformed { offset, .. }) if offset == before.len() as u64),
+                "{record} {before}{held}x: {got:?}"
+            );
+            // The records before it are read, as from the whole document.
+            assert_eq!(out.len(), rows, "{before}{held}x");
+        }
+    }
+}
+
+/// An error ends the stream, whatever is fed or asked of it next.
+#[test]
+fn a_stream_that_failed_reads_no_further() {
+    for first in [&b"<r><a>&x;</a>"[..], b"<r></s>", b"<!DOCTYPE r>"] {
+        let mut reader = XmlRecords::new(Arc::new(capped(1 << 20, "/r/a")));
+        let mut out = Vec::new();
+        reader.feed(first, &mut out).unwrap_err();
+        for next in [&b"y"[..], b""] {
+            assert_eq!(reader.feed(next, &mut out), Err(XmlError::Finished));
+        }
+        assert_eq!(reader.finish(&mut out), Err(XmlError::Finished));
+    }
+    // So does an end that comes too early.
+    let mut reader = XmlRecords::new(Arc::new(XmlConfig::default()));
+    let mut out = Vec::new();
+    reader.feed(b"<r>", &mut out).unwrap();
+    let got = reader.finish(&mut out);
+    assert!(matches!(got, Err(XmlError::Malformed { .. })), "{got:?}");
+    assert_eq!(reader.finish(&mut out), Err(XmlError::Finished));
+}
+
+/// XML allows neither U+FFFE nor U+FFFF by reference. One written as itself in
+/// an attribute is read, whatever else the value needs decoded.
+#[test]
+fn only_a_reference_to_a_noncharacter_is_refused_in_an_attribute() {
+    for (value, read) in [
+        ("\u{ffff}", true),
+        ("&amp;\u{ffff}", true),
+        ("\t\u{fffe}", true),
+        ("&#xFFFF;", false),
+        ("\u{ffff}&#65534;", false),
+    ] {
+        let doc = format!(r#"<r a="{value}"/>"#);
+        let got = to_json(doc.as_bytes(), &XmlConfig::default());
+        assert_eq!(got.is_ok(), read, "{doc:?}: {got:?}");
+    }
+}
+
+/// An element named as an attribute's key or the text's would write that key
+/// twice.
+#[test]
+fn an_element_named_as_an_attribute_or_the_text_is_refused() {
+    let dollar = XmlConfig {
+        attr_prefix: "$".to_owned(),
+        ..XmlConfig::default()
+    };
+    for (doc, cfg) in [
+        ("<r><a>t<#text>u</#text></a></r>", &XmlConfig::default()),
+        (r#"<r><a x="1"><@x>2</@x></a></r>"#, &XmlConfig::default()),
+        (r#"<r><a x="1"><p:@x/></a></r>"#, &XmlConfig::default()),
+        (r#"<r><a x="1"><$x/></a></r>"#, &dollar),
+    ] {
+        let got = to_json(doc.as_bytes(), cfg);
+        assert!(
+            matches!(got, Err(XmlError::Malformed { .. })),
+            "{doc}: {got:?}"
+        );
+    }
+}
+
+/// A namespace declaration is no attribute, so a carry reads none.
+#[test]
+fn a_carry_reads_no_namespace_declaration() {
+    let mut cfg = capped(1 << 20, "/r/a");
+    cfg.carry = vec![("k".to_owned(), "/r/@xmlns".to_owned())];
+    let got = records(r#"<r xmlns="u" xmlns:xmlns="v"><a/></r>"#, &cfg);
+    assert!(!got[0].contains("context"), "{}", got[0]);
+    let got = records(r#"<r xmlns="u" p:xmlns="w"><a/></r>"#, &cfg);
+    assert!(got[0].contains(r#""context":{"k":"w"}"#), "{}", got[0]);
+}
+
+/// A document fed in small chunks hands the XML reader each byte a few times
+/// at most, whatever event the chunks cut short and whether or not the record
+/// element is known.
+#[test]
+fn each_byte_is_read_a_few_times_however_it_arrives() {
     let rows = (0..400)
         .map(|i| format!("<row><n>{i}</n></row>"))
         .collect::<Vec<_>>()
         .concat();
-    let doc = format!("<rows>{rows}</rows>");
-    let cfg = Arc::new(XmlConfig {
-        limits: XmlLimits {
-            detect_bytes: doc.len() * 2,
-            ..XmlLimits::default()
-        },
-        ..XmlConfig::default()
-    });
-    let mut reader = XmlRecords::new(cfg);
+    let (plain, marks) = ("x".repeat(20_000), ">".repeat(20_000));
+    for (body, count) in [
+        (rows, 400),
+        (format!("<a>{plain}</a><b/>"), 1),
+        (format!("<a>{}</a><b/>", "x&amp;".repeat(3000)), 1),
+        (format!("<!--{plain}-->"), 1),
+        (format!("<!--{marks}-->"), 1),
+        (format!("<![CDATA[{marks}]]>"), 1),
+        (format!("<?p {marks}?>"), 1),
+        (format!(r#"<a b="{plain}"/>"#), 1),
+        (format!(r#"<a b='{marks}' c="{marks}"/>"#), 1),
+    ] {
+        let doc = format!("<r>{body}</r>");
+        for (record, count) in [("auto", count), ("/r", 1)] {
+            let mut reader = XmlRecords::new(Arc::new(capped(1 << 20, record)));
+            let mut out = Vec::new();
+            stream::READ.set(0);
+            for chunk in doc.as_bytes().chunks(16) {
+                reader.feed(chunk, &mut out).unwrap();
+            }
+            reader.finish(&mut out).unwrap();
+            let read = stream::READ.get();
+            let shown = format!("{record} of {}", &doc[..20]);
+            assert_eq!(out.len(), count, "{shown}");
+            assert!(read < 8 * doc.len(), "{shown}: {read} of {}", doc.len());
+        }
+    }
+    // A declaration to be dropped from decoded text is searched for its end
+    // as it arrives.
+    let plain = "x".repeat(20_000);
+    let doc = format!("<?xml-p {plain}?><r/>");
+    let utf16 = std::iter::once(0xfeff)
+        .chain(doc.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let mut reader = XmlRecords::new(Arc::new(capped(1 << 20, "/r")));
     let mut out = Vec::new();
-    // The document ends in the last chunk, so detection holds all of it.
-    for chunk in doc.as_bytes()[..doc.len() - 1].chunks(16) {
+    stream::READ.set(0);
+    for chunk in utf16.chunks(16) {
         reader.feed(chunk, &mut out).unwrap();
     }
-    let read = reader.detection_work();
+    reader.finish(&mut out).unwrap();
+    let read = stream::READ.get();
+    assert_eq!(out.len(), 1);
     assert!(
-        read < 4 * doc.len() as u64,
-        "{read} bytes read for {} held",
+        read < 8 * doc.len(),
+        "utf-16 declaration: {read} of {}",
         doc.len()
     );
-    reader.feed(b">", &mut out).unwrap();
-    reader.finish(&mut out).unwrap();
-    assert_eq!(out.len(), 400);
 }
 
 /// A root with many distinct children names each once and is one record.
@@ -1355,22 +1677,36 @@ fn many_distinct_children_are_one_record_in_order() {
     );
 }
 
-/// A character reference is digits alone, naming a character XML 1.0 allows.
+/// A character reference is digits alone, naming a character XML 1.1 allows,
+/// in text and in an attribute alike.
 #[test]
 fn a_bad_character_reference_is_refused() {
-    let cfg = XmlConfig::default();
-    for ok in [
-        "&#65;",
-        "&#x41;",
-        "&#9;",
-        "&#x1F600;",
-        "&amp;",
-        "&#1;",
-        "&#x1f;",
-        "&#x7f;",
+    let cfg = XmlConfig {
+        trim_text: false,
+        meta_key: None,
+        ..XmlConfig::default()
+    };
+    let read = |reference: &str| {
+        let text = to_records(format!("<a>{reference}</a>").as_bytes(), &cfg);
+        let attr = to_records(format!(r#"<a v="{reference}"/>"#).as_bytes(), &cfg);
+        [(text, "#text"), (attr, "@v")]
+    };
+    let padded = format!("&#{}65;", "0".repeat(40));
+    for (ok, want) in [
+        ("&#65;", "A"),
+        ("&#x41;", "A"),
+        (&padded, "A"),
+        ("&#x1F600;", "\u{1f600}"),
+        ("&amp;", "&"),
+        ("&#1;", "\u{1}"),
+        ("&#x1f;", "\u{1f}"),
+        ("&#x7f;", "\u{7f}"),
     ] {
-        let doc = format!("<a>{ok}</a>");
-        assert_eq!(records(&doc, &cfg).len(), 1, "{ok}");
+        let want = serde_json::json!(want);
+        for (got, key) in read(ok) {
+            let got: serde_json::Value = serde_json::from_slice(&got.unwrap()[0]).unwrap();
+            assert_eq!(got[key], want, "{ok} in {key}");
+        }
     }
     for bad in [
         "&#+65;",
@@ -1379,17 +1715,18 @@ fn a_bad_character_reference_is_refused() {
         "&#0;",
         "&#xD800;",
         "&#xFFFE;",
+        "&#xFFFF;",
         "&#x110000;",
         "&#;",
         "&#x;",
         "&nbsp;",
     ] {
-        let doc = format!("<a>{bad}</a>");
-        let got = to_records(doc.as_bytes(), &cfg);
-        assert!(
-            matches!(got, Err(XmlError::Malformed { .. })),
-            "{bad}: {got:?}"
-        );
+        for (got, key) in read(bad) {
+            assert!(
+                matches!(got, Err(XmlError::Malformed { .. })),
+                "{bad} in {key}: {got:?}"
+            );
+        }
     }
 }
 
@@ -1525,6 +1862,12 @@ fn attributes_sharing_a_local_name_both_survive() {
             Namespaces::Expand,
             r#"{"@{urn:example:p}name":"ns","@name":"""#,
         ),
+        // Two prefixes of one namespace spell one key.
+        (
+            r#"p:name="a" q:name="b" r:name="c""#,
+            Namespaces::Expand,
+            r#"{"@{urn:example:p}name":["a","c"],"@{urn:example:q}name":"b""#,
+        ),
     ];
     // Each row again with 17 more attributes, past the pairwise limit.
     let mut padding = String::new();
@@ -1534,7 +1877,7 @@ fn attributes_sharing_a_local_name_both_survive() {
     for (attrs, namespaces, want) in rows {
         for attrs in [attrs.to_owned(), format!("{attrs}{padding}")] {
             let doc = format!(
-                r#"<log xmlns:p="urn:example:p" xmlns:q="urn:example:q"><e {attrs}/><e {attrs}/></log>"#
+                r#"<log xmlns:p="urn:example:p" xmlns:q="urn:example:q" xmlns:r="urn:example:p"><e {attrs}/><e {attrs}/></log>"#
             );
             let got = records(&doc, &mode(namespaces));
             assert!(

@@ -8,15 +8,18 @@
 
 //! The corpus's records through each stream split, returning the bytes of the
 //! records each arm ends. The syslog lines go through `lf`, `nul` and
-//! `counted` (octet counting), the NDJSON lines through `lf-ndjson`, and the
-//! JSON objects through `concat`, `seq` (each behind an RS) and `array`. Each
-//! split has three arms, and the same three as `<split>-each` through
-//! `frame_each`:
+//! `counted` (octet counting), the NDJSON lines through `lf-ndjson`, the
+//! Prometheus lines under 64 bytes through `lf-dense`, and the JSON objects
+//! through `concat`, `seq` (each behind an RS) and `array`. Each split has
+//! three arms, and the same three as `<split>-each` through `frame_each`:
 //!
 //! - `<split>`: a record a call, a new `FrameState` each call.
 //! - `<split>-reuse`: a record a call, one `FrameState` for the run.
 //! - `<split>-chunk`: 320 records a call, one `FrameState` for the run. An
 //!   iteration is 320 records, the corpus repeated where it holds fewer.
+//!
+//! `lf@syslog`, `concat@<source>` and `array@<source>` are the same splits over real logs
+//! alone, a record a line of them, `mixed` for every source.
 //!
 //! An `array` input is a document of its own, so `array-reuse` and
 //! `array-chunk` end the stream after each call. Beside each split, a hand
@@ -26,6 +29,7 @@
 //! `each`, `counted-hand` a digit parse and a slice, `counted-hand-checked`
 //! the same with grippo's limits, `counted-parse` `str::parse`,
 //! `concat-serde` `serde_json`'s stream reader into `IgnoredAny`,
+//! `concat-sonic` and `array-sonic` sonic-rs's stream and lazy array readers,
 //! `concat-hand` a bracket count outside strings, `seq-hand` a `memchr` split
 //! at RS, `seq-split-serde` and `seq-split-sonic` that split with each value
 //! read through `serde_json` or `sonic_rs`, and `array-serde` a `serde_json`
@@ -125,6 +129,33 @@ fn json_lines() -> &'static [Vec<u8>] {
     )
 }
 
+/// The corpus's Prometheus exposition lines under 64 bytes that hold no LF,
+/// CR or NUL: the dense-line case, many lines to a 64-byte block.
+fn dense_lines() -> &'static [Vec<u8>] {
+    let mut out = Vec::new();
+    corpus::for_each_record("prometheus", |r| {
+        if !r.bytes.is_empty()
+            && r.bytes.len() < 64
+            && !r.bytes.iter().any(|b| b"\n\r\0".contains(b))
+        {
+            out.push(r.bytes.to_vec());
+        }
+    });
+    assert!(
+        out.len() >= CHUNK,
+        "the corpus has {} short Prometheus lines",
+        out.len()
+    );
+    Vec::leak(out)
+}
+
+/// The real log lines of `tag`, or of one of its sources.
+fn real(tag: &str, source: Option<&str>) -> &'static [Vec<u8>] {
+    let lines = corpus::mixed(tag, source);
+    eprintln!("{tag}: {} lines", lines.len());
+    Vec::leak(lines.iter().map(|line| line.to_vec()).collect())
+}
+
 /// A stream split, the records it reads and how a stream holds each.
 #[derive(Clone, Copy)]
 struct Kind {
@@ -138,7 +169,7 @@ struct Kind {
     ends: bool,
 }
 
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 15] = [
     Kind {
         name: "lf",
         split: StreamSplit::Lf,
@@ -168,6 +199,13 @@ const KINDS: [Kind; 7] = [
         ends: false,
     },
     Kind {
+        name: "lf-dense",
+        split: StreamSplit::Lf,
+        records: dense_lines,
+        wrap: |r| [r, b"\n"].concat(),
+        ends: false,
+    },
+    Kind {
         name: "concat",
         split: StreamSplit::JsonConcat,
         records,
@@ -185,6 +223,55 @@ const KINDS: [Kind; 7] = [
         name: "array",
         split: StreamSplit::JsonArray,
         records,
+        wrap: |r| [b"[", r, b"]"].concat(),
+        ends: true,
+    },
+    Kind {
+        name: "lf@syslog",
+        split: StreamSplit::Lf,
+        records: || real("real-syslog", None),
+        wrap: |r| [r, b"\n"].concat(),
+        ends: false,
+    },
+    Kind {
+        name: "concat@mixed",
+        split: StreamSplit::JsonConcat,
+        records: || real("real-json", None),
+        wrap: <[u8]>::to_vec,
+        ends: false,
+    },
+    Kind {
+        name: "array@mixed",
+        split: StreamSplit::JsonArray,
+        records: || real("real-json", None),
+        wrap: |r| [b"[", r, b"]"].concat(),
+        ends: true,
+    },
+    Kind {
+        name: "concat@suricata",
+        split: StreamSplit::JsonConcat,
+        records: || real("real-json", Some("bots-v1")),
+        wrap: <[u8]>::to_vec,
+        ends: false,
+    },
+    Kind {
+        name: "array@suricata",
+        split: StreamSplit::JsonArray,
+        records: || real("real-json", Some("bots-v1")),
+        wrap: |r| [b"[", r, b"]"].concat(),
+        ends: true,
+    },
+    Kind {
+        name: "concat@flypaper",
+        split: StreamSplit::JsonConcat,
+        records: || real("real-json", Some("flypaper")),
+        wrap: <[u8]>::to_vec,
+        ends: false,
+    },
+    Kind {
+        name: "array@flypaper",
+        split: StreamSplit::JsonArray,
+        records: || real("real-json", Some("flypaper")),
         wrap: |r| [b"[", r, b"]"].concat(),
         ends: true,
     },
@@ -517,13 +604,6 @@ fn scanned(name: String, kind: Kind) -> Arm {
             });
             sum
         };
-        for input in inputs {
-            assert_eq!(
-                scan(input),
-                framed_sum(kind, input),
-                "{name} ends other bytes"
-            );
-        }
         let mut got = Vec::new();
         let mut checker = Scanner::new(&config);
         for input in inputs {
@@ -549,6 +629,19 @@ fn concat_by_serde(input: &[u8]) -> u64 {
         at = end;
     }
     sum
+}
+
+/// The bytes of each JSON value sonic-rs's stream reader reads.
+fn concat_by_sonic(input: &[u8]) -> u64 {
+    let values = sonic_rs::Deserializer::from_slice(input).into_stream::<sonic_rs::LazyValue<'_>>();
+    let read = values.map_while(Result::ok);
+    read.map(|v| v.as_raw_str().len() as u64).sum()
+}
+
+/// The bytes of each element of a JSON array, read by sonic-rs.
+fn array_by_sonic(input: &[u8]) -> u64 {
+    let read = sonic_rs::to_array_iter(input).map(Result::unwrap);
+    read.map(|v| v.as_raw_str().len() as u64).sum()
 }
 
 /// The bytes of each JSON object or array, ended by counting brackets outside
@@ -642,7 +735,11 @@ fn splits() -> Vec<Arm> {
                 ("hand-checked", counted_checked),
                 ("parse", counted_parse),
             ],
-            StreamSplit::JsonConcat => &[("serde", concat_by_serde), ("hand", concat_by_hand)],
+            StreamSplit::JsonConcat => &[
+                ("serde", concat_by_serde),
+                ("sonic", concat_by_sonic),
+                ("hand", concat_by_hand),
+            ],
             StreamSplit::JsonSeq => &[
                 ("hand", seq_by_hand),
                 ("split-serde", |i| {
@@ -652,7 +749,7 @@ fn splits() -> Vec<Arm> {
                     seq_split(i, |t| sonic_rs::from_slice::<IgnoredAny>(t).is_ok())
                 }),
             ],
-            _ => &[("serde", array_by_serde)],
+            _ => &[("serde", array_by_serde), ("sonic", array_by_sonic)],
         };
         for &(name, split) in hand {
             arms.extend(by_hand(kind, name, split));

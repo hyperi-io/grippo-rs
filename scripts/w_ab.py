@@ -19,7 +19,7 @@ function and line, an operation each.
     scripts/w_ab.py callgrind --base BASE_SHA --filter 'instr::app::receiver::frame'
 
 The bench is `instr` of `grippo-bench` unless --package and --bench say otherwise.
-Run it on the bench host as `hyperi-ai remote run --quiet -- scripts/w_ab.py ab ...`.
+Run it on the bench host as `hyperi-ai remote run --bench -- scripts/w_ab.py ab ...`.
 That host has no ga/beta ref so give --base a SHA from the branch's history.
 A reading here steers a grind. A baseline or a pull request row comes from
 `hyperi-ci bench table`.

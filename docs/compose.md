@@ -34,7 +34,7 @@ Each part matches as follows, and mirrors the grok shown:
 | Part | Matches | Grok it mirrors |
 | --- | --- | --- |
 | `literal("GET ")` | Those bytes | `"GET "` |
-| `field("IPV4")` | A [field scanner](field.md) from `grippo::field::FIELDS` | `%{IPV4}` |
+| `field("IPV4")` | A [field scanner](field.md) from `grippo::field::FIELDS`, or `SEMVER` with the `semver` feature | `%{IPV4}` |
 | `run(chars)` | The longest run of `chars` that lets the next part match | `[...]+` |
 | `until(" ")` | The shortest run of anything but a newline, then the literal | `"%{DATA} "` |
 | `until_next()` | The shortest non-newline run that lets the next part match | `%{DATA}` |
@@ -75,7 +75,7 @@ When the parts can't make a parser, `build` returns a `ComposeError`:
 - `Shape` means a part that can't mean anything:
   - a hint other than `Text` with no name, or a hint other than the four
   - an empty set, a run of at most 0, or a run with its counts crossed
-  - `until("")`, `one_of` with no literals, or a part that matches nothing
+  - `until("")`, `one_of` with no literals, or an empty named part or parser
   - a name on an anchor, or `at_least` or `at_most` on a part that isn't a run
 
 A part that builds but can't run as native steps reports `Tier::Regex`, and `explain()` says why. A long counted run first in an unanchored part is one: put `start()` before it. Check that `tier()` is `Field` after a change, and read `explain()` when it isn't.

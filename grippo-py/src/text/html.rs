@@ -8,11 +8,10 @@
 
 //! `grippo.html`: `strip_html`.
 
-use std::borrow::Cow;
-
 use pyo3::types::{PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyResult, Python, pyfunction, wrap_pyfunction};
 
+use super::line::or_same;
 use crate::errors::guarded;
 use crate::fields::readable;
 use crate::gil::detached_over;
@@ -29,9 +28,6 @@ fn strip_html<'py>(py: Python<'py>, text: &Bound<'py, PyString>) -> PyResult<Bou
     guarded(|| {
         let hay = readable(text)?;
         let stripped = detached_over(py, hay.len(), || grippo::html::strip_html(&hay));
-        Ok(match stripped {
-            Cow::Borrowed(_) => text.clone(),
-            Cow::Owned(owned) => PyString::new(py, &owned),
-        })
+        Ok(or_same(text, &hay, &stripped))
     })
 }

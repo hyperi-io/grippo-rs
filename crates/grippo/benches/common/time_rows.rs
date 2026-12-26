@@ -57,10 +57,6 @@ use time03::{OffsetDateTime, PrimitiveDateTime};
 #[path = "time_samples.rs"]
 mod samples;
 
-// The consumer's reader: delete time_hand.rs, this `mod` and the loop in `rows` to take it out.
-#[path = "time_hand.rs"]
-mod hand;
-
 /// The record zones the zone rows rotate through, a named zone, an offset and another named zone.
 pub const ZONES: [&str; 3] = ["Australia/Sydney", "+11:00", "America/New_York"];
 
@@ -115,20 +111,14 @@ pub mod name {
     pub const EPOCH_TEXT_AUTO: &str = "epoch_text_auto";
 }
 
-/// What an arm gives for a sample.
-pub enum Out {
-    /// An instant: seconds since 1970 and the nanoseconds after them.
-    At(i64, i32),
-    /// The instant as RFC 3339 text, from a reader that writes it as it reads it.
-    Text(String),
-}
+/// The instant an arm gives for a sample: seconds since 1970 and the nanoseconds after them.
+pub struct Out(i64, i32);
 
 /// The finest unit an arm's reading holds, the unit the check compares in.
 #[derive(Clone, Copy)]
 pub enum Prec {
     Nanos,
     Micros,
-    Millis,
 }
 
 impl Prec {
@@ -136,7 +126,6 @@ impl Prec {
         match self {
             Self::Nanos => 1,
             Self::Micros => 1_000,
-            Self::Millis => 1_000_000,
         }
     }
 }
@@ -221,7 +210,7 @@ fn named(krate: &str, call: &str) -> String {
 
 // ---- Helpers.
 
-/// The year of a stamp with none: this one, as the consumer's reader takes it.
+/// The year of a stamp with none: this one.
 fn year() -> i16 {
     static YEAR: OnceLock<i16> = OnceLock::new();
     *YEAR.get_or_init(|| Timestamp::now().to_zoned_datetime(TimeZone::UTC).year())
@@ -232,11 +221,11 @@ fn call(mut f: impl FnMut(&str) -> Option<Out> + 'static) -> Call {
 }
 
 fn at(ts: Timestamp) -> Out {
-    Out::At(ts.as_second(), ts.subsec_nanosecond())
+    Out(ts.as_second(), ts.subsec_nanosecond())
 }
 
 fn chrono_at<Z: chrono::TimeZone>(d: DateTime<Z>) -> Out {
-    Out::At(d.timestamp(), d.timestamp_subsec_nanos().cast_signed())
+    Out(d.timestamp(), d.timestamp_subsec_nanos().cast_signed())
 }
 
 fn naive_at(n: NaiveDateTime) -> Out {
@@ -244,11 +233,11 @@ fn naive_at(n: NaiveDateTime) -> Out {
 }
 
 const fn time_at(d: OffsetDateTime) -> Out {
-    Out::At(d.unix_timestamp(), d.nanosecond().cast_signed())
+    Out(d.unix_timestamp(), d.nanosecond().cast_signed())
 }
 
 fn speedate_at(d: &SpeedDate) -> Out {
-    Out::At(d.timestamp_tz(), (d.time.microsecond * 1_000).cast_signed())
+    Out(d.timestamp_tz(), (d.time.microsecond * 1_000).cast_signed())
 }
 
 /// A zone from a record's text: `+hh:mm` as a fixed offset, else a name from the zone database.
@@ -270,7 +259,7 @@ fn jiff_zone(text: &str) -> Option<TimeZone> {
     }
 }
 
-/// A chrono zone: a fixed offset or a chrono-tz zone, as the consumer's reader holds one.
+/// A chrono zone: a fixed offset or a chrono-tz zone.
 enum Zone {
     Fixed(FixedOffset),
     Named(Tz),
@@ -653,7 +642,7 @@ fn httpdate() -> ArmDef {
                 .ok()?
                 .duration_since(UNIX_EPOCH)
                 .ok()?;
-            Some(Out::At(
+            Some(Out(
                 since.as_secs().cast_signed(),
                 since.subsec_nanos().cast_signed(),
             ))
@@ -877,87 +866,37 @@ fn alternatives<const AUTO: bool, T: Copy + 'static>(
     unit: EpochUnit,
     int: impl Fn(T) -> Option<i64> + Copy + 'static,
 ) -> [ArmDef; 4] {
+    let count = move |unit, c| int(c).map(|n| (picked::<AUTO>(unit, n), n));
     [
-        by_count(
+        read_by(unit, counts, named("jiff", "epoch"), count, jiff_count),
+        read_by(
             unit,
             counts,
-            Prec::Nanos,
-            named("jiff", "epoch"),
-            move |unit, c| {
-                let n = int(c)?;
-                match picked::<AUTO>(unit, n) {
-                    EpochUnit::Seconds => Timestamp::from_second(n),
-                    EpochUnit::Millis => Timestamp::from_millisecond(n),
-                    EpochUnit::Micros => Timestamp::from_microsecond(n),
-                    _ => Timestamp::from_nanosecond(i128::from(n)),
-                }
-                .ok()
-                .map(at)
-            },
-        ),
-        by_count(
-            unit,
-            counts,
-            Prec::Nanos,
             named("chrono", "from_timestamp"),
-            move |unit, c| {
-                let n = int(c)?;
-                match picked::<AUTO>(unit, n) {
-                    EpochUnit::Seconds => DateTime::from_timestamp(n, 0),
-                    EpochUnit::Millis => DateTime::from_timestamp_millis(n),
-                    EpochUnit::Micros => DateTime::from_timestamp_micros(n),
-                    _ => Some(DateTime::from_timestamp_nanos(n)),
-                }
-                .map(chrono_at)
-            },
+            count,
+            chrono_count,
         ),
-        by_count(
-            unit,
-            counts,
-            Prec::Nanos,
-            named("time", "epoch"),
-            move |unit, c| {
-                let n = int(c)?;
-                match picked::<AUTO>(unit, n) {
-                    EpochUnit::Seconds => OffsetDateTime::from_unix_timestamp(n),
-                    EpochUnit::Millis => {
-                        OffsetDateTime::from_unix_timestamp_nanos(i128::from(n) * 1_000_000)
-                    }
-                    EpochUnit::Micros => {
-                        OffsetDateTime::from_unix_timestamp_nanos(i128::from(n) * 1_000)
-                    }
-                    _ => OffsetDateTime::from_unix_timestamp_nanos(i128::from(n)),
-                }
-                .ok()
-                .map(time_at)
-            },
-        ),
-        by_count(
-            unit,
-            counts,
-            Prec::Nanos,
-            named("speedate", ""),
-            move |unit, c| {
-                let n = int(c)?;
-                let (second, micros) = match picked::<AUTO>(unit, n) {
-                    EpochUnit::Seconds => (n, 0),
-                    EpochUnit::Millis => (n.div_euclid(1_000), n.rem_euclid(1_000) * 1_000),
-                    EpochUnit::Micros => (n.div_euclid(1_000_000), n.rem_euclid(1_000_000)),
-                    _ => (
-                        n.div_euclid(1_000_000_000),
-                        n.rem_euclid(1_000_000_000) / 1_000,
-                    ),
-                };
-                SpeedDate::from_timestamp(second, u32::try_from(micros).ok()?)
-                    .ok()
-                    .as_ref()
-                    .map(speedate_at)
-            },
-        ),
+        read_by(unit, counts, named("time", "epoch"), count, time_count),
+        read_by(unit, counts, named("speedate", ""), count, speedate_count),
     ]
 }
 
-// Each crate's reading of a count in a unit and of a count of microseconds, for `held_mixed`.
+/// An arm that sizes a count by `count` and reads it by `read`, a function of its own type so
+/// the arm calls it directly.
+fn read_by<T: Copy + 'static>(
+    unit: EpochUnit,
+    counts: &'static [T],
+    name: String,
+    count: impl Fn(EpochUnit, T) -> Option<(EpochUnit, i64)> + Copy + 'static,
+    read: impl Fn(EpochUnit, i64) -> Option<Out> + Copy + 'static,
+) -> ArmDef {
+    by_count(unit, counts, Prec::Nanos, name, move |unit, c| {
+        let (unit, n) = count(unit, c)?;
+        read(unit, n)
+    })
+}
+
+// Each crate's reading of a count in a unit and of a count of microseconds.
 
 #[allow(
     clippy::inline_always,
@@ -1252,17 +1191,13 @@ fn frac_arms() -> Vec<ArmDef> {
             TimeDefaults::default(),
         ),
         ArmDef::new(named("jiff", "epoch"), Prec::Micros, || {
-            call(|text| Timestamp::from_microsecond(text_micros(text)?).ok().map(at))
+            call(|text| jiff_micros(text_micros(text)?))
         }),
         ArmDef::new(named("chrono", "from_timestamp"), Prec::Micros, || {
-            call(|text| DateTime::from_timestamp_micros(text_micros(text)?).map(chrono_at))
+            call(|text| chrono_micros(text_micros(text)?))
         }),
         ArmDef::new(named("time", "epoch"), Prec::Micros, || {
-            call(|text| {
-                OffsetDateTime::from_unix_timestamp_nanos(i128::from(text_micros(text)?) * 1_000)
-                    .ok()
-                    .map(time_at)
-            })
+            call(|text| time_micros(text_micros(text)?))
         }),
     ]
 }
@@ -1286,56 +1221,32 @@ fn float_alternatives<T: Copy + 'static>(
     unit: EpochUnit,
     float: impl Fn(T) -> Option<f64> + Copy + 'static,
 ) -> [ArmDef; 4] {
+    let micros = move |unit, c| float(c).map(|f| micros_of(unit, f));
     [
-        by_count(
+        micros_by(unit, counts, named("jiff", "epoch"), micros, jiff_micros),
+        micros_by(
             unit,
             counts,
-            Prec::Micros,
-            named("jiff", "epoch"),
-            move |unit, c| {
-                Timestamp::from_microsecond(micros_of(unit, float(c)?))
-                    .ok()
-                    .map(at)
-            },
-        ),
-        by_count(
-            unit,
-            counts,
-            Prec::Micros,
             named("chrono", "from_timestamp"),
-            move |unit, c| {
-                DateTime::from_timestamp_micros(micros_of(unit, float(c)?)).map(chrono_at)
-            },
+            micros,
+            chrono_micros,
         ),
-        by_count(
-            unit,
-            counts,
-            Prec::Micros,
-            named("time", "epoch"),
-            move |unit, c| {
-                let nanos = i128::from(micros_of(unit, float(c)?)) * 1_000;
-                OffsetDateTime::from_unix_timestamp_nanos(nanos)
-                    .ok()
-                    .map(time_at)
-            },
-        ),
-        by_count(
-            unit,
-            counts,
-            Prec::Micros,
-            named("speedate", ""),
-            move |unit, c| {
-                let micros = micros_of(unit, float(c)?);
-                SpeedDate::from_timestamp(
-                    micros.div_euclid(1_000_000),
-                    u32::try_from(micros.rem_euclid(1_000_000)).ok()?,
-                )
-                .ok()
-                .as_ref()
-                .map(speedate_at)
-            },
-        ),
+        micros_by(unit, counts, named("time", "epoch"), micros, time_micros),
+        micros_by(unit, counts, named("speedate", ""), micros, speedate_micros),
     ]
+}
+
+/// [`read_by`] for a float, read as its count of microseconds.
+fn micros_by<T: Copy + 'static>(
+    unit: EpochUnit,
+    counts: &'static [T],
+    name: String,
+    micros: impl Fn(EpochUnit, T) -> Option<i64> + Copy + 'static,
+    read: impl Fn(i64) -> Option<Out> + Copy + 'static,
+) -> ArmDef {
+    by_count(unit, counts, Prec::Micros, name, move |unit, c| {
+        read(micros(unit, c)?)
+    })
 }
 
 // ---- The references: jiff's answer for each sample.
@@ -2447,7 +2358,7 @@ fn path_rows(want: Want, rows: &mut Vec<Row>) {
     }
 }
 
-/// Every row, with its arms and, where the consumer's reader takes the text, its `hand` arm.
+/// Every row, with its arms.
 pub fn rows() -> Vec<Row> {
     rows_for(Want::All)
 }
@@ -2462,11 +2373,6 @@ pub fn rows_for(want: Want) -> Vec<Row> {
     held_rows(want, &mut rows);
     invalid_rows(want, &mut rows);
     path_rows(want, &mut rows);
-    for row in &mut rows {
-        if let Some(arm) = hand::arm_for(row.name) {
-            row.arms.push(arm);
-        }
-    }
     rows
 }
 
@@ -2474,19 +2380,15 @@ pub fn rows_for(want: Want) -> Vec<Row> {
 
 /// An arm's answer as an instant in nanoseconds, or none.
 fn instant(out: Option<Out>) -> Option<i128> {
-    match out? {
-        Out::At(seconds, nanos) => Some(i128::from(seconds) * 1_000_000_000 + i128::from(nanos)),
-        Out::Text(text) => text.parse::<Timestamp>().ok().map(Timestamp::as_nanosecond),
-    }
+    let Out(seconds, nanos) = out?;
+    Some(i128::from(seconds) * 1_000_000_000 + i128::from(nanos))
 }
 
 /// An arm's answer folded to a number, so a counted call can't be dropped.
 pub fn digest(out: Option<Out>) -> u64 {
-    match out {
-        Some(Out::At(seconds, nanos)) => seconds.cast_unsigned() ^ u64::from(nanos.cast_unsigned()),
-        Some(Out::Text(text)) => text.len() as u64,
-        None => 0,
-    }
+    out.map_or(0, |Out(seconds, nanos)| {
+        seconds.cast_unsigned() ^ u64::from(nanos.cast_unsigned())
+    })
 }
 
 /// An arm that gave a different answer than the reference, and the first samples it differed on.

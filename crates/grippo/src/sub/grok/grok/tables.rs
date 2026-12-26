@@ -25,12 +25,13 @@ use regex_automata::hybrid::dfa::{Cache, DFA};
 use regex_automata::nfa::thompson;
 use regex_automata::util::alphabet::Unit;
 use regex_automata::{Anchored, Input, MatchKind};
-use regex_syntax::hir::{Hir, HirKind, Look};
+use regex_syntax::hir::Look;
 
 use super::budget::Budget;
+use super::plan::starts_at_start;
 
 /// The most bytes of a line a table reads.
-const DEPTH: usize = 16;
+const DEPTH: usize = 64;
 
 /// The most states a table holds.
 const STATES: usize = 128;
@@ -78,13 +79,11 @@ const UNKNOWN: u8 = u8::MAX - 2;
 /// The first states of one anchored DFA, each entry read from the DFA by the
 /// first line that reaches it.
 struct Table {
-    /// A row a state, an entry a byte class: the next state, [`DEAD`],
-    /// [`OPEN`], or [`UNKNOWN`] until a line reads it.
+    /// For each byte class an entry a state, so a byte's class and the state add up to its
+    /// entry: the next state, [`DEAD`], [`OPEN`], or [`UNKNOWN`] until a line reads it.
     rows: Box<[AtomicU8]>,
-    /// The DFA's class of each byte.
-    classes: [u8; 256],
-    /// Entries in a row.
-    stride: usize,
+    /// Where the entries of each byte's class start.
+    classes: [u16; 256],
     /// The DFA the unknown entries are read from, dropped with its cache once
     /// every entry of every row is known or the work has run out.
     grow: Mutex<Option<Box<Grow>>>,
@@ -173,7 +172,7 @@ impl Grow {
 
     /// Whether nothing more can be read: the work is spent, or every entry of every row is known.
     const fn finished(&self) -> bool {
-        self.spent || self.unread == 0
+        self.spent || self.unread == 0 || self.work.left() < self.per_transition
     }
 }
 
@@ -213,15 +212,15 @@ impl Table {
         if start.is_dead() || start.is_quit() || start.is_match() {
             return None;
         }
-        let classes = dfa.byte_classes();
-        let stride = classes.alphabet_len() - 1;
-        let mut by_class = [0_u8; 256];
+        let by_byte = dfa.byte_classes();
+        let stride = by_byte.alphabet_len() - 1;
+        let mut classes = [0_u16; 256];
         let mut reps = vec![0_u8; stride];
         for b in 0..=u8::MAX {
-            by_class[usize::from(b)] = classes.get(b);
+            classes[usize::from(b)] = u16::try_from(usize::from(by_byte.get(b)) * STATES).ok()?;
         }
-        for b in classes.representatives(..).filter_map(Unit::as_u8) {
-            *reps.get_mut(usize::from(by_class[usize::from(b)]))? = b;
+        for b in by_byte.representatives(..).filter_map(Unit::as_u8) {
+            *reps.get_mut(usize::from(by_byte.get(b)))? = b;
         }
         let mut grow = Grow {
             per_transition: nfa.states().len().max(1),
@@ -242,49 +241,47 @@ impl Table {
             .map(|_| AtomicU8::new(UNKNOWN))
             .collect();
         for class in 0..stride {
-            rows[class].store(grow.read(0, class), Ordering::Relaxed);
+            rows[class * STATES].store(grow.read(0, class), Ordering::Relaxed);
         }
-        let refused = (0..=u8::MAX)
-            .filter(|&b| {
-                rows[usize::from(by_class[usize::from(b)])].load(Ordering::Relaxed) == DEAD
-            })
+        let refused = classes
+            .iter()
+            .filter(|&&class| rows[usize::from(class)].load(Ordering::Relaxed) == DEAD)
             .count();
         (!grow.spent && refused >= MIN_REFUSED).then(|| Self {
             rows,
-            classes: by_class,
-            stride,
+            classes,
             grow: Mutex::new((!grow.finished()).then(|| Box::new(grow))),
         })
     }
 
-    /// The state after `b` from `state`: [`DEAD`], [`OPEN`] or the next row.
+    /// The state after `b` from `state`: [`DEAD`], [`OPEN`] or the next state.
     /// An entry no line has reached is read from the DFA now.
     #[inline]
     fn step(&self, state: usize, b: u8) -> u8 {
-        let class = usize::from(self.classes[usize::from(b)]);
-        match self.rows[state * self.stride + class].load(Ordering::Relaxed) {
-            UNKNOWN => self.read(state, class),
+        let at = usize::from(self.classes[usize::from(b)]) + state;
+        match self.rows[at].load(Ordering::Relaxed) {
+            UNKNOWN => self.read(at),
             entry => entry,
         }
     }
 
-    /// Reads the entry of `class` at row `state` from the DFA and keeps it,
+    /// Reads the entry at `at` from the DFA and keeps it,
     /// before another thread can take the lock and read it again. A line that
     /// finds another thread reading takes [`OPEN`] and leaves the entry for a
     /// later line. Once the DFA is dropped every entry left is [`OPEN`].
     #[cold]
     #[inline(never)]
-    fn read(&self, state: usize, class: usize) -> u8 {
+    fn read(&self, at: usize) -> u8 {
         let Ok(mut held) = self.grow.try_lock() else {
             return OPEN;
         };
-        let slot = &self.rows[state * self.stride + class];
+        let slot = &self.rows[at];
         let known = slot.load(Ordering::Relaxed);
         if known != UNKNOWN {
             return known;
         }
         let (entry, finished) = held.as_mut().map_or((OPEN, false), |grow| {
-            (grow.read(state, class), grow.finished())
+            (grow.read(at % STATES, at / STATES), grow.finished())
         });
         slot.store(entry, Ordering::Relaxed);
         if finished {
@@ -293,21 +290,24 @@ impl Table {
         entry
     }
 
-    /// Whether `bytes`, read in order, end in a dead state within [`DEPTH`],
-    /// and how many it read.
+    /// Whether `bytes`, read in order, end in a dead state, and how many it read.
     #[inline]
-    fn walk<'a>(&self, bytes: impl Iterator<Item = &'a u8>) -> (bool, usize) {
+    fn walk<'a>(&self, mut bytes: impl ExactSizeIterator<Item = &'a u8>) -> (bool, usize) {
+        let (rows, len) = (&*self.rows, bytes.len());
         let mut state = 0_usize;
-        let mut walked = 0;
-        for &b in bytes.take(DEPTH) {
-            walked += 1;
-            match self.step(state, b) {
-                DEAD => return (true, walked),
-                OPEN => return (false, walked),
-                next => state = usize::from(next),
+        while let Some(&b) = bytes.next() {
+            let at = usize::from(self.classes[usize::from(b)]) + state;
+            state = usize::from(rows[at].load(Ordering::Relaxed));
+            if state >= usize::from(UNKNOWN) {
+                if state == usize::from(UNKNOWN) {
+                    state = usize::from(self.read(at));
+                }
+                if state >= usize::from(OPEN) {
+                    return (state == usize::from(DEAD), len - bytes.len());
+                }
             }
         }
-        (false, walked)
+        (false, len)
     }
 }
 
@@ -338,9 +338,8 @@ impl Tables {
         let (mut starts, mut ends) = (true, true);
         for regex in regexes {
             let hir = regex_syntax::parse(regex).ok()?;
-            let (start, end) = anchors(&hir);
-            starts &= start;
-            ends &= end;
+            starts &= starts_at_start(&hir);
+            ends &= hir.properties().look_set_suffix().contains(Look::End);
             hirs.push(hir);
         }
         let compile = |reverse: bool| {
@@ -427,51 +426,38 @@ impl Tables {
     /// each in turn, so it costs twice the shallower refusal.
     #[inline]
     pub(super) fn refuses(&self, h: &[u8]) -> (bool, usize) {
+        let n = DEPTH.min(h.len());
         match (&self.open, &self.close) {
-            (Some(open), None) => open.walk(h.iter()),
-            (None, Some(close)) => close.walk(h.iter().rev()),
+            (Some(open), None) => open.walk(h[..n].iter()),
+            (None, Some(close)) => close.walk(h[h.len() - n..].iter().rev()),
             (Some(open), Some(close)) => {
-                let (mut a, mut z) = (Some(0_usize), Some(0_usize));
-                let n = DEPTH.min(h.len());
+                let (mut a, mut z, mut read) = (Some(0_usize), Some(0_usize), 0);
                 for k in 0..n {
                     if let Some(state) = a {
+                        read += 1;
                         match open.step(state, h[k]) {
-                            DEAD => return (true, 2 * k + 1),
+                            DEAD => return (true, read),
                             OPEN => a = None,
                             next => a = Some(usize::from(next)),
                         }
                     }
                     if let Some(state) = z {
+                        read += 1;
                         match close.step(state, h[h.len() - 1 - k]) {
-                            DEAD => return (true, 2 * k + 2),
+                            DEAD => return (true, read),
                             OPEN => z = None,
                             next => z = Some(usize::from(next)),
                         }
                     }
                     if a.is_none() && z.is_none() {
-                        return (false, 2 * k + 2);
+                        break;
                     }
                 }
-                (false, 2 * n)
+                (false, read)
             }
             (None, None) => (false, 0),
         }
     }
-}
-
-/// Whether a pattern starts with `^` and ends with `$`, as the end and start
-/// of the input.
-fn anchors(hir: &Hir) -> (bool, bool) {
-    let HirKind::Concat(subs) = hir.kind() else {
-        return (false, false);
-    };
-    let look = |h: Option<&Hir>, which: Look| {
-        h.is_some_and(|h| matches!(h.kind(), HirKind::Look(l) if *l == which))
-    };
-    (
-        look(subs.first(), Look::Start),
-        look(subs.last(), Look::End),
-    )
 }
 
 #[cfg(test)]
@@ -495,7 +481,7 @@ mod tests {
         let first_rows: usize = [&tables.open, &tables.close]
             .into_iter()
             .flatten()
-            .map(|t| t.stride)
+            .map(|t| t.rows.len() / STATES)
             .sum();
         assert_eq!(tables.known(), first_rows, "the first row of each table");
         assert!(tables.refuses_line(br#"{"time":"2016-12-22"}"#));
@@ -587,6 +573,54 @@ mod tests {
             sweep.contains(&Some(0)),
             "no work budget spent the tables out: {sweep:?}"
         );
+    }
+
+    /// Work that a table's first row spends to the last unit leaves no DFA held.
+    #[test]
+    fn a_first_row_that_spends_the_work_exactly_drops_the_dfa() {
+        let built: Vec<Vec<(usize, usize)>> = (1..64)
+            .filter_map(|work| Tables::build_within(&["^ab"], CACHE, NFA, work))
+            .map(|t| t.holding())
+            .collect();
+        assert_eq!(built.first(), Some(&Vec::new()), "{built:?}");
+        assert!(
+            built.last().is_some_and(|held| held.len() == 1),
+            "{built:?}"
+        );
+    }
+
+    /// A walk counts the bytes each table read, and a table that has stopped
+    /// reads no more.
+    #[test]
+    fn a_walk_counts_the_bytes_it_read() {
+        let regex = "^\\b\u{e9}abcdefghijklmno$";
+        let tables = Tables::build(&[regex]).unwrap();
+        assert!(tables.has_open() && tables.has_close());
+        let rows: [(&str, bool, usize); 3] = [
+            // The first byte stops one table, and the other reads back to it.
+            ("\u{e9}abcdefghijklmno", false, 17),
+            ("aabcdefghijklmno", true, 1),
+            ("\u{e9}abcdefghijklmnx", true, 2),
+        ];
+        for (line, refused, read) in rows {
+            assert_eq!(tables.refuses(line.as_bytes()), (refused, read), "{line}");
+        }
+    }
+
+    /// An anchor is one wherever every match starts or ends with it.
+    #[test]
+    fn an_anchor_in_a_group_or_every_branch_gives_a_table() {
+        for (regex, open, close) in [
+            ("(^abc)$", true, true),
+            ("^(?:abc$)", true, true),
+            ("^abc|^abd", true, false),
+            ("^abc|abd", false, false),
+            ("(?m:^abc$)", false, false),
+        ] {
+            let built = Tables::build(&[regex]);
+            let ends = built.map_or((false, false), |t| (t.has_open(), t.has_close()));
+            assert_eq!(ends, (open, close), "{regex}");
+        }
     }
 
     /// A DFA whose cache is too small to hold the states read gives no table

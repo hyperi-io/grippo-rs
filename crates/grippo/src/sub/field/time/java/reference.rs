@@ -15,8 +15,8 @@ use jiff::tz::{Offset, TimeZone};
 use proptest::prelude::{ProptestConfig, Strategy, TestCaseError, prop, prop_oneof, proptest};
 
 use super::{
-    Clock, JavaPattern, MAX_READINGS, Node, Tok, Year, ZoneRead, ZoneText, Zulu, civil, number,
-    text_zone, tree, year_digits,
+    Clock, JavaPattern, MAX_READINGS, Node, Tok, Year, ZoneRead, ZoneText, Zulu, civil, noon_side,
+    number, text_zone, tree, year_digits,
 };
 use crate::sub::field::time::{
     FormatError, RangeError, Stamp, TextZone, TimeDefaults, TimeError, TimeFormat, num,
@@ -42,6 +42,8 @@ enum Piece {
         max: usize,
     },
     Nanos,
+    /// `N`: nanoseconds since midnight.
+    DayNanos,
     /// `k`: 1 to 24, which jiff has no directive for.
     ClockHour,
     /// `G`: `AD` or `BC`.
@@ -97,6 +99,7 @@ impl Reading {
         let mut bc = false;
         let mut digits = 0;
         let mut hour_of_day = None;
+        let mut nano_time = None;
         if let [Piece::Strtime(fmt)] = self.pieces.as_slice() {
             tm = strtime::parse(fmt, input).map_err(TimeError::read)?;
         } else {
@@ -174,6 +177,20 @@ impl Reading {
                         tm.set_year(Some(year)).map_err(TimeError::read)?;
                         used
                     }
+                    Piece::DayNanos => {
+                        let n = run(rest, 0).min(18);
+                        if n == 0 {
+                            return Err(TimeError::Shape("a timestamp in the Java pattern"));
+                        }
+                        let of_day = jiff::SignedDuration::from_nanos(num(&rest[..n]));
+                        let time = jiff::civil::Time::midnight()
+                            .checked_add(of_day)
+                            .map_err(|_| TimeError::Range(RangeError::Hour))?;
+                        if nano_time.replace(time).is_some_and(|held| held != time) {
+                            return Err(TimeError::Shape("a timestamp in the Java pattern"));
+                        }
+                        n
+                    }
                     Piece::Nanos => {
                         let n = run(rest, 0).min(9);
                         if n == 0 {
@@ -196,6 +213,10 @@ impl Reading {
                     .map_err(TimeError::read)?;
             }
         }
+        if let Some(time) = nano_time {
+            take_day_nanos(&mut tm, time, hour_of_day)?;
+            hour_of_day = Some(time.hour());
+        }
         if let (Some(hour), Some(m)) = (hour_of_day, tm.meridiem())
             && (hour >= 12) != (m == Meridiem::PM)
         {
@@ -213,6 +234,36 @@ impl Reading {
         let dt = civil(&mut tm, (d, zone), (self.year, digits), self.clock)?;
         place(dt, zone, d)
     }
+}
+
+/// Gives `tm` the time `N` read, refusing a clock field that read another. With no `a`, an hour
+/// `H` and `k` didn't read is the 12-hour clock's.
+fn take_day_nanos(
+    tm: &mut BrokenDownTime,
+    time: jiff::civil::Time,
+    hour_of_day: Option<i8>,
+) -> Result<(), TimeError> {
+    let twelve = hour_of_day.is_none() && tm.meridiem().is_none();
+    let read = match (hour_of_day, tm.meridiem()) {
+        (None, Some(m)) => tm.hour().map(|hour| noon_side(m, hour)),
+        _ => tm.hour(),
+    };
+    let differs = read.is_some_and(|h| h != time.hour() && !(twelve && h % 12 == time.hour() % 12))
+        || tm
+            .meridiem()
+            .is_some_and(|m| (time.hour() >= 12) != (m == Meridiem::PM))
+        || tm.minute().is_some_and(|m| m != time.minute())
+        || tm.second().is_some_and(|s| s != time.second())
+        || tm
+            .subsec_nanosecond()
+            .is_some_and(|ns| ns != time.subsec_nanosecond());
+    if differs {
+        return Err(TimeError::Shape("a timestamp in the Java pattern"));
+    }
+    // Without the `AM` or `PM` jiff gives a time.
+    let mut part = BrokenDownTime::from(time);
+    part.set_meridiem(None);
+    merge(tm, &part).map_err(TimeError::read)
 }
 
 /// Copy what one strtime run read into the fields read so far.
@@ -315,10 +366,11 @@ fn lower(toks: &[Tok]) -> Result<Reading, String> {
             } else {
                 Piece::Skip { min: n, max: n }
             }),
-            ('n' | 'N', _) => Some(Piece::Nanos),
+            ('n', _) => Some(Piece::Nanos),
+            ('N', _) => Some(Piece::DayNanos),
             ('y' | 'u' | 'Y', 2) => Some(Piece::Year2),
             ('y' | 'u', _) => Some(Piece::Year),
-            ('H', 1 | 2) if meridiem => Some(Piece::HourOfDay),
+            ('H', 1 | 2) if meridiem || has(&['N']) => Some(Piece::HourOfDay),
             ('k', 1 | 2) => Some(Piece::ClockHour),
             ('G', 1..=3) => Some(Piece::Era),
             ('z' | 'v' | 'V', _) | ('Z', 4) => Some(Piece::Zone(ZoneText::Name)),
@@ -354,10 +406,11 @@ fn lower(toks: &[Tok]) -> Result<Reading, String> {
     if !fmt.is_empty() {
         pieces.push(Piece::Strtime(fmt));
     }
-    let hour = has(&['H', 'k', 'h']);
-    let (minute, second, fraction) = (has(&['m']), has(&['s']), has(&['S', 'n', 'N']));
+    let hour = has(&['H', 'k', 'h', 'N']);
+    let (minute, second) = (has(&['m', 'N']), has(&['s', 'N']));
+    let fraction = has(&['S', 'n']);
     let gap = hour && (second || fraction) && !(minute && second);
-    let clock = if gap || (has(&['h']) && !meridiem) {
+    let clock = if !has(&['N']) && (gap || (has(&['h']) && !meridiem)) {
         Clock::Dropped
     } else {
         Clock::Kept
@@ -410,6 +463,7 @@ const PIECES: Pieces = &[
     ("SSS", &["123", "5", "1234567890"]),
     ("S", &["7"]),
     ("n", &["9196243", "x"]),
+    ("N", &["3600000000005", "86400000000000", "7"]),
     ("XXX", &["+11:00", "Z", "-0530", "+19:00"]),
     ("X", &["Z", "+05"]),
     ("xx", &["+1100", "Z"]),
@@ -518,8 +572,8 @@ const ROWS: &[(&str, &str)] = &[
         "Sun, Mar 14, 2021 19:26:53.5 AEST",
     ),
     (
-        "yyyy-MM-dd HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X",
-        "2016-02-29 10:42:23.125-0700",
+        "dd-MM-yyyy HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X",
+        "29-02-2024 10:17:36.125-0700",
     ),
     ("yyyy-MM-dd[[ HH]:mm]", "2026-01-15 10:30"),
     ("yyyy-MM-dd[ HH", "2026-01-15 10"),

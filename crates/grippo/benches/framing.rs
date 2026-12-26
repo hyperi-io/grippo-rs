@@ -6,7 +6,7 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! 2,000 records of about 200 bytes, framed whole by each framer, beside a
+//! 2,000 records of about 200 bytes, ours whole by each framer, beside a
 //! memchr split of the same records one a line. A `memchr` arm is the floor
 //! for its framer, not a rival: it finds the delimiters and does nothing
 //! else.
@@ -79,8 +79,30 @@ fn container(format: ContainerFormat) -> FramingConfig {
 /// One arm pair: the framer on `body`, and memchr splitting `lines` at
 /// `delimiter`.
 fn pair(c: &mut Criterion, name: &str, framing: FramingConfig, body: &[u8], lines: &[u8]) {
+    let container = matches!(framing, FramingConfig::Container(_));
     let plan = plan(framing);
     let now = Instant::now();
+    let delimiter = if name == "nul" { 0 } else { b'\n' };
+    let mut state = FrameState::default();
+    let (mut frames, mut last) = (Vec::new(), Vec::new());
+    plan.frame(body, &mut state, now, &mut frames).unwrap();
+    plan.finish(&mut state, &mut last).unwrap();
+    assert!(last.is_empty(), "{name}: a frame held to the end");
+    let ours: Vec<&[u8]> = frames.iter().map(|f| f.bytes.as_ref()).collect();
+    let same = if container {
+        // A frame is a line of the same format, and every fourth message runs on into the next.
+        let texts = (0..RECORDS).filter(|n| n % 4 != 0).map(|n| {
+            (n - usize::from(n % 4 == 1)..=n)
+                .map(message)
+                .collect::<String>()
+        });
+        let holds = |(ours, text): (&&[u8], String)| memchr::memmem::find(ours, text.as_bytes());
+        ours.len() == texts.clone().count()
+            && ours.iter().zip(texts).all(|one| holds(one).is_some())
+    } else {
+        lines.split(|&b| b == delimiter).take(RECORDS).eq(ours)
+    };
+    assert!(same, "{name}: the framer gives other frames");
     let mut g = c.benchmark_group(format!("framing/{name}"));
     g.throughput(Throughput::Bytes(body.len() as u64));
     g.bench_function("framer", |b| {
@@ -93,7 +115,7 @@ fn pair(c: &mut Criterion, name: &str, framing: FramingConfig, body: &[u8], line
             black_box(frames.len())
         });
     });
-    let delimiter = if name == "nul" { 0 } else { b'\n' };
+    g.throughput(Throughput::Bytes(lines.len() as u64));
     g.bench_function("memchr", |b| {
         b.iter(|| {
             let mut frames: Vec<&[u8]> = Vec::with_capacity(RECORDS);

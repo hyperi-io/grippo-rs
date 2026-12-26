@@ -333,10 +333,10 @@ const JUDGED: &[Judged] = &[
         &[(
             "five hex groups of 8, 4, 4, 4 and 12, a form little else takes",
             &[
-                ("123e4567-e89b-12d3-a456-426614174000", 0, Out::M(36)),
+                ("9b2c4e71-5a08-11d3-8c16-2e7a90b4d5f1", 0, Out::M(36)),
                 ("ABCDEF01-2345-6789-abcd-ef0123456789", 0, Out::M(36)),
                 ("123e456-e89b-12d3-a456-426614174000", 0, Out::No),
-                ("123e4567-e89b-12d3-a456", 0, Out::No),
+                ("9b2c4e71-5a08-11d3-8c16", 0, Out::No),
             ],
         )],
     ),
@@ -870,7 +870,7 @@ fn the_tables_name_every_field() {
     for f in FIELDS {
         assert!(
             JUDGED.iter().any(|(n, ..)| *n == f.name),
-            "{} has no judged figure",
+            "{} has no judged figure: add it to JUDGED in this file",
             f.name
         );
     }

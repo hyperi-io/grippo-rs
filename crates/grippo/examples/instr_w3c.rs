@@ -15,6 +15,10 @@
 //! - `csv`: the csv crate's `Reader`, space-delimited with `#` lines skipped,
 //!   the names read from the `#Fields:` line first.
 //!
+//! The corpus files are 13 records in 1.5 KB, so building a reader for each is most of
+//! `csv`'s count. `-stream` runs the same three over each file with its records repeated
+//! to 64 KB, read by one reader.
+//!
 //! Before any arm runs, `split` and `csv` are held to grippo's names and
 //! values on every record. `csv` reads no second `#Fields:` line in a file,
 //! and no corpus file has one. Run
@@ -47,8 +51,29 @@ fn bodies() -> Vec<Vec<u8>> {
     corpus::files("w3c").map(|(_, _, bytes)| bytes).collect()
 }
 
+/// [`bodies`] with each file's records repeated, in order, to 64 KB.
+fn streams() -> Vec<Vec<u8>> {
+    let grown = |body: Vec<u8>| {
+        let records: Vec<&[u8]> = lines(&body).filter(|line| line[0] != b'#').collect();
+        let mut out = body.clone();
+        while out.len() < 64 << 10 {
+            for record in &records {
+                if out.last() != Some(&b'\n') {
+                    out.push(b'\n');
+                }
+                out.extend_from_slice(record);
+            }
+        }
+        out
+    };
+    bodies().into_iter().map(grown).collect()
+}
+
 fn lines(body: &[u8]) -> impl Iterator<Item = &[u8]> {
-    body.split(|&b| b == b'\n')
+    let mut start = 0;
+    memchr::memchr_iter(b'\n', body)
+        .chain([body.len()])
+        .map(move |end| &body[std::mem::replace(&mut start, end + 1)..end])
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
         .filter(|line| !line.is_empty())
 }
@@ -169,15 +194,14 @@ fn csv_pass(bodies: &[Vec<u8>], record: &mut ByteRecord, mut field: impl FnMut(&
 
 /// Holds `split` and `csv` to grippo's names and values before any arm is
 /// counted.
-fn same_fields() {
-    let bodies = bodies();
+fn same_fields(bodies: &[Vec<u8>]) {
     let mut ours = Collect::default();
-    grippo_pass(&bodies, &mut ours);
+    grippo_pass(bodies, &mut ours);
     let (mut split, mut csv) = (Vec::new(), Vec::new());
-    split_pass(&bodies, |name, bytes| {
+    split_pass(bodies, |name, bytes| {
         split.push((name.to_owned(), bytes.to_vec(), Hint::Text));
     });
-    csv_pass(&bodies, &mut ByteRecord::new(), |name, bytes| {
+    csv_pass(bodies, &mut ByteRecord::new(), |name, bytes| {
         csv.push((name.to_owned(), bytes.to_vec(), Hint::Text));
     });
     assert_ne!(ours.0.len(), 0, "grippo wrote no field");
@@ -185,19 +209,25 @@ fn same_fields() {
     assert_eq!(ours.0, csv);
 }
 
-fn arm(name: &'static str, pass: impl Fn(&[Vec<u8>]) -> u64 + 'static) -> Arm {
+/// `pass` over the corpus files, and over [`streams`] as `-stream`.
+fn arm(name: &'static str, pass: impl Fn(&[Vec<u8>]) -> u64 + 'static) -> [Arm; 2] {
     let pass = Rc::new(pass);
-    Arm::new(name, move || {
-        let (bodies, pass) = (bodies(), Rc::clone(&pass));
-        eprintln!("{name} reads {} value bytes", pass(&bodies));
-        let iteration: Iteration = Box::new(move |_| pass(&bodies));
-        iteration
+    [("", bodies as fn() -> Vec<Vec<u8>>), ("-stream", streams)].map(|(tail, bodies)| {
+        let pass = Rc::clone(&pass);
+        Arm::new(format!("{name}{tail}"), move || {
+            let (bodies, pass) = (bodies(), Rc::clone(&pass));
+            eprintln!("{name}{tail} reads {} value bytes", pass(&bodies));
+            let iteration: Iteration = Box::new(move |_| pass(&bodies));
+            iteration
+        })
     })
 }
 
 fn main() -> ExitCode {
-    same_fields();
-    let arms = vec![
+    corpus::committed_only();
+    same_fields(&bodies());
+    same_fields(&streams());
+    let arms = [
         arm("grippo", |bodies| {
             let mut out = Count::default();
             grippo_pass(bodies, &mut out);
@@ -220,5 +250,6 @@ fn main() -> ExitCode {
             count.0
         }),
     ];
+    let arms: Vec<Arm> = arms.into_iter().flatten().collect();
     instr::run("instr_w3c", &arms)
 }

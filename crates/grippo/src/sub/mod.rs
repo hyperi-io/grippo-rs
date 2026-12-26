@@ -11,6 +11,8 @@
 //! The modules grippo is built from. The crate root re-exports the public
 //! surface, and a path only this tree holds can change in any release.
 
+#[cfg(feature = "check")]
+pub mod check;
 pub mod core;
 #[cfg(feature = "expr")]
 pub mod expr;
@@ -31,13 +33,6 @@ pub mod grok_patterns;
     feature = "record"
 ))]
 pub mod json;
-#[cfg(any(
-    feature = "field",
-    feature = "json",
-    feature = "record",
-    feature = "strmatch",
-    feature = "xml"
-))]
 pub mod kernel;
 #[cfg(feature = "parse")]
 pub mod parser;

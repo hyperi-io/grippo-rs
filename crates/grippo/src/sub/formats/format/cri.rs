@@ -7,7 +7,8 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! `<RFC 3339 time> <stdout|stderr> <F|P>[:<tag>...] <message>`, as container
-//! runtimes write a pod's log file.
+//! runtimes write a pod's log file. The time is read by its layout, its month
+//! and hour unchecked, because a runtime wrote it.
 //!
 //! The tag field is a `:`-separated list whose first tag is `P` or `F`, as
 //! the kubelet's `LogTag` in cri-api has it. Any tags after the first are the
@@ -17,8 +18,6 @@
 //! the `container` framing, behind the `framing` feature, joins to the rest
 //! of its line. Docker's json-file lines are JSON, so the `ndjson` parser
 //! reads them.
-
-use std::ops::Range;
 
 use crate::sub::core::tier::Tier;
 use crate::sub::field::field::{Scan, field};
@@ -94,20 +93,6 @@ impl Parser for Cri {
 
     fn signature(&self) -> &Signature {
         &self.signature
-    }
-
-    /// A CRI line has no escape: a value goes in as it is, and the re-parse
-    /// a write-back runs refuses one that doesn't read back.
-    fn escape_value(
-        &self,
-        _input: &[u8],
-        _field: usize,
-        at: Range<usize>,
-        value: &[u8],
-        out: &mut Vec<u8>,
-    ) -> Option<Range<usize>> {
-        out.extend_from_slice(value);
-        Some(at)
     }
 
     fn parse<'a>(

@@ -83,7 +83,7 @@ fn json(out: &mut JsonText, value: DeValue<'_>) {
         DeValue::Table(table) => out.object(
             table
                 .into_iter()
-                .map(|(k, v)| (k.into_inner().into_owned(), v.into_inner())),
+                .map(|(k, v)| (k.into_inner(), v.into_inner())),
             json,
         ),
     }
@@ -196,6 +196,7 @@ fn same_fields() {
 }
 
 fn main() -> ExitCode {
+    corpus::committed_only();
     same_fields();
     let arms = vec![
         Arm::new("grippo", || {

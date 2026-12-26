@@ -20,16 +20,14 @@
 //! refused without `u`.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::OnceLock;
 
 use super::charset::{self, Set};
 use super::dialect::{
-    self, BACKREFERENCE, JAVA_CATEGORIES, JAVA_SCRIPTS, LOOKAROUND, NEST_LIMIT, Read, TOO_DEEP,
-    literal,
+    self, BACKREFERENCE, Interval, JAVA_CATEGORIES, JAVA_SCRIPTS, LOOKAROUND, NEST_LIMIT, Read,
+    TOO_DEEP, coded, digit_run, literal, number, word_name,
 };
-
-/// The most an interval's count may be here.
-const INTERVAL_MAX: u32 = 1000;
 
 /// Why a multi-line `^` or `$` needs the backtracking tier.
 const MULTILINE: &str = "a multi-line ^ or $ runs only on the backtracking tier, since \
@@ -69,11 +67,11 @@ struct Frame {
 
 /// `pattern`, a `/source/flags` literal or a bare source, in the regex
 /// crate's syntax.
-pub(super) fn syntax(pattern: &str) -> Result<Read, &'static str> {
+pub(super) fn syntax(pattern: &str, sets: bool) -> Result<Read, &'static str> {
     let (source, flags, literal_form) = split(pattern)?;
-    let first = read(source, flags, literal_form, false)?;
+    let first = read(source, flags, literal_form, false, sets)?;
     let read = if first.0.backtrack.is_some() && first.1 {
-        read(source, flags, literal_form, true)?.0
+        read(source, flags, literal_form, true, sets)?.0
     } else {
         first.0
     };
@@ -93,8 +91,8 @@ const CAPTURE_RESET: &str = "a capture group inside a repeat that some iteration
 
 /// Refuse a pattern whose repeats JavaScript runs differently: an iteration
 /// that matches nothing is rejected, and each iteration clears the captures
-/// inside it. Lookaround bodies are checked on their own, since the proxy
-/// erases them.
+/// inside it. Each lookaround body is checked once, apart from the text around
+/// it.
 fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
     use super::pcre::{JsProxy, proxy_with};
     let parse = |proxy: &str| {
@@ -133,26 +131,36 @@ fn check_empty_iteration(text: &str) -> Result<(), &'static str> {
             );
         if filled { "(?:(?s:.))" } else { "(?:(?s:.)*)" }
     };
-    let mut bodies = Vec::new();
+    let mut refused = None;
+    let mut body = |open: &str, holds_look: bool, proxy: &str| {
+        let body = parse(proxy).map_or_else(
+            |why| Reads {
+                refused: Some(why),
+                ..Reads::default()
+            },
+            |hir| reads(&hir),
+        );
+        refused = refused.or(body.refused);
+        // A negative lookahead's captures are unset after it, whichever iteration ran it.
+        if !body.captures || (open == "(?!" && !has_backref) {
+            ""
+        } else if open == "(?=" && !holds_look && !body.unset && !has_backref {
+            "()"
+        } else {
+            // fancy-regex 0.21.0 keeps the old start of a capture set again before its last
+            // end, but for one in a lookahead the regex crate runs whole.
+            "(?:()|)"
+        }
+    };
     let whole = proxy_with(
         text,
         Some(JsProxy {
             backref: &backref,
-            bodies: &mut bodies,
+            body: &mut body,
         }),
     );
-    reads(&parse(&whole)?).refused.map_or(Ok(()), Err)?;
-    for body in bodies {
-        let proxy = proxy_with(
-            &text[body],
-            Some(JsProxy {
-                backref: &backref,
-                bodies: &mut Vec::new(),
-            }),
-        );
-        reads(&parse(&proxy)?).refused.map_or(Ok(()), Err)?;
-    }
-    Ok(())
+    let whole = reads(&parse(&whole)?);
+    whole.refused.or(refused).map_or(Ok(()), Err)
 }
 
 /// Record, for each capture group by number and by name, whether it always
@@ -315,6 +323,9 @@ fn split(pattern: &str) -> Result<(&str, Flags, bool), &'static str> {
                     pattern",
         );
     }
+    if source.contains(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        return Err("a line end inside a /source/, which JavaScript rejects: write \\n");
+    }
     let mut flags = Flags::default();
     let mut seen = String::new();
     for f in letters.chars() {
@@ -351,6 +362,7 @@ fn read(
     flags: Flags,
     literal_form: bool,
     lookaround_boundary: bool,
+    sets: bool,
 ) -> Result<(Read, bool), &'static str> {
     let mut p = Js {
         src: source,
@@ -364,9 +376,11 @@ fn read(
         open: Vec::new(),
         frames: Vec::new(),
         names: HashMap::new(),
+        properties: HashMap::new(),
         captures: Vec::new(),
         last_closed: None,
         backtrack: None,
+        sets: sets.then(Vec::new),
     };
     if flags.i && flags.u {
         p.out.push_str("(?i)");
@@ -383,6 +397,7 @@ fn read(
             text: p.out,
             backtrack: p.backtrack,
             empty_retry: false,
+            sets: p.sets.unwrap_or_default(),
         },
         p.boundary,
     ))
@@ -438,11 +453,15 @@ struct Js<'p> {
     frames: Vec<Frame>,
     /// Each named group's frame, by name.
     names: HashMap<&'p str, usize>,
+    /// The set of each property escape read.
+    properties: HashMap<&'p str, Set>,
     /// Each capture group's frame, in group order.
     captures: Vec<usize>,
     /// The frame the last `)` closed.
     last_closed: Option<usize>,
     backtrack: Option<&'static str>,
+    /// The classes read, where they aren't written out.
+    sets: Option<Vec<Set>>,
 }
 
 struct Open {
@@ -483,9 +502,9 @@ impl<'p> Js<'p> {
         if !self.flags.u && u32::from(c) > 0xFFFF && quantified {
             return Err(ASTRAL_QUANTIFIED);
         }
-        if self.flags.i && !self.flags.u && fold_index().contains_key(&c) {
-            self.out
-                .push_str(&charset::render(&upper_folded(charset::single(c))));
+        let folds = |c| fold_groups().0.binary_search_by_key(&c, |e| e.0).is_ok();
+        if self.flags.i && !self.flags.u && folds(c) {
+            self.push_set(upper_folded(charset::single(c)), false);
         } else {
             literal(c, &mut self.out);
         }
@@ -495,11 +514,8 @@ impl<'p> Js<'p> {
     /// Write `set`, folded as the flags say when `fold`, as a class.
     fn push_set(&mut self, set: Set, fold: bool) {
         let set = if fold { self.folded(set) } else { set };
-        if self.flags.i && self.flags.u {
-            self.out.push_str(&charset::render_exact(&set));
-        } else {
-            self.out.push_str(&charset::render(&set));
-        }
+        let exact = self.flags.i && self.flags.u;
+        charset::write_set(&mut self.out, &mut self.sets, set, exact);
     }
 
     /// `set` with its case folded as JavaScript's `i` flag does.
@@ -641,41 +657,12 @@ impl<'p> Js<'p> {
     /// Read `{n}`, `{n,}` or `{n,m}` and its lazy suffix. `None` when the `{`
     /// opens no interval, which JavaScript reads as the brace without `u`.
     fn interval(&mut self) -> Result<Option<()>, &'static str> {
-        let rest = self.rest().as_bytes();
-        let digits = |from: usize| {
-            rest[from..]
-                .iter()
-                .take_while(|d| d.is_ascii_digit())
-                .count()
-        };
-        let low = digits(1);
-        let mut end = 1 + low;
-        let mut high: Option<&[u8]> = None;
-        if low > 0 && rest.get(end) == Some(&b',') {
-            let n = digits(end + 1);
-            high = Some(&rest[end + 1..end + 1 + n]);
-            end += 1 + n;
-        }
-        if low == 0 || rest.get(end) != Some(&b'}') {
+        let read = Interval::read(self.rest().as_bytes(), false);
+        let Some(read) = read.filter(|read| !read.low.is_empty()) else {
             return Ok(None);
-        }
-        let number = |bytes: &[u8]| -> u32 {
-            std::str::from_utf8(bytes)
-                .ok()
-                .and_then(|t| t.parse().ok())
-                .unwrap_or(u32::MAX)
         };
-        let (n, m) = (
-            number(&rest[1..=low]),
-            high.filter(|h| !h.is_empty()).map(number),
-        );
-        if n > INTERVAL_MAX || m.is_some_and(|m| m > INTERVAL_MAX) {
-            return Err("an interval count past 1000, which this dialect doesn't build");
-        }
-        if m.is_some_and(|m| m < n) {
-            return Err("an interval whose upper count is under its lower");
-        }
-        let never = n == 0 && (high.is_none() || m == Some(0));
+        let (n, m) = read.small_counts()?;
+        let never = n == 0 && (read.high.is_none() || m == Some(0));
         if never
             && self
                 .last_closed
@@ -688,8 +675,7 @@ impl<'p> Js<'p> {
             );
         }
         self.note_quantified(n == 0);
-        let interval = &self.rest()[..=end];
-        self.push(interval, end + 1);
+        self.push(&self.rest()[..=read.end], read.end + 1);
         if self.byte(0) == Some(b'?') {
             self.push("?", 1);
         }
@@ -764,21 +750,10 @@ impl<'p> Js<'p> {
 
     /// Read `(?<name>`.
     fn named(&mut self) -> Result<Option<bool>, &'static str> {
-        let text = &self.rest()[3..];
-        let len = text
-            .bytes()
-            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-            .count();
-        let name = &text[..len];
-        if name.is_empty()
-            || name.as_bytes()[0].is_ascii_digit()
-            || text.as_bytes().get(len) != Some(&b'>')
-        {
-            return Err(
-                "a JavaScript group name here is ASCII letters, digits and _, not \
-                        starting with a digit, closed by >",
-            );
-        }
+        let name = word_name(&self.rest()[3..], '>').ok_or(
+            "a JavaScript group name here is ASCII letters, digits and _, not starting with a \
+             digit, closed by >",
+        )?;
         if self.names.contains_key(name) {
             return Err(
                 "a group name used twice, which JavaScript allows only in separate \
@@ -788,7 +763,7 @@ impl<'p> Js<'p> {
         let frame = self.open_frame(true, Look::No);
         self.names.insert(name, frame);
         let open = format!("(?<{name}>");
-        self.push(&open, 4 + len);
+        self.push(&open, 4 + name.len());
         Ok(Some(false))
     }
 
@@ -893,17 +868,21 @@ impl<'p> Js<'p> {
         }
         let close = self.rest()[3..].find('}').ok_or("a \\p{ with no }")?;
         let name = &self.rest()[3..3 + close];
-        let set = property_set(name)?;
-        self.at += 4 + close;
-        Ok(if negated { charset::negated(set) } else { set })
+        let text = &self.rest()[..4 + close];
+        self.at += text.len();
+        Ok(match self.properties.entry(text) {
+            Entry::Occupied(known) => known.get().clone(),
+            Entry::Vacant(new) => {
+                let set = property_set(name)?;
+                new.insert(if negated { charset::negated(set) } else { set })
+                    .clone()
+            }
+        })
     }
 
     /// Read `\1` to `\99`.
     fn backreference(&mut self) -> Result<(), &'static str> {
-        let digits = self.rest().as_bytes()[1..]
-            .iter()
-            .take_while(|d| d.is_ascii_digit())
-            .count();
+        let digits = digit_run(&self.rest().as_bytes()[1..], 10, usize::MAX).len();
         let number: usize = self.rest()[1..=digits].parse().unwrap_or(usize::MAX);
         if number > self.total {
             return Err(
@@ -1036,34 +1015,23 @@ impl<'p> Js<'p> {
 
     /// `\xhh`.
     fn hex2(&self) -> Result<(char, usize), &'static str> {
-        let digits = self.rest().get(2..4).unwrap_or_default();
-        if digits.len() == 2 && digits.bytes().all(|d| d.is_ascii_hexdigit()) {
-            let value = u32::from_str_radix(digits, 16).unwrap_or(0);
-            return Ok((char::from_u32(value).unwrap_or_default(), 4));
-        }
-        Err("JavaScript's \\x needs two hex digits, and reads the letter x without them")
+        let c = self.rest().as_bytes().get(2..4).and_then(|d| coded(d, 16));
+        let c =
+            c.ok_or("JavaScript's \\x needs two hex digits, and reads the letter x without them")?;
+        Ok((c, 4))
     }
 
     /// `\uhhhh`, `\u{h...h}` in u mode, and a surrogate pair in u mode.
     fn unicode_escape(&self) -> Result<(char, usize), &'static str> {
         let text = self.rest();
-        let unit = |at: usize| {
-            text.get(at..at + 4)
-                .filter(|d| d.bytes().all(|x| x.is_ascii_hexdigit()))
-                .and_then(|d| u32::from_str_radix(d, 16).ok())
-        };
+        let unit = |at: usize| number(text.as_bytes().get(at..at + 4)?, 16);
         if text.as_bytes().get(2) == Some(&b'{') {
             if !self.flags.u {
                 return Err("\\u{...} without the u flag, which JavaScript reads as u repeated");
             }
-            let close = text[3..].find('}').ok_or("a \\u{ with no }")?;
-            let digits = &text[3..3 + close];
-            let value = (!digits.is_empty() && digits.bytes().all(|d| d.is_ascii_hexdigit()))
-                .then(|| u32::from_str_radix(digits, 16).ok())
-                .flatten()
-                .and_then(char::from_u32)
-                .ok_or("a \\u{...} that names no character")?;
-            return Ok((value, 4 + close));
+            let (digits, _) = text[3..].split_once('}').ok_or("a \\u{ with no }")?;
+            let c = coded(digits.as_bytes(), 16).ok_or("a \\u{...} that names no character")?;
+            return Ok((c, 4 + digits.len()));
         }
         let first = unit(2).ok_or("JavaScript's \\u needs four hex digits")?;
         if let Some(c) = char::from_u32(first) {
@@ -1129,18 +1097,14 @@ impl<'p> Js<'p> {
                 }
             }
         }
-        let mut members = charset::from_ranges(&members);
+        let mut members = charset::set(&members);
         members.union(&member_sets);
         let mut set = self.folded(members);
         set.union(&exact);
         if negated {
             set.negate();
         }
-        if self.flags.i && self.flags.u {
-            self.out.push_str(&charset::render_exact(&set));
-        } else {
-            self.out.push_str(&charset::render(&set));
-        }
+        self.push_set(set, false);
         Ok(())
     }
 
@@ -1222,29 +1186,27 @@ fn canonical(c: char) -> char {
     if !c.is_ascii() && u.is_ascii() { c } else { u }
 }
 
-/// The characters of the BMP that share a canonical form with another, each
-/// with the group it belongs to.
-fn fold_index() -> &'static HashMap<char, usize> {
-    &fold_groups().0
-}
+/// The characters of the BMP that share a canonical form with another, in
+/// order and each with the index of its group, and the groups.
+type FoldGroups = (Vec<(char, usize)>, Vec<Vec<char>>);
 
-fn fold_groups() -> &'static (HashMap<char, usize>, Vec<Vec<char>>) {
-    static GROUPS: OnceLock<(HashMap<char, usize>, Vec<Vec<char>>)> = OnceLock::new();
+fn fold_groups() -> &'static FoldGroups {
+    static GROUPS: OnceLock<FoldGroups> = OnceLock::new();
     GROUPS.get_or_init(|| {
         let mut by_canonical: HashMap<char, Vec<char>> = HashMap::new();
         for c in '\0'..='\u{FFFF}' {
             by_canonical.entry(canonical(c)).or_default().push(c);
         }
-        let mut groups: Vec<Vec<char>> = by_canonical
+        let groups: Vec<Vec<char>> = by_canonical
             .into_values()
             .filter(|members| members.len() > 1)
             .collect();
-        groups.sort();
-        let index = groups
+        let mut index: Vec<(char, usize)> = groups
             .iter()
             .enumerate()
             .flat_map(|(i, members)| members.iter().map(move |c| (*c, i)))
             .collect();
+        index.sort_unstable();
         (index, groups)
     })
 }
@@ -1252,29 +1214,14 @@ fn fold_groups() -> &'static (HashMap<char, usize>, Vec<Vec<char>>) {
 /// `set` with every character that shares a canonical form with a member
 /// added, as a class matches without the `u` flag under `i`.
 fn upper_folded(mut set: Set) -> Set {
-    let has = |c: char| {
-        set.ranges()
-            .binary_search_by(|r| {
-                if r.end() < c {
-                    std::cmp::Ordering::Less
-                } else if r.start() > c {
-                    std::cmp::Ordering::Greater
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .is_ok()
-    };
-    let extra: Vec<char> = fold_groups()
-        .1
-        .iter()
-        .filter(|members| members.iter().any(|c| has(*c)))
-        .flatten()
-        .copied()
-        .collect();
-    for c in extra {
-        set.union(&charset::single(c));
+    let (index, groups) = fold_groups();
+    let mut extra = Vec::new();
+    for range in set.iter() {
+        let from = index.partition_point(|(c, _)| *c < range.start());
+        let inside = index[from..].iter().take_while(|(c, _)| *c <= range.end());
+        extra.extend(inside.flat_map(|(_, group)| groups[*group].iter().map(|c| (*c, *c))));
     }
+    set.union(&charset::set(&extra));
     set
 }
 
@@ -1300,8 +1247,10 @@ fn property_set(name: &str) -> Result<Set, &'static str> {
                   properties the JavaScript dialect reads";
     let canonical = match name.split_once('=') {
         Some(("General_Category" | "gc", value)) if category(value) => value.to_owned(),
-        Some(("Script" | "sc", value)) if script(value) => format!("sc={value}"),
-        Some(("Script_Extensions" | "scx", value)) if script(value) => format!("scx={value}"),
+        Some(("Script" | "sc", value)) if JAVA_SCRIPTS.contains(&value) => format!("sc={value}"),
+        Some(("Script_Extensions" | "scx", value)) if JAVA_SCRIPTS.contains(&value) => {
+            format!("scx={value}")
+        }
         Some(_) => return Err(unread),
         None if category(name) => name.to_owned(),
         None => match name {
@@ -1359,7 +1308,3 @@ const LONG_CATEGORIES: &[&str] = &[
     "Private_Use",
     "Unassigned",
 ];
-
-fn script(name: &str) -> bool {
-    JAVA_SCRIPTS.contains(&name)
-}

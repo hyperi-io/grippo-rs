@@ -1,0 +1,14 @@
+- name: Compress Data and lock with password for Exfiltration with winrar
+- name: Compress Data and lock with password for Exfiltration with winzip
+- name: Compress Data and lock with password for Exfiltration with 7zip
+encryption_password:
+description: Password used to encrypt data.
+default: InsertPasswordHere
+zip --password "#{encryption_password}" #{test_folder}/#{test_file} ./*
+echo "#{encryption_password}" | gpg --batch --yes --passphrase-fd 0 --output #{test_folder}/#{test_file}.zip.gpg -c #{test_folder}/#{test_file}.zip
+description: Password used to encrypt the data
+password:
+description: password used to log into ESXI
+#{plink_file} -ssh #{vm_host} -l #{username} -pw #{password} -m PathToAtomicsFolder\..\atomics\T1560.001\src\esxi_get_loghost.txt | findstr /r "[0-9]*\.[0-9]*\.[0-9]*\." > c:\temp\loghost.txt
+#{plink_file} -ssh #{vm_host} -l #{username} -pw #{password} -m PathToAtomicsFolder\..\atomics\T1560.001\src\esxi_remove_loghost.txt
+#{plink_file} -ssh #{vm_host} -l #{username} -pw #{password} -m c:\temp\loghost_ip.txt

@@ -222,7 +222,7 @@ impl Report {
             .enumerate()
             .filter(|(_, m)| &*m.id == rule)
             .map(|(i, _)| self.counts[i][kind.slot()])
-            .sum()
+            .fold(0, u32::saturating_add)
     }
 
     pub(super) const fn owner(&self) -> u64 {
@@ -247,26 +247,6 @@ impl Report {
 
     pub(super) const fn set_changed(&mut self) {
         self.changed = true;
-    }
-
-    /// Add the counts of two reads of one text, `second` reading what `first`
-    /// left. A value `first` masked is gone from `second`, and one it left in
-    /// place `second` counts again, so only `second`'s masks and what it counts
-    /// past `first` add to these.
-    pub(super) fn absorb_reread(&mut self, first: &Self, second: &Self) {
-        self.absorb(first);
-        for &i in &second.touched {
-            for &kind in FindKind::ALL {
-                let (was, now) = (first.counts[i][kind.slot()], second.counts[i][kind.slot()]);
-                let past = if kind == FindKind::Redacted {
-                    now
-                } else {
-                    now.saturating_sub(was)
-                };
-                self.add_n(i, kind, usize::try_from(past).unwrap_or(usize::MAX));
-            }
-        }
-        self.changed |= second.changed;
     }
 
     /// Add `other`'s counts to these. Both come from the same scrubber.

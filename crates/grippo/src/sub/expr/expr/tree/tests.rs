@@ -155,6 +155,24 @@ fn every_kind_reads_as_the_text_places_it() {
             "binary * `a * (b + c)` (ident a `a`, binary + `b + c` (ident b `b`, ident c `c`))",
         ),
         ("((a)).b", "select b `((a)).b` (ident a `a`)"),
+        ("(!!a).b", "select b `(!!a).b` (ident a `a`)"),
+        ("(--a).b", "select b `(--a).b` (ident a `a`)"),
+        ("!!(--(a)).b", "select b `(--(a)).b` (ident a `a`)"),
+        ("!!a.b", "select b `a.b` (ident a `a`)"),
+        ("(!!a).f()", "call f method `(!!a).f()` (ident a `a`)"),
+        (
+            "!!a == b",
+            "binary == `!!a == b` (ident a `a`, ident b `b`)",
+        ),
+        ("c - --a", "binary - `c - --a` (ident c `c`, ident a `a`)"),
+        (
+            "c - --a * b",
+            "binary - `c - --a * b` (ident c `c`, binary * `--a * b` (ident a `a`, ident b `b`))",
+        ),
+        (
+            "`x`in[1]",
+            "binary in ``x`in[1]` (ident x ``x``, list `[1]` (literal int 1 `1`))",
+        ),
         (
             "f((a), (b))",
             "call f `f((a), (b))` (ident a `a`, ident b `b`)",

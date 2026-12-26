@@ -12,6 +12,11 @@
 //! check, and grok's expansion marks where it sits.
 
 use std::borrow::Cow;
+use std::ops::Range;
+
+use memchr::memchr3;
+
+use crate::sub::core::dialect::{Dialect, posix_end};
 
 /// A zero-width check on the bytes beside a position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,15 +33,27 @@ pub enum Edge {
     Ipv6Before,
     /// [`Edge::Ipv6Before`] on the bytes after.
     Ipv6After,
+    /// No digit before, no `.` or `_` before with a digit before that, and no
+    /// `+` or `~` before with a letter or digit before that.
+    #[cfg(feature = "semver")]
+    SemverBefore,
+    /// Nothing after that a longer version would hold: a letter, a digit, `+`,
+    /// `-` or `~`, a `.` before a letter, a digit or `-`, or a `_` before a digit.
+    #[cfg(feature = "semver")]
+    SemverAfter,
 }
 
 /// Every check.
-const ALL: [Edge; 5] = [
+const ALL: &[Edge] = &[
     Edge::NoDigitBefore,
     Edge::NoDigitAfter,
     Edge::NoNumberBefore,
     Edge::Ipv6Before,
     Edge::Ipv6After,
+    #[cfg(feature = "semver")]
+    Edge::SemverBefore,
+    #[cfg(feature = "semver")]
+    Edge::SemverAfter,
 ];
 
 impl Edge {
@@ -64,12 +81,29 @@ impl Edge {
             }
             Self::Ipv6Before => !extends(before(1), before(2)),
             Self::Ipv6After => !extends(after(0), after(1)),
+            #[cfg(feature = "semver")]
+            Self::SemverBefore => match before(1) {
+                Some(b'.' | b'_') => !before(2).is_some_and(|b| b.is_ascii_digit()),
+                Some(b'+' | b'~') => !before(2).is_some_and(|b| b.is_ascii_alphanumeric()),
+                b => !b.is_some_and(|b| b.is_ascii_digit()),
+            },
+            #[cfg(feature = "semver")]
+            Self::SemverAfter => match after(0) {
+                Some(b'.') => !after(1).is_some_and(|b| b.is_ascii_alphanumeric() || b == b'-'),
+                Some(b'_') => !after(1).is_some_and(|b| b.is_ascii_digit()),
+                Some(b) => !b.is_ascii_alphanumeric() && !matches!(b, b'+' | b'-' | b'~'),
+                None => true,
+            },
         }
     }
 
     /// Whether the check reads the bytes before its position.
     #[must_use]
     pub const fn looks_back(self) -> bool {
+        #[cfg(feature = "semver")]
+        if matches!(self, Self::SemverBefore) {
+            return true;
+        }
         matches!(
             self,
             Self::NoDigitBefore | Self::NoNumberBefore | Self::Ipv6Before
@@ -85,13 +119,18 @@ impl Edge {
             Self::NoNumberBefore => no_number_before!(),
             Self::Ipv6Before => ipv6_before!(),
             Self::Ipv6After => ipv6_after!(),
+            #[cfg(feature = "semver")]
+            Self::SemverBefore => semver_before!(),
+            #[cfg(feature = "semver")]
+            Self::SemverAfter => semver_after!(),
         }
     }
 
     /// The check whose lookaround starts `text`, and the lookaround's length.
     #[must_use]
     pub fn at_start(text: &str) -> Option<(Self, usize)> {
-        ALL.into_iter()
+        ALL.iter()
+            .copied()
             .find(|e| text.starts_with(e.lookaround()))
             .map(|e| (e, e.lookaround().len()))
     }
@@ -104,20 +143,65 @@ impl Edge {
             return Cow::Borrowed(regex);
         }
         let mut out = String::with_capacity(regex.len());
-        let mut rest = regex;
-        while let Some(i) = rest.find("(?") {
-            out.push_str(&rest[..i]);
-            rest = &rest[i..];
-            if let Some((_, len)) = Self::at_start(rest) {
-                rest = &rest[len..];
-            } else {
-                out.push_str("(?");
-                rest = &rest[2..];
-            }
+        let mut from = 0;
+        for (_, at) in checks(regex) {
+            out.push_str(&regex[from..at.start]);
+            from = at.end;
         }
-        out.push_str(rest);
+        out.push_str(&regex[from..]);
         Cow::Owned(out)
     }
+}
+
+/// Each check `regex` makes and where its lookaround sits. The same text in a class or after a
+/// `\` is characters to match.
+pub(super) fn checks(regex: &str) -> impl Iterator<Item = (Edge, Range<usize>)> {
+    let (mut at, mut class) = (0, 0_usize);
+    std::iter::from_fn(move || {
+        loop {
+            // Only an escape, a bracket and, outside a class, a group change the reading.
+            let third = if class == 0 { b'(' } else { b']' };
+            at += memchr3(b'\\', b'[', third, &regex.as_bytes()[at..])?;
+            let rest = &regex[at..];
+            let copied = verbatim(rest, &mut class, Dialect::Rust);
+            let start = at;
+            if copied == 0
+                && let Some((edge, len)) = Edge::at_start(rest)
+            {
+                at += len;
+                return Some((edge, start..at));
+            }
+            at += copied.max(1);
+        }
+    })
+}
+
+/// The length of the escape or class text `rest` starts with, which a scan
+/// for references copies as it is, with `class` the depth of the class `rest`
+/// starts in, kept up to date. 0 where `rest` starts outside both. A PCRE class
+/// holds no other but a `[:name:]`.
+pub(in crate::sub) fn verbatim(rest: &str, class: &mut usize, dialect: Dialect) -> usize {
+    let Some(c) = rest.chars().next() else {
+        return 0;
+    };
+    if c == '\\' {
+        return 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+    }
+    if dialect == Dialect::Pcre && c == '[' && *class > 0 {
+        let name = posix_end(rest).filter(|_| rest.starts_with("[:"));
+        return name.map_or(1, |end| end + 4);
+    }
+    if c != '[' {
+        let copied = if *class > 0 { c.len_utf8() } else { 0 };
+        *class = class.saturating_sub(usize::from(c == ']'));
+        return copied;
+    }
+    *class += 1;
+    // A `]` first in a class, or after `^`, is the bracket itself.
+    1 + ["^]", "^", "]"]
+        .into_iter()
+        .find(|lead| rest[1..].starts_with(lead))
+        .map_or(0, str::len)
 }
 
 /// A field regex's checks, by where they sit: at its start, at its end, or
@@ -137,24 +221,17 @@ impl Edges {
     /// The checks in `regex`, a field's.
     pub fn of(regex: &str) -> Self {
         let mut edges = Self::default();
-        let mut at = 0;
-        while let Some(i) = regex[at..].find("(?") {
-            let from = at + i;
-            let Some((edge, len)) = Edge::at_start(&regex[from..]) else {
-                at = from + 2;
-                continue;
-            };
+        for (edge, at) in checks(regex) {
             let whole = if edge.looks_back() {
-                from == 0
+                at.start == 0
             } else {
-                from + len == regex.len()
+                at.end == regex.len()
             };
             match (whole, edge.looks_back()) {
                 (true, true) => edges.start.push(edge),
                 (true, false) => edges.end.push(edge),
                 (false, _) => edges.inner.push(edge),
             }
-            at = from + len;
         }
         edges
     }
@@ -166,7 +243,7 @@ mod tests {
 
     #[test]
     fn a_lookaround_reads_back_as_its_check() {
-        for edge in ALL {
+        for &edge in ALL {
             let text = format!("{}x", edge.lookaround());
             assert_eq!(Edge::at_start(&text), Some((edge, text.len() - 1)));
         }

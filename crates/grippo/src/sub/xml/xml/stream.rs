@@ -21,12 +21,16 @@ use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::Arc;
 
+use memchr::{memchr2, memchr3, memmem};
 use quick_xml::events::{BytesStart, Event};
+use quick_xml::parser::{ElementParser, Parser as _};
 use quick_xml::{Reader, XmlVersion};
 
+use crate::sub::core::UTF8_BOM;
+
 use super::input::{Input, sniff};
-use super::paths::utf8_label;
-use super::tape::{Meta, Tape, string};
+use super::paths::{decoded_attribute, utf8_label};
+use super::tape::{Meta, Tape, named, string};
 use super::{
     EnvelopeSpec, Envelopes, Namespaces, RecordSpec, SoapFault, XmlConfig, XmlError, dialect,
 };
@@ -38,7 +42,10 @@ const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 enum Target {
     /// The document element.
     Root,
-    /// Elements at this path of local names.
+    /// The document element, taken before all it holds was known, so a fault
+    /// inside it is still an error.
+    Unsplit,
+    /// Elements at this path of local names, an empty one being any.
     Path(Vec<String>),
 }
 
@@ -146,19 +153,22 @@ struct Current {
 
 /// A document fed in chunks, its records taken out as JSON.
 #[derive(Debug)]
-pub struct XmlRecords(Records<'static>);
+pub struct XmlRecords(Option<Records<'static>>);
 
 impl XmlRecords {
     /// Records as `cfg.record` says.
     #[must_use]
     pub fn new(cfg: Arc<XmlConfig>) -> Self {
-        Self(Records::new(Cfg::Shared(cfg)))
+        Self(Some(Records::new(Cfg::Shared(cfg))))
     }
 
     /// The whole document as one record.
     #[cfg(test)]
     pub(super) fn whole(cfg: Arc<XmlConfig>) -> Self {
-        Self(Records::with_target(Cfg::Shared(cfg), Some(Target::Root)))
+        Self(Some(Records::with_target(
+            Cfg::Shared(cfg),
+            Some(Target::Root),
+        )))
     }
 
     /// Read `chunk`, appending each record it completes to `out`.
@@ -168,7 +178,7 @@ impl XmlRecords {
     /// [`XmlError`] when the document is malformed or breaks a cap. The
     /// stream is unusable after an error.
     pub fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
-        self.0.feed(chunk, out)
+        self.step(|records| records.feed(chunk, out))
     }
 
     /// The document has ended: read what is left.
@@ -178,12 +188,19 @@ impl XmlRecords {
     /// [`XmlError`] as for [`XmlRecords::feed`], and when the document ends
     /// inside an element or holds none.
     pub fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
-        self.0.finish(out)
+        self.step(|records| records.finish(out))
     }
 
-    #[cfg(test)]
-    pub(super) fn detection_work(&self) -> u64 {
-        self.0.detection_work()
+    /// One call on the reader, which any error ends.
+    fn step(
+        &mut self,
+        call: impl FnOnce(&mut Records<'static>) -> Result<(), XmlError>,
+    ) -> Result<(), XmlError> {
+        let read = call(self.0.as_mut().ok_or(XmlError::Finished)?);
+        if read.is_err() {
+            self.0 = None;
+        }
+        read
     }
 }
 
@@ -223,7 +240,7 @@ pub(super) struct Records<'c> {
     ns: Vec<(String, String)>,
     /// The element being opened's attributes as written, then as shown, in
     /// `attr_text`.
-    attr_text: String,
+    pub(super) attr_text: String,
     raw_attrs: Vec<(Name, Name)>,
     shown_attrs: Vec<(Name, Name)>,
     record: Option<Current>,
@@ -255,6 +272,8 @@ pub(super) struct Records<'c> {
     event_end: u64,
     /// Finding the record element, until it is known.
     spine: Option<Spine>,
+    /// The event the last chunk cut short.
+    cut: Option<Cut>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -308,6 +327,7 @@ impl<'c> Records<'c> {
             soap_part: None,
             carried_bytes: 0,
             spine: target.is_none().then(Spine::new),
+            cut: None,
             cfg,
             target,
             buf: Vec::new(),
@@ -331,10 +351,17 @@ impl<'c> Records<'c> {
         }
     }
 
-    fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
+    pub(super) fn feed(&mut self, chunk: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
         let max = self.cfg.limits.max_record_bytes;
-        self.input.push(chunk, false, &mut self.buf, max)?;
-        self.pump(false, out)
+        let decoded = self.input.push(chunk, false, &mut self.buf, max);
+        // A declaration still to be dropped is held, never read.
+        if matches!(self.input, Input::Decode { strip: true, .. }) {
+            decoded?;
+            return self.guard(0, self.buf.len());
+        }
+        // What decoded before a bad byte is read before its error.
+        self.pump(false, out)?;
+        decoded
     }
 
     fn finish(&mut self, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
@@ -388,7 +415,7 @@ impl<'c> Records<'c> {
     fn take(&mut self, buf: &[u8], last: bool, out: &mut Vec<Vec<u8>>) -> Result<usize, XmlError> {
         if let Some(spine) = &mut self.spine {
             let budget = buf.len() >= self.cfg.limits.detect_bytes;
-            match spine.find(buf, last || budget, &self.cfg)? {
+            match spine.find(buf, last, last || budget, &self.cfg)? {
                 Some(t) => {
                     self.target = Some(t);
                     self.spine = None;
@@ -396,20 +423,33 @@ impl<'c> Records<'c> {
                 None => return Ok(0),
             }
         }
-        self.read(buf, last, out)
+        if !last && self.cut.as_mut().is_some_and(|cut| !cut.ends(buf)) {
+            self.guard(self.base + buf.len() as u64, buf.len())?;
+            return Ok(0);
+        }
+        let consumed = self.read(buf, last, out)?;
+        self.cut = Cut::after(self.cut.take(), consumed, buf.len());
+        Ok(consumed)
     }
 
     /// Read events from `buf`, returning how many bytes were consumed whole.
     fn read(&mut self, buf: &[u8], last: bool, out: &mut Vec<Vec<u8>>) -> Result<usize, XmlError> {
-        let mut reader = reader(buf);
-        let mut consumed = 0;
+        let from = marks(buf);
+        // The document's own mark goes, and any other is text.
+        for _ in usize::from(self.base == 0)..from / UTF8_BOM.len() {
+            self.text("\u{feff}");
+        }
+        self.guard(self.base + from as u64, 0)?;
+        let mut reader = reader(&buf[from..]);
+        let mut consumed = from;
         loop {
-            let at = position(&reader);
+            let at = from + position(&reader);
             let event = match reader.read_event() {
                 Ok(Event::Eof) => break,
                 Ok(event) => event,
+                Err(_) if doctype(&buf[at..]) => return Err(XmlError::Doctype),
                 Err(e) => {
-                    if last {
+                    if last || stray_bang(&buf[at..]) {
                         return Err(malformed(self.base + at as u64, e.to_string()));
                     }
                     // An event the chunk cut short waits for the rest, held
@@ -418,10 +458,10 @@ impl<'c> Records<'c> {
                     break;
                 }
             };
-            let end = position(&reader);
+            let end = from + position(&reader);
             // Text running to the end of the chunk may go on in the next, and
             // waits, held within the cap, until it ends.
-            if !last && end == buf.len() && matches!(event, Event::Text(_) | Event::GeneralRef(_)) {
+            if !last && end == buf.len() && matches!(event, Event::Text(_)) {
                 self.guard(self.base + end as u64, buf.len() - at)?;
                 break;
             }
@@ -461,12 +501,6 @@ impl<'c> Records<'c> {
         Ok(())
     }
 
-    /// Bytes handed to the detection reader so far.
-    #[cfg(test)]
-    pub(super) fn detection_work(&self) -> u64 {
-        self.spine.as_ref().map_or(0, |s| s.work)
-    }
-
     fn event(&mut self, event: Event<'_>, at: u64, out: &mut Vec<Vec<u8>>) -> Result<(), XmlError> {
         match event {
             Event::Decl(d) => check_encoding(
@@ -490,7 +524,7 @@ impl<'c> Records<'c> {
                 Ok(())
             }
             Event::CData(c) => {
-                self.text(&c.into_inner());
+                self.text(&c.xml10_content());
                 Ok(())
             }
             Event::GeneralRef(r) => {
@@ -539,6 +573,11 @@ impl<'c> Records<'c> {
             let value = attr
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|err| malformed(at, err.to_string()))?;
+            // quick-xml lets a reference name these two, which XML doesn't.
+            let odd = |s: &str| s.matches(['\u{FFFE}', '\u{FFFF}']).count();
+            if matches!(&value, Cow::Owned(v) if odd(v) > odd(&attr.value)) {
+                return Err(malformed(at, "a bad character reference".to_owned()));
+            }
             if key == "xmlns" {
                 self.ns.push((String::new(), value.clone().into_owned()));
             } else if let Some(prefix) = key.strip_prefix("xmlns:") {
@@ -549,11 +588,15 @@ impl<'c> Records<'c> {
             let value = put(&mut self.attr_text, &value);
             self.raw_attrs.push((key, value));
         }
-        self.show_attrs();
         let qname = e.name();
         let qname: &str = qname.as_ref();
         let (prefix, local) = split(qname);
         let display = self.display(qname, prefix, local, true);
+        let (mark, text) = (&self.cfg.attr_prefix, &self.cfg.text_key);
+        if !named(&display) && (*display == **text || display.starts_with(mark)) {
+            let reason = format!("<{qname}> is named as an attribute or the text");
+            return Err(malformed(at, reason));
+        }
         let charged = qname.len()
             + local.len()
             + display.len()
@@ -587,13 +630,19 @@ impl<'c> Records<'c> {
                 .and_then(|uri| dialect(&self.cfg.envelopes, uri, local))
                 .cloned();
         }
+        let outside = self.record.is_none();
+        let starts = outside && self.starts_record();
+        self.shown_attrs.clear();
+        if !outside || starts || self.soap.is_some() || !self.carry.is_empty() {
+            self.show_attrs();
+        }
         let attrs = (&self.attr_text, &self.shown_attrs[..]);
         if let Some((_, tree)) = &mut self.soap_part {
             fill(tree, &display, local, attrs);
             return Ok(());
         }
         if let Some(d) = &self.soap
-            && self.record.is_none()
+            && (outside || self.target == Some(Target::Unsplit))
         {
             let (stack, names) = (&self.stack, &self.names);
             let here = |path: &Option<String>| {
@@ -605,7 +654,7 @@ impl<'c> Records<'c> {
                             .all(|(s, o)| s == text_of(names, o.local))
                 })
             };
-            let part = if here(&d.header) {
+            let part = if outside && here(&d.header) {
                 Some(SoapPart::Header)
             } else if here(&d.fault) {
                 Some(SoapPart::Fault)
@@ -616,12 +665,14 @@ impl<'c> Records<'c> {
                 let mut tree = Tape::default();
                 fill(&mut tree, &display, local, attrs);
                 self.soap_part = Some((part, tree));
+                // A fault ends the read, so a record open around it goes.
+                self.record = None;
                 return Ok(());
             }
         }
         if let Some(current) = &mut self.record {
             fill(&mut current.tree, &display, local, attrs);
-        } else if self.starts_record() {
+        } else if starts {
             self.building = None;
             let mut tree = std::mem::take(&mut self.spare);
             tree.clear();
@@ -646,8 +697,12 @@ impl<'c> Records<'c> {
 
     /// The attributes as the namespace mode shows them, in `shown_attrs`:
     /// `Strip` drops declarations and prefixes, `Keep` shows each as written.
+    /// One declaration can lengthen every name `Expand` writes, so past
+    /// `max_record_bytes` of them it charges every byte there is and stops,
+    /// and the next guard refuses the read.
     fn show_attrs(&mut self) {
-        self.shown_attrs.clear();
+        let written = self.attr_text.len();
+        let max = self.cfg.limits.max_record_bytes;
         let qualified = if self.cfg.namespaces == Namespaces::Strip {
             let (text, raw) = (&self.attr_text, &self.raw_attrs);
             qualified(raw.len(), &|i| text_of(text, raw[i].0))
@@ -678,11 +733,29 @@ impl<'c> Records<'c> {
                     } else {
                         let (p, l) = split(raw);
                         let shown = self.display(raw, p, l, false).into_owned();
+                        if self.attr_text.len() - written + shown.len() > max {
+                            self.open_bytes = usize::MAX;
+                            return;
+                        }
                         put(&mut self.attr_text, &shown)
                     }
                 }
             };
             self.shown_attrs.push((shown, value));
+        }
+        let name = |key: Name| text_of(&self.attr_text, key);
+        let raw = |i: usize| name(self.raw_attrs[i].0);
+        if self.cfg.namespaces == Namespaces::Expand && repeats(self.raw_attrs.len(), &raw) {
+            // Two prefixes of one namespace spell one key. Its values go side
+            // by side, each past the first with no name, as the tape lists them.
+            let mut first: HashMap<&str, usize> = HashMap::new();
+            self.shown_attrs.sort_by_cached_key(|&(key, _)| {
+                let next = first.len();
+                *first.entry(name(key)).or_insert(next)
+            });
+            for values in self.shown_attrs.chunk_by_mut(|a, b| name(a.0) == name(b.0)) {
+                values[1..].iter_mut().for_each(|v| v.0.end = v.0.start);
+            }
         }
     }
 
@@ -705,8 +778,10 @@ impl<'c> Records<'c> {
             }
             if let Some(name) = &spec.attr
                 && here(&spec.element)
-                && let Some(&(_, value)) =
-                    raw.iter().find(|(k, _)| split(text_of(text, *k)).1 == name)
+                && let Some(&(_, value)) = raw.iter().find(|(k, _)| {
+                    let key = text_of(text, *k);
+                    !is_xmlns(key) && split(key).1 == name
+                })
             {
                 let value = text_of(text, value);
                 self.carried_bytes = self.carried_bytes - carried_len(slot.as_ref()) + value.len();
@@ -890,12 +965,12 @@ impl<'c> Records<'c> {
 
     fn starts_record(&self) -> bool {
         match &self.target {
-            Some(Target::Root) => self.stack.len() == 1,
+            Some(Target::Root | Target::Unsplit) => self.stack.len() == 1,
             Some(Target::Path(p)) => {
                 p.len() == self.stack.len()
                     && p.iter()
                         .zip(&self.stack)
-                        .all(|(a, o)| *a == text_of(&self.names, o.local))
+                        .all(|(a, o)| a.is_empty() || *a == text_of(&self.names, o.local))
             }
             None => false,
         }
@@ -937,7 +1012,80 @@ impl<'c> Records<'c> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The bytes handed to a reader, each time one is.
+    pub(super) static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The bytes of byte order marks `buf` starts with. A [`reader`] would drop one
+/// from the front of any chunk and leave it out of its position.
+fn marks(buf: &[u8]) -> usize {
+    let mark = UTF8_BOM.len();
+    let count = buf.chunks_exact(mark).take_while(|c| c == UTF8_BOM);
+    count.count() * mark
+}
+
+/// How far an event a chunk cut short has been looked through for its end, so
+/// each byte is looked at once, where every [`reader`] starts it again.
+#[derive(Debug, Default)]
+struct Cut {
+    seen: usize,
+    tag: ElementParser,
+}
+
+impl Cut {
+    /// What is cut short once `consumed` of `len` bytes are read, `held` being
+    /// what was before.
+    fn after(held: Option<Self>, consumed: usize, len: usize) -> Option<Self> {
+        (consumed < len).then(|| held.filter(|_| consumed == 0).unwrap_or_default())
+    }
+
+    /// Whether the event `buf` starts with may end in the bytes not yet seen.
+    fn ends(&mut self, buf: &[u8]) -> bool {
+        let from = std::mem::replace(&mut self.seen, buf.len());
+        let close = |end: &[u8]| {
+            let tail = &buf[from.saturating_sub(2)..];
+            #[cfg(test)]
+            READ.set(READ.get() + tail.len());
+            memmem::find(tail, end).is_some()
+        };
+        match buf {
+            // Read at once, to be refused.
+            _ if stray_bang(buf) => true,
+            [b'<', b'!', b'-', ..] => close(b"-->"),
+            [b'<', b'!', b'[', ..] => close(b"]]>"),
+            [b'<', b'?', ..] => close(b"?>"),
+            // A DOCTYPE, refused without its end.
+            [b'<', b'!', ..] => true,
+            [b'<', ..] => self.tag.feed(&buf[from..]).is_some(),
+            [b'&', ..] => memchr3(b';', b'&', b'<', &buf[from.max(1)..]).is_some(),
+            _ => memchr2(b'<', b'&', &buf[from..]).is_some(),
+        }
+    }
+}
+
+/// Whether `buf` starts with a DOCTYPE, whole or not.
+fn doctype(buf: &[u8]) -> bool {
+    buf.len() > 8 && buf[..9].eq_ignore_ascii_case(b"<!DOCTYPE")
+}
+
+/// Whether `buf` starts with a `<!` that opens no comment, CDATA section or
+/// DOCTYPE, however many more bytes come.
+fn stray_bang(buf: &[u8]) -> bool {
+    let opens = |open: &[u8]| {
+        let n = open.len().min(buf.len());
+        buf[..n].eq_ignore_ascii_case(&open[..n])
+    };
+    buf.starts_with(b"<!")
+        && ![&b"<!--"[..], b"<![CDATA[", b"<!DOCTYPE"]
+            .into_iter()
+            .any(opens)
+}
+
 fn reader(buf: &[u8]) -> Reader<&[u8]> {
+    #[cfg(test)]
+    READ.set(READ.get() + buf.len());
     let mut reader = Reader::from_reader(buf);
     let config = reader.config_mut();
     // A chunk can close elements an earlier chunk opened: `close` checks each
@@ -1174,9 +1322,6 @@ struct Spine {
     whole: Target,
     stage: Stage,
     scan: Children,
-    /// Held bytes handed to the XML reader, for the cost test.
-    #[cfg(test)]
-    work: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1196,30 +1341,25 @@ impl Spine {
             whole: Target::Root,
             stage: Stage::Root,
             scan: Children::new(Vec::new()),
-            #[cfg(test)]
-            work: 0,
         }
     }
 
     /// The record element, found from the bytes held so far. `None` asks for
     /// more bytes. `complete` decides on what is there: the document has
-    /// ended, or `detect_bytes` are held.
+    /// ended, which `last` says, or `detect_bytes` are held.
     fn find(
         &mut self,
         buf: &[u8],
+        last: bool,
         complete: bool,
         cfg: &XmlConfig,
     ) -> Result<Option<Target>, XmlError> {
         loop {
-            #[cfg(test)]
-            {
-                self.work += (buf.len() - self.scan.at) as u64;
-            }
-            self.scan.read(buf, complete, cfg)?;
+            self.scan.read(buf, last, cfg)?;
             match self.stage {
                 Stage::Root => {
                     let Some((root, _)) = self.scan.counts.first() else {
-                        return Ok(complete.then_some(Target::Root));
+                        return Ok((complete || self.scan.ended).then_some(Target::Unsplit));
                     };
                     self.path.push(root.clone());
                     self.stage = Stage::Level;
@@ -1232,7 +1372,7 @@ impl Spine {
                 }
                 Stage::Content => {
                     if !self.scan.inside {
-                        return Ok(complete.then_some(Target::Root));
+                        return Ok(complete.then_some(Target::Unsplit));
                     }
                     if let Some((content, _)) = self.scan.counts.first() {
                         self.path.push(content.clone());
@@ -1282,7 +1422,9 @@ fn envelope<'d>(buf: &[u8], dialects: &'d [EnvelopeSpec]) -> Option<&'d Envelope
                     .attributes()
                     .flatten()
                     .find(|a| a.key.as_ref() == decl)
-                    .map(|a| a.value.into_owned())?;
+                    .map(|a| a.value)?;
+                let decoded = decoded_attribute(uri.as_bytes()).ok()?;
+                let uri = decoded.map_or(uri, Cow::Owned);
                 return dialect(dialects, &uri, local);
             }
             Event::Eof => return None,
@@ -1340,9 +1482,11 @@ struct Children {
     /// The element at `path` has opened.
     inside: bool,
     counts: Counts,
-    /// The element at `path` has closed. For the top level, its first element
-    /// has opened, which is all the walk needs.
+    /// The element at `path` has closed, or bytes no more can mend follow. For
+    /// the top level, its first element has opened, which is all the walk needs.
     ended: bool,
+    /// The event the held bytes stop in, from `at`.
+    cut: Option<Cut>,
 }
 
 impl Children {
@@ -1354,26 +1498,34 @@ impl Children {
             stack: Vec::new(),
             counts: Counts::default(),
             ended: false,
+            cut: None,
         }
     }
 
-    /// Read what has arrived since the last read. `complete` when no more
-    /// will come, so a bad event is an error and not a cut one.
-    fn read(&mut self, buf: &[u8], complete: bool, cfg: &XmlConfig) -> Result<(), XmlError> {
-        if self.ended {
+    /// Read what has arrived since the last read. `last` when no more will
+    /// come, so a bad event is an error and not a cut one.
+    fn read(&mut self, buf: &[u8], last: bool, cfg: &XmlConfig) -> Result<(), XmlError> {
+        let (start, held) = (self.at, &buf[self.at..]);
+        if self.ended || (!last && self.cut.as_mut().is_some_and(|cut| !cut.ends(held))) {
             return Ok(());
         }
-        let from = self.at;
+        let from = start + marks(held);
+        self.at = from;
         let mut reader = reader(&buf[from..]);
         loop {
             let at = from + position(&reader);
             let event = match reader.read_event() {
                 Ok(Event::Eof) => break,
                 Ok(event) => event,
-                Err(e) if complete && !self.inside => {
-                    return Err(malformed(at as u64, e.to_string()));
+                Err(_) if doctype(&buf[at..]) => return Err(XmlError::Doctype),
+                Err(e) => {
+                    let stray = stray_bang(&buf[at..]);
+                    if (last || stray) && !self.inside {
+                        return Err(malformed(at as u64, e.to_string()));
+                    }
+                    self.ended = stray;
+                    break;
                 }
-                Err(_) => break,
             };
             let is_start = matches!(event, Event::Start(_));
             match event {
@@ -1428,6 +1580,7 @@ impl Children {
             }
             self.at = from + position(&reader);
         }
+        self.cut = Cut::after(self.cut.take(), self.at - start, held.len());
         Ok(())
     }
 }

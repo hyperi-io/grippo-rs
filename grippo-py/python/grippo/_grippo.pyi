@@ -12,7 +12,17 @@ import datetime
 import zoneinfo
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from ipaddress import IPv4Address, IPv6Address
-from typing import Any, Literal, Protocol, Self, TypeAlias, TypeVar, final, overload
+from typing import (
+    Any,
+    ClassVar,
+    Literal,
+    Protocol,
+    Self,
+    TypeAlias,
+    TypeVar,
+    final,
+    overload,
+)
 
 from grippo._errors import Refusal
 from grippo._formats import ParseError, TraceStep
@@ -29,6 +39,7 @@ from grippo._rows import (
     Skipped,
     StandIn,
     Stats,
+    _FieldValue,
 )
 from grippo._text_types import (
     Arg,
@@ -62,6 +73,8 @@ __all__ = [
     "PII_RULES",
     "RECORD_MAX_LAYERS",
     "REFERENCE_BYTES",
+    "SCORE_FLOOR",
+    "SCORE_PASS",
     "SENSITIVE_FIELDS",
     "SYSLOG_FACILITIES",
     "SYSLOG_MAX_PRI",
@@ -110,6 +123,7 @@ __all__ = [
     "RenderFormat",
     "Report",
     "Scanner",
+    "Score",
     "ScrubRules",
     "Scrubber",
     "Signature",
@@ -146,6 +160,7 @@ __all__ = [
     "convert_java_trim",
     "convert_narrow",
     "convert_parse_bool",
+    "convert_parse_bool_words",
     "convert_parse_float",
     "convert_parse_int",
     "convert_parse_ip",
@@ -200,6 +215,8 @@ __all__ = [
     "path_push_key",
     "read_path",
     "rule_token",
+    "score_all",
+    "score_of",
     "syslog_facility_code",
     "syslog_facility_name",
     "syslog_join_pri",
@@ -207,7 +224,14 @@ __all__ = [
     "syslog_severity_name",
     "syslog_severity_word",
     "syslog_split_pri",
+    "text_collapse_whitespace",
     "text_escape_line_breaks",
+    "text_expand_vars",
+    "text_name_words",
+    "text_to_camel_case",
+    "text_to_kebab_case",
+    "text_to_pascal_case",
+    "text_to_snake_case",
     "time_parse",
     "time_parse_any",
     "time_parse_value",
@@ -328,7 +352,8 @@ class Scrubber:
         `only_rules` builds just those config rules. `without_rules` leaves
         rules out by id, a PII check or the credential-field rule included.
         `regions` adds a region's PII checks: `["au"]` adds `au-abn`,
-        `au-acn`, `au-medicare` and `au-tfn`.
+        `au-acn`, `au-medicare` and `au-tfn`. A `[[pii.add]]` table in
+        `config` adds a check of your own.
 
         `only_fields` scrubs only those field paths and below. `observe_rules`
         counts those rules' finds and leaves their bytes. `allow` adds an
@@ -338,9 +363,10 @@ class Scrubber:
         `gitleaks:allow` on a line skip its secrets.
 
         `log_fp` checks LogFP members, log values a check would wrongly take
-        for PII or a secret, as any other value: names such as `["epoch_ms"]`,
-        or `"all"`. Every member but `digit_columns` is left alone by default
-        and counted as `log_fp`. `skip_log_fp` leaves the members it names
+        for PII or a secret, as any other value: names such as `["ssh_algo"]`,
+        or `"all"`. Every member but `digit_columns` is left alone by default,
+        and one a check had confirmed is counted as `log_fp`. `skip_log_fp`
+        leaves the members it names
         alone, after `log_fp`: `digit_columns` is checked by default, as a
         row's widths can't prove a card isn't one, and it names that one to
         leave a fan-speed row. A key or word that anchors a check beats every
@@ -387,10 +413,11 @@ class Scrubber:
         other byte stays as it was, so the record keeps its layout. The record
         itself comes back when nothing changed. A record that doesn't parse,
         has a key that holds a secret, or has two keys that would read the same
-        once masked fails closed: every string, number and bare word the bytes
-        let the scan delimit becomes the mask, keys included, and each mask is
-        counted as `malformed` on the credential-field rule. Under `observe`
-        the count is made and the bytes are left alone.
+        once masked fails closed: every value and key becomes the mask, each
+        key after the first numbered, or the whole record becomes one masked
+        value of its kind, and each mask is counted as `malformed` on the
+        credential-field rule. Under `observe` the count is made and the bytes
+        are left alone.
 
         Raises:
             TypeError: For a record that is neither `str` nor `bytes`.
@@ -402,9 +429,9 @@ class Scrubber:
         """Return a raw XML document with every finding replaced, and what was found.
 
         Each replaced value is written as escaped text at its place and every
-        other byte stays as it was. A document that isn't UTF-8 well-formed XML
-        fails closed as `scrub_json` does, with only markup's `<`, `>`, `/` and
-        `=`, a value's quotes and the white space between them left.
+        other byte stays as it was. A document that isn't UTF-8 well-formed XML,
+        or has an element or attribute name that masks, becomes
+        `<redacted>M</redacted>`, `M` the mask, counted once as `malformed`.
 
         Raises:
             TypeError: For a document that is neither `str` nor `bytes`.
@@ -697,8 +724,20 @@ def url_userinfos(text: str) -> list[str]:
 _ERROR_NAMES: tuple[str, ...]
 """Every name `Outcome.error` gives, in order. Private: a test holds the list fixed."""
 
+_RePattern: type[Any]
+_ReMatch: type[Any]
+
+def _re_compile(pattern: Any, flags: Any) -> Any:
+    """Return `pattern` compiled, by grippo where `grippo.re` takes it and by `re` elsewhere."""
+
 def _detached_calls() -> int:
     """Return how many calls have released the GIL since the module loaded.
+
+    Private: the tests read it before and after a call.
+    """
+
+def _counted_characters() -> int:
+    """Return how many characters this thread has counted to find the byte of an index.
 
     Private: the tests read it before and after a call.
     """
@@ -753,6 +792,10 @@ class Field:
         Each is regex text such as `(?<![0-9])`. The field's scan checks them
         itself, so a linear engine can run the regex with them left out.
         """
+
+    @property
+    def score(self) -> Score | None:
+        """Return the score of the job the field does, three marks out of 10."""
 
     def fp_estimate(self) -> FpEstimate | None:
         """Return how often the field is wrong when it takes a value, on grippo's corpus.
@@ -929,7 +972,11 @@ class StrMatcher:
         """Return `{"hit": (fixed_ns, ns_per_byte), "miss": ...}`, or None where no row is measured."""
 
     def is_match(self, text: _Text) -> bool:
-        """Return True when the pattern matches anywhere in `text`."""
+        """Return True when the pattern matches anywhere in `text`.
+
+        Raises:
+            BacktrackLimitError: Where a backtracking search didn't finish.
+        """
 
     def search(
         self, text: _Text, pos: int = 0, endpos: int | None = None
@@ -1029,7 +1076,10 @@ class StrMatcherSet:
         """Return `(start, end, index)` of the earliest match, `index` the pattern's place."""
 
     def findall(self, text: _Text) -> list[tuple[int, int, int]]:
-        """Return `(start, end, index)` of each match, leftmost first, none overlapping."""
+        """Return `(start, end, index)` of each match, leftmost first.
+
+        Those of one pattern never overlap, and those of two may.
+        """
 
     def tier_counts(self) -> TierCounts:
         """Return how many patterns run on each tier, fastest first."""
@@ -1190,7 +1240,7 @@ class Program:
         where cel raises `missing_root`. `dotted_root_keys` reads `a.b` as
         the root key `a.b` when the record has one, as cel does. `fallback`
         runs text outside the lowered subset on cel-rust 0.16.1.
-        `whole_record` checks that a raw JSON record is one whole JSON value
+        `whole_record` checks that a record is one whole JSON value
         before it is read, so a stray comma or any fault after the value is
         the error `malformed`. It costs 3 to 4 times a read of one key, so it
         is off by default and a record cut short that ends in an inner `}`
@@ -1217,22 +1267,23 @@ class Program:
     def eval(self, record: _Record) -> Outcome:
         """Return the filter's `Outcome` on the record.
 
-        The record is JSON as `bytes` or `str`, or a parsed `Mapping`. A
-        `Mapping` is written as JSON with each value read as
-        `PathSet.read_mapping` reads it, nested no deeper than 64 levels: an
-        `int` past 64 bits is the number `read_path` gives for its digits,
-        and a value of a type that is no JSON is an object with no members. A
-        `float` that isn't finite is the string `PathSet.read_mapping` gives
-        for it (`"inf"`, `"-inf"`, `"nan"`), so a filter that compares that
-        field errors or is false and every other field still reads. The whole
-        `Mapping` is written first, so a key that isn't a `str` raises where no
-        field reads it.
+        The record is JSON as `bytes` or `str`, or a parsed `Mapping`. Of a
+        `Mapping` only the fields the filter names are looked up, as
+        `PathSet.read_mapping` looks them up, and each answers as its JSON
+        does: an `int` past 64 bits is the number `read_path` gives for its
+        digits, and a value of a type that is no JSON is an object with no
+        members. A `float` that isn't finite is the string
+        `PathSet.read_mapping` gives for it (`"inf"`, `"-inf"`, `"nan"`).
+
+        A program `engine` calls `"cel"`, a set with one that cel runs and one
+        compiled with `whole_record` read the whole `Mapping` as JSON.
 
         Raises:
-            TypeError: For a record that is none of those, or a `Mapping` with
-                a key that isn't a `str`.
-            ValueError: For a `Mapping` nested past 64 levels, or holding an
-                `int` of more digits than Python converts.
+            TypeError: For a record that is none of those, or a value read
+                whole that holds a key that isn't a `str`.
+            ValueError: For a value read whole that ends deeper than 64
+                levels into the record, or an `int` read that has more digits
+                than Python converts.
         """
 
     def matches(self, record: _Record) -> bool:
@@ -1523,6 +1574,7 @@ def check(
     missing_parent_false: bool = False,
     dotted_root_keys: bool = False,
     fallback: bool = False,
+    whole_record: bool = False,
 ) -> Stats:
     """Return what cel's tree of `text` weighs when `Program.compile` takes it with the same keywords.
 
@@ -1659,6 +1711,16 @@ def convert_parse_bool(text: str, *, syntax: Literal["rust", "java"] = "rust") -
         ConvertError: `not_boolean` for any other text.
     """
 
+def convert_parse_bool_words(text: str) -> bool:
+    """Return `text` as a `bool`, by the words `configparser` reads.
+
+    `true`, `yes`, `on` and `1` are True, and `false`, `no`, `off` and `0` are
+    False, in any ASCII case. White space around the word is trimmed.
+
+    Raises:
+        ConvertError: `not_boolean` for any other text.
+    """
+
 def convert_parse_ip(text: str, *, syntax: Literal["rust", "java"] = "rust") -> IpText:
     """Return `text` as an IP address, with the text it was read from.
 
@@ -1686,7 +1748,8 @@ def convert_to_float(value: object, *, width: int = 64) -> float:
 
     Raises:
         ConvertError: `not_float` for a `bool`, `None`, list, tuple, dict or
-            `str` that isn't a number.
+            `str` that isn't a number, and `out_of_range` for an `int` too large
+            for a `float`.
         TypeError: For a value of any other type.
     """
 
@@ -1694,7 +1757,8 @@ def convert_to_bool(value: object) -> bool:
     """Return `value` as a `bool`: a `bool`, or a `str` read as `parse_bool` reads it.
 
     Raises:
-        ConvertError: `not_boolean` for anything else, a number included.
+        ConvertError: `not_boolean` for anything else, a number included, and
+            `out_of_range` for an `int` past Python's digit limit.
         TypeError: For a value of any other type.
     """
 
@@ -1702,7 +1766,8 @@ def convert_to_ip(value: object) -> IpText:
     """Return `value`, a `str`, as an IP address.
 
     Raises:
-        ConvertError: `not_ip` for anything else.
+        ConvertError: `not_ip` for anything else, and `out_of_range` for an `int`
+            past Python's digit limit.
         TypeError: For a value of a type that isn't `None`, `bool`, `int`,
             `float`, `str`, list, tuple or dict.
     """
@@ -1776,7 +1841,10 @@ def uri_split(uri: str) -> UriRef:
     """
 
 def uri_extension(path: str) -> str | None:
-    """Return the text after the last `.` of `path`'s last segment, or None."""
+    """Return the text after the last `.` that follows `path`'s last `/`, or None.
+
+    A path with no `/` has none, and nor does a segment that ends in a `.`.
+    """
 
 def uri_percent_decode(
     text: str,
@@ -2097,6 +2165,8 @@ class ZoneNames:
 class TimeFormat:
     """How a timestamp is written."""
 
+    __hash__: ClassVar[None]  # type: ignore[assignment]
+
     @staticmethod
     def iso(
         profile: _IsoProfileName = "grok",
@@ -2184,6 +2254,8 @@ class TimeFormat:
 @final
 class RenderFormat:
     """How an instant is written."""
+
+    __hash__: ClassVar[None]  # type: ignore[assignment]
 
     @staticmethod
     def rfc3339(fraction: str = "trimmed:0") -> RenderFormat:
@@ -2340,6 +2412,47 @@ class TimeReader:
         while a batch of 4096 bytes or more is read.
         """
 
+def text_collapse_whitespace(text: str) -> str:
+    """Return `text` with each run of white space as one space and none at either end.
+
+    White space is Unicode's White_Space. `str.split` takes U+001C to U+001F as
+    well, which stay here. Returns `text` itself where nothing in it changes.
+    """
+
+def text_name_words(name: str) -> list[str]:
+    """Return the words of a code name, as written.
+
+    A word ends at any character that isn't a letter or a digit, between a small
+    letter and a capital, and before the last capital of a run with a small
+    letter behind it: `HTTPServer2Go` is `HTTP`, `Server2` and `Go`.
+    """
+
+def text_to_camel_case(name: str) -> str:
+    """Return `name` in `camelCase`, `name` itself where it already is."""
+
+def text_to_kebab_case(name: str) -> str:
+    """Return `name` in `kebab-case`, `name` itself where it already is."""
+
+def text_to_pascal_case(name: str) -> str:
+    """Return `name` in `PascalCase`, `name` itself where it already is."""
+
+def text_to_snake_case(name: str) -> str:
+    """Return `name` in `snake_case`, `name` itself where it already is.
+
+    `HTTPServerError` is `http_server_error`. A `_` at either end is dropped.
+    """
+
+def text_expand_vars(text: str, value: Callable[[str], str | None]) -> str:
+    """Return `text` with each `$NAME` and `${NAME}` replaced by `value(name)`, and `$$` by `$`.
+
+    A bare name is `[A-Za-z_][A-Za-z0-9_]*`. A braced one is any text with no
+    `$`, `{` or `}` in it. A reference `value` returns None for stays as
+    written, so `os.environ.get` and a dict's `get` serve.
+
+    Raises:
+        TypeError: When `value` returns neither `str` nor None.
+    """
+
 @overload
 def text_escape_line_breaks(line: str) -> str:
     """Return `line` with each C1 control and each U+2028 or U+2029 as a `\\uXXXX` escape.
@@ -2465,6 +2578,8 @@ def number_from_hint(
 class Linear:
     """A cost that grows with the input: ns fixed, and ns per byte."""
 
+    __hash__: ClassVar[None]  # type: ignore[assignment]
+
     def __new__(cls, fixed_ns: float, ns_per_byte: float) -> Self:
         """Build a cost of `fixed_ns` and `ns_per_byte`, held as 32-bit floats."""
 
@@ -2482,6 +2597,8 @@ class Linear:
 @final
 class Cost:
     """What a primitive costs on an input it matches and on one it doesn't."""
+
+    __hash__: ClassVar[None]  # type: ignore[assignment]
 
     def __new__(cls, hit: Linear, miss: Linear) -> Self:
         """Build the cost `hit` on a match and `miss` on none."""
@@ -2512,6 +2629,8 @@ def cost_primitives() -> list[str]:
 @final
 class FpEstimate:
     """How often one check is wrong when it accepts."""
+
+    __hash__: ClassVar[None]  # type: ignore[assignment]
 
     @property
     def value(self) -> int:
@@ -2555,10 +2674,48 @@ def fp_of_in(kind: str, name: str) -> FpEstimate | None:
     """Return the estimate of the check `name` of the kind `kind`."""
 
 def fp_all() -> list[tuple[str, FpEstimate]]:
-    """Return every check with its estimate: fields, then parsers, then scrub rules."""
+    """Return every check with its estimate: fields, then parsers."""
 
 def fp_definition_hash(text: str) -> int:
     """Return the hash a table row keeps of the definition it was counted on."""
+
+@final
+class Score:
+    """Three marks from 0 to 10 for the job a primitive does, None for one not counted."""
+
+    __hash__: ClassVar[None]  # type: ignore[assignment]
+
+    @property
+    def common(self) -> int | None:
+        """Return the mark for how many public projects that match text do the job."""
+
+    @property
+    def faster(self) -> int | None:
+        """Return the mark for the work it saves against the fastest of what people use today."""
+
+    @property
+    def small(self) -> int | None:
+        """Return the mark for how few lines the job adds."""
+
+    @property
+    def overall(self) -> int | None:
+        """Return the average of the marks that were counted, to the nearest whole mark."""
+
+    @property
+    def passes(self) -> bool | None:
+        """Return whether each mark reaches `FLOOR`'s and the overall `PASS`.
+
+        None where a mark that isn't counted leaves it open.
+        """
+
+SCORE_FLOOR: Score
+SCORE_PASS: int
+
+def score_of(name: str) -> Score | None:
+    """Return the score of the job the reader `name` does, None for a name grippo hasn't."""
+
+def score_all() -> list[tuple[str, list[str], Score]]:
+    """Return every job grippo does, with its readers and its score."""
 
 JSON_MAX_DEPTH: int
 PATH_MAX_DOTTED_PARTS: int
@@ -2809,8 +2966,8 @@ class LiteralRowSet:
 
         A path that is missing, null, an object or an array, or malformed
         where it was read, matches no row, and a repeated key reads as its
-        first copy. A `Mapping` is read as `Program.eval` reads one, and a
-        `Line` has one field.
+        first copy. A `Mapping` is written as JSON and read whole, as under
+        `whole_record`, and a `Line` has one field.
 
         Raises:
             TypeError: For a record of another type.
@@ -3556,7 +3713,8 @@ def frames(
     Raises:
         ValueError: For a split or a setting grippo lacks.
         TypeError: For a source with no `read` method, or one that returns
-            something other than bytes.
+            something other than `bytes` or `str`. A `str` needs a UTF-8 `encoding`.
+        BlockingIOError: From an item, for a `read()` that gave `None`.
     """
 
 def write_frames(
@@ -3805,9 +3963,6 @@ SYSLOG_MAX_PRI: int
 _ParseStatus: TypeAlias = Literal[
     "parsed", "fallback", "depth_limit", "truncated", "rejected"
 ]
-_FieldValue: TypeAlias = (
-    str | bytes | int | float | bool | list[object] | dict[str, object]
-)
 
 def missing_feature(name: str) -> str | None:
     """Return the grippo feature a build left out that format `name` needs, or `None`."""
@@ -4133,8 +4288,10 @@ class CsvReader:
         next chunk starts a new stream.
 
         Raises:
-            ParseError: For a record over `max_bytes` or one that doesn't read.
-                The records read before it are dropped.
+            ParseError: For a record over `max_bytes`, one that doesn't read,
+                or a stream whose rows take more than 1 KiB of column names a
+                byte of it, past the first MiB of names. The call's records are
+                dropped.
         """
 
 @final
@@ -4198,7 +4355,11 @@ class W3cReader:
     """One W3C extended log file, which keeps the names of its last `#Fields:` line."""
 
     def __new__(cls, names: Sequence[str] | None = None) -> Self:
-        """Build a reader that reads by `names` until a `#Fields:` line replaces them."""
+        """Build a reader that reads by `names` until a `#Fields:` line replaces them.
+
+        Names don't say IIS wrote a file, so a new reader of an IIS file takes its `#Software:`
+        and `#Fields:` lines instead.
+        """
 
     @property
     def names(self) -> list[str] | None:

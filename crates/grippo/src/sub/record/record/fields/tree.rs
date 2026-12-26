@@ -8,23 +8,19 @@
 
 //! [`NameTree`]: each key path the names spell is one node, made by the first
 //! name that reaches it, so a node's children come in first-written order. A
-//! node scans its first [`SCAN`] children for a key, past a 64-bit mask of
-//! their bits. Past that one table of `(parent, key)` finds the child with one
-//! hash. A record is grouped once and not again at each level.
+//! node finds a child by its key through [`Names`]. A record is grouped once
+//! and not again at each level.
 //!
 //! A key borrows the field name it came from, and only a quoted key is
 //! copied. The nodes and the table are kept on the thread between writes, so
-//! a write of a record whose shape the thread has seen allocates nothing.
+//! a write of a record whose shape the thread has seen allocates nothing, past
+//! a float the parser wrote as a number.
 
 use std::borrow::Cow;
 use std::cell::Cell;
 
-use hashbrown::HashTable;
-use hashbrown::hash_table::Entry;
-
-use crate::sub::core::lease::settle;
-use crate::sub::core::siblings::{self, bit, linked};
-use crate::sub::parser::parse::fields::within;
+use crate::sub::core::lease::{recycle, settle};
+use crate::sub::core::siblings::{Names, Wide, linked};
 
 use super::{
     Fields, FieldsJsonError, Form, MAX_NESTING, Miss, TEXT_KEY, keys, separate, value,
@@ -38,9 +34,6 @@ const NONE: u32 = u32::MAX;
 /// this deep, so a longer name adds no node past it.
 const MAX_KEYS: usize = MAX_NESTING + 1;
 
-/// How many children a node scans for a key before they go in the table.
-const SCAN: u32 = 16;
-
 #[cfg(test)]
 thread_local! {
     /// Sibling lookups on this thread, so a test can bound a build's work.
@@ -52,7 +45,6 @@ thread_local! {
     static SPARE: Cell<Option<Scratch>> = const { Cell::new(None) };
 }
 
-/// One key below its parent.
 struct Node<'f> {
     key: Cow<'f, str>,
     parent: u32,
@@ -69,9 +61,8 @@ struct Node<'f> {
     again: u32,
     /// On the first element of a name, its last.
     last_again: u32,
-    /// The bits of its children's keys, and how many children it has.
-    bits: u64,
-    children: u32,
+    /// Its children's keys, each once however many elements it has.
+    names: Names,
 }
 
 impl<'f> Node<'f> {
@@ -87,13 +78,11 @@ impl<'f> Node<'f> {
             born,
             again: NONE,
             last_again: at,
-            bits: 0,
-            children: 0,
+            names: Names::EMPTY,
         }
     }
 }
 
-/// A tree's buffers, cleared and kept between writes.
 #[derive(Default)]
 struct Scratch {
     /// Empty between writes: only its room is kept.
@@ -103,22 +92,19 @@ struct Scratch {
     same: Vec<u32>,
     /// The nodes of the name before, each with that name's bytes through its key.
     open: Vec<(u32, usize)>,
-    /// The first element of each `(parent, key)` below a parent past [`SCAN`].
-    table: HashTable<u32>,
-    hasher: ahash::RandomState,
+    wide: Wide,
 }
 
-/// The nodes, fields and table entries a thread's buffers shrink to once
+/// The nodes, fields and wide names a thread's buffers shrink to once
 /// writes narrow, so one large record doesn't hold its size on the thread.
 const RETAINED_ENTRIES: usize = 2048;
 
 impl Scratch {
-    /// Empty, each buffer settled as [`settle`] leaves it, the table as
-    /// [`siblings::settle`] does.
+    /// Empty, each buffer settled as [`settle`] leaves it.
     fn settle(&mut self) {
         settle(&mut self.same, RETAINED_ENTRIES);
         settle(&mut self.open, RETAINED_ENTRIES);
-        siblings::settle(&mut self.table, RETAINED_ENTRIES);
+        self.wide.settle(RETAINED_ENTRIES);
     }
 }
 
@@ -131,7 +117,7 @@ pub(super) fn spare_room() -> usize {
             s.nodes.capacity(),
             s.same.capacity(),
             s.open.capacity(),
-            s.table.capacity(),
+            s.wide.room(),
         ]
         .into_iter()
         .max()
@@ -139,17 +125,6 @@ pub(super) fn spare_room() -> usize {
         spare.set(Some(s));
         room
     })
-}
-
-/// An empty `Vec` of another borrow's lifetime on the same allocation.
-#[allow(
-    clippy::unnecessary_filter_map,
-    reason = "the item's lifetime changes, which filter can't do"
-)]
-fn recycle<'b>(mut nodes: Vec<Node<'_>>) -> Vec<Node<'b>> {
-    nodes.clear();
-    // An empty source collects in place: the allocation moves across.
-    nodes.into_iter().filter_map(|_| None).collect()
 }
 
 /// A record's names indexed by key path, node 0 the root.
@@ -169,7 +144,6 @@ impl Drop for NameTree<'_> {
     }
 }
 
-/// `n` as a node or field id, `Malformed` past what a `u32` holds.
 fn id(n: usize) -> Result<u32, FieldsJsonError> {
     u32::try_from(n)
         .ok()
@@ -178,27 +152,17 @@ fn id(n: usize) -> Result<u32, FieldsJsonError> {
 }
 
 impl<'f> NameTree<'f> {
-    /// The first element of `key` below `parent`.
     fn first(&self, parent: u32, key: &str) -> Option<u32> {
         #[cfg(test)]
         LOOKUPS.with(|n| n.set(n.get() + 1));
         let nodes = &self.nodes;
         let up = &nodes[parent as usize];
-        if up.children > SCAN {
-            let hash = self.s.hasher.hash_one((parent, key));
-            return self
-                .s
-                .table
-                .find(hash, |&at| {
-                    let node = &nodes[at as usize];
-                    node.parent == parent && node.key == key
-                })
-                .copied();
-        }
-        if up.bits & bit(key.as_bytes()) == 0 {
-            return None;
-        }
-        linked(up.first_child, |c| nodes[c as usize].next).find(|&c| nodes[c as usize].key == key)
+        up.names.find(
+            key.as_bytes(),
+            &self.s.wide,
+            linked(up.first_child, |c| nodes[c as usize].next),
+            |c| nodes[c as usize].key.as_bytes(),
+        )
     }
 
     /// The node of `key` below `parent`, made by field `born` if it is new.
@@ -208,46 +172,25 @@ impl<'f> NameTree<'f> {
         let at = id(self.nodes.len())?;
         let Self { nodes, s } = self;
         let up = &nodes[parent as usize];
-        let hashed = up.children > SCAN;
-        if hashed {
-            let entry = s.table.entry(
-                s.hasher.hash_one((parent, &*key)),
-                |&c| {
-                    let node = &nodes[c as usize];
-                    node.parent == parent && node.key == key
-                },
-                |&c| {
-                    let node = &nodes[c as usize];
-                    s.hasher.hash_one((node.parent, &*node.key))
-                },
-            );
-            match entry {
-                Entry::Occupied(first) => return Ok(nodes[*first.get() as usize].last_again),
-                Entry::Vacant(vacant) => {
-                    vacant.insert(at);
-                }
-            }
-        } else {
-            let b = bit(key.as_bytes());
-            if up.bits & b != 0
-                && let Some(first) = linked(up.first_child, |c| nodes[c as usize].next)
-                    .find(|&c| nodes[c as usize].key == key)
-            {
-                return Ok(nodes[first as usize].last_again);
-            }
-            nodes[parent as usize].bits |= b;
+        let mut names = up.names;
+        let found = names.find_or_add(
+            key.as_bytes(),
+            at,
+            &mut s.wide,
+            linked(up.first_child, |c| nodes[c as usize].next),
+            |c| nodes[c as usize].key.as_bytes(),
+        );
+        if let Some(first) = found {
+            return Ok(nodes[first as usize].last_again);
         }
         nodes.push(Node::new(key, parent, born, at));
         let up = &mut nodes[parent as usize];
-        up.children += 1;
+        up.names = names;
         let last = std::mem::replace(&mut up.last_child, at);
         if last == NONE {
             up.first_child = at;
         } else {
             nodes[last as usize].next = at;
-        }
-        if !hashed && nodes[parent as usize].children > SCAN {
-            to_table(nodes, s, parent);
         }
         Ok(at)
     }
@@ -267,7 +210,7 @@ impl<'f> NameTree<'f> {
             };
             first = found;
             at = self.nodes[found as usize].last_again;
-            end += key.len() + usize::from(end > 0);
+            end += key.len() + usize::from(!self.s.open.is_empty());
             self.s.open.push((at, end));
         }
         let next = id(self.nodes.len())?;
@@ -290,13 +233,12 @@ impl<'f> NameTree<'f> {
     /// root, or `None` for a field at the root. `fields` is how many fields the
     /// record holds, and `nodes` how many nodes to make room for. Each of
     /// `repeats`, in order, starts another element of its name before the
-    /// field it names, where that field is under the name, which its flag
-    /// says is known.
+    /// field it names, which is under that name.
     pub(super) fn new(
         fields: usize,
         nodes: usize,
         names: impl Iterator<Item = (usize, Option<&'f str>)>,
-        mut repeats: impl Iterator<Item = (usize, &'f str, bool)>,
+        mut repeats: impl Iterator<Item = (usize, &'f str)>,
     ) -> Result<Self, FieldsJsonError> {
         let mut s = SPARE
             .try_with(Cell::take)
@@ -312,13 +254,11 @@ impl<'f> NameTree<'f> {
         let mut prev: &[u8] = &[];
         let mut next = repeats.next();
         for (i, name) in names {
-            while let Some((at, repeated, under)) = next
-                && at <= i
+            while let Some((at, repeated)) = next
+                && at == i
             {
                 next = repeats.next();
-                if name.is_some_and(|name| (under && at == i) || within(name, repeated))
-                    && tree.again(repeated, id(i)?)?
-                {
+                if tree.again(repeated, id(i)?)? {
                     prev = repeated.as_bytes();
                 }
             }
@@ -494,6 +434,9 @@ impl<'f> NameTree<'f> {
         form: Form,
         out: &mut String,
     ) -> Result<(), FieldsJsonError> {
+        if depth >= MAX_NESTING {
+            return Err(FieldsJsonError::TooDeep);
+        }
         let mut next = self.nodes[at as usize].field;
         let mut written = 0_usize;
         out.push('[');
@@ -524,20 +467,4 @@ fn attach(nodes: &mut [Node<'_>], same: &mut Vec<u32>, at: u32, i: u32, fields: 
         same[node.last_field as usize] = i;
     }
     node.last_field = i;
-}
-
-/// Files every child of `parent` in the table, once it has more than [`SCAN`].
-#[cold]
-#[inline(never)]
-fn to_table(nodes: &[Node<'_>], s: &mut Scratch, parent: u32) {
-    let rehash = |&c: &u32| {
-        let node = &nodes[c as usize];
-        s.hasher.hash_one((node.parent, &*node.key))
-    };
-    for c in linked(nodes[parent as usize].first_child, |c| {
-        nodes[c as usize].next
-    }) {
-        let hash = s.hasher.hash_one((parent, &*nodes[c as usize].key));
-        s.table.insert_unique(hash, c, rehash);
-    }
 }

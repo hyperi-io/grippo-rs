@@ -6,7 +6,12 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-#[cfg(any(feature = "charset", feature = "convert", feature = "uri"))]
+#[cfg(any(
+    feature = "charset",
+    feature = "convert",
+    feature = "scrub",
+    feature = "uri"
+))]
 use crate::sub::core::{Classify, ErrorClass};
 
 #[cfg(feature = "charset")]
@@ -35,7 +40,7 @@ impl Classify for crate::sub::text::convert::ConvertError {
     }
 }
 
-#[cfg(feature = "uri")]
+#[cfg(any(feature = "scrub", feature = "uri"))]
 impl Classify for crate::sub::text::uri::percent::PercentError {
     fn class(&self) -> ErrorClass {
         match self {
@@ -46,7 +51,12 @@ impl Classify for crate::sub::text::uri::percent::PercentError {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(any(feature = "charset", feature = "convert", feature = "uri"))]
+    #[cfg(any(
+        feature = "charset",
+        feature = "convert",
+        feature = "scrub",
+        feature = "uri"
+    ))]
     use crate::sub::core::{Classify, ErrorClass};
 
     #[cfg(feature = "charset")]
@@ -85,7 +95,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "uri")]
+    #[cfg(any(feature = "scrub", feature = "uri"))]
     #[test]
     fn each_percent_failure_has_its_class() {
         use crate::sub::text::uri::percent::PercentError;

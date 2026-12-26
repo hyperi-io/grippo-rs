@@ -1,0 +1,1 @@
+{"AuthenticationResult":{"AccessToken":"eyJra456defEXAMPLE","ExpiresIn":3600,"TokenType":"Bearer","RefreshToken":"eyJra123abcEXAMPLE","IdToken":"eyJra789ghiEXAMPLE","NewDeviceMetadata":{"DeviceKey":"us-west-2_a1b2c3d4-5678-90ab-cdef-EXAMPLE11111","DeviceGroupKey":"-v7w9UcY6"}}}

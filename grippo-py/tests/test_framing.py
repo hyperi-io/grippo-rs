@@ -93,6 +93,17 @@ def digest_items(items: list[object]) -> str:
     return feed.hexdigest()
 
 
+def streams(name: str) -> list[tuple[str, bytes]]:
+    """Return the files as stream setting `name` reads them."""
+    if name != "json_seq":
+        return FILES
+    # A JSON sequence has an RS before each line.
+    return [
+        (key, b"".join(b"\x1e" + line for line in io.BytesIO(raw)))
+        for key, raw in FILES
+    ]
+
+
 def whole(settings: dict[str, object], raw: bytes) -> list[object]:
     scanner = Scanner(**settings)
     return [*scanner.feed(raw), *scanner.feed(b"", eof=True)]
@@ -121,7 +132,7 @@ def test_the_golden_covers_the_files_read() -> None:
 @pytest.mark.parametrize("name", sorted(GOLDEN["streams"]))
 def test_the_scanner_digests_as_rust_does(name: str) -> None:
     settings = GOLDEN["streams"][name]
-    for (key, raw), want in zip(FILES, DIGESTS["scanner"][name], strict=True):
+    for (key, raw), want in zip(streams(name), DIGESTS["scanner"][name], strict=True):
         assert digest_items(whole(settings, raw)) == want, key
         assert digest_items(chunked(settings, raw, 997)) == want, key
         assert digest_items(read_back(settings, raw)) == want, key
@@ -130,7 +141,7 @@ def test_the_scanner_digests_as_rust_does(name: str) -> None:
 @pytest.mark.parametrize("name", sorted(GOLDEN["streams"]))
 def test_a_stream_frames_alike_at_every_read_size(name: str) -> None:
     settings = GOLDEN["streams"][name]
-    for key, raw in FILES:
+    for key, raw in streams(name):
         if len(raw) > 3000:
             continue
         want = whole(settings, raw)
@@ -392,6 +403,8 @@ def test_write_frames_follows_short_writes_and_takes_a_text_file() -> None:
     text = io.StringIO()
     write_frames(["x", "y"], text)
     assert text.getvalue() == "x\ny\n"
+    with pytest.raises(TypeError, match="not one str"):
+        write_frames("xy", text)
 
 
 class Flaky(io.RawIOBase):
@@ -418,6 +431,101 @@ def test_frames_reads_a_file_object_and_surfaces_its_errors() -> None:
         next(it)
     assert list(it) == [b"a", b"b"]
     assert list(frames(io.StringIO("é\nb\n"))) == ["é".encode(), b"b"]
+
+
+class Slow:
+    """A source whose reads time out between two chunks."""
+
+    def __init__(self, error: type[OSError], codec: str) -> None:
+        self.steps = ["a\nb", error, error, error, "c\n", ""]
+        self.codec = codec
+
+    def read(self, size: int) -> bytes:
+        step = self.steps.pop(0)
+        if isinstance(step, str):
+            return step.encode(self.codec)
+        raise step
+
+
+@pytest.mark.parametrize(
+    ("encoding", "codec"), [(None, "utf-8"), ("utf16le", "utf-16-le")]
+)
+@pytest.mark.parametrize("error", [TimeoutError, BlockingIOError])
+def test_a_source_that_times_out_again_and_again_never_ends(
+    error: type[OSError], encoding: str | None, codec: str
+) -> None:
+    it = frames(Slow(error, codec), encoding=encoding)
+    assert next(it) == b"a"
+    for _ in range(3):
+        with pytest.raises(error):
+            next(it)
+    assert list(it) == [b"bc"]
+
+
+class Steps:
+    """A source whose reads give or raise each of `steps`, then the end."""
+
+    def __init__(self, *steps: object) -> None:
+        self.steps = list(steps)
+
+    def read(self, size: int) -> object:
+        step = self.steps.pop(0) if self.steps else b""
+        if isinstance(step, type):
+            raise step
+        return step
+
+
+@pytest.mark.parametrize(
+    ("encoding", "codec"), [(None, "utf-8"), ("utf16le", "utf-16-le")]
+)
+def test_a_read_that_gives_none_has_nothing_yet(
+    encoding: str | None, codec: str
+) -> None:
+    data = "a\nb\u00e9\n".encode(codec)
+    cut = len(data) - len("\n".encode(codec)) - 1
+    it = frames(Steps(data[:cut], None, None, None, data[cut:]), encoding=encoding)
+    assert next(it) == b"a"
+    for _ in range(3):
+        with pytest.raises(BlockingIOError, match="nothing to read yet"):
+            next(it)
+    assert list(it) == ["b\u00e9".encode()]
+
+
+@pytest.mark.parametrize("error", [OSError, InterruptedError])
+def test_a_decoded_source_that_fails_twice_never_ends(error: type[OSError]) -> None:
+    le = "utf-16-le"
+    steps = Steps("a\nb".encode(le), error, error, "c\n".encode(le))
+    it = frames(steps, encoding="utf16le")  # type: ignore[arg-type]
+    assert next(it) == b"a"
+    for _ in range(2):
+        with pytest.raises(error):
+            next(it)
+    assert list(it) == [b"bc"]
+
+
+def test_a_decoded_source_gives_bytes() -> None:
+    it = frames(io.StringIO("A\n"), encoding="utf16le")
+    with pytest.raises(TypeError, match="with an encoding gives bytes, not str"):
+        next(it)
+    with pytest.raises(TypeError, match="gives bytes, not str"):
+        frames(io.StringIO("A\n"), encoding="bom").rest()
+
+
+@pytest.mark.parametrize(
+    ("encoding", "codec"), [(None, "utf-8"), ("utf16le", "utf-16-le")]
+)
+def test_rest_keeps_what_it_read_when_a_read_fails(
+    encoding: str | None, codec: str
+) -> None:
+    one, two, three = (text.encode(codec) for text in ("a\nb\nc", "d\ne", "\n"))
+    it = frames(Steps(one, TimeoutError, two, None, three), encoding=encoding)
+    with pytest.raises(TimeoutError):
+        it.rest()
+    with pytest.raises(BlockingIOError):
+        it.rest()
+    assert next(it) == b"a"
+    assert it.rest() == [b"b", b"cd", b"e"]
+    assert it.rest() == []
 
 
 @pytest.mark.parametrize(
@@ -531,3 +639,9 @@ def test_a_read_that_iterates_its_own_frames_raises_and_never_hangs(
     worker.join(timeout=10)
     assert not worker.is_alive(), "re-entering the frames deadlocked"
     assert caught
+
+
+@pytest.mark.parametrize("split", ["octet_counted", "msgpack"])
+def test_frames_refuses_at_the_call_a_split_that_decoding_would_change(split):
+    with pytest.raises(ValueError, match="encoding isn't utf8"):
+        frames(io.BytesIO(b"3 abc"), split=split, encoding="utf16le")

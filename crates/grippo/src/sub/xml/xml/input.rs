@@ -11,6 +11,9 @@
 //! decoded as it streams, its declaration dropped since it no longer describes
 //! the bytes. A byte sequence that doesn't decode is an error, never replaced.
 
+use quick_xml::Reader;
+use quick_xml::events::Event;
+
 use crate::sub::xml::charset::{Charset, OnMalformed, TranscodeError, Transcoder};
 
 use super::XmlError;
@@ -27,11 +30,14 @@ pub(super) enum Input {
     /// Another encoding, decoded as it arrives. `strip` while the decoded
     /// text may still open with the declaration.
     Decode { decoder: Transcoder, strip: bool },
+    /// The document has ended.
+    Done,
 }
 
 impl Input {
     /// Append `chunk`, as UTF-8, to `buf`. `last` when no more will come.
     /// `max` is the record cap, reported when a chunk is too long to decode.
+    /// On an error `buf` holds what decoded before it.
     pub fn push(
         &mut self,
         chunk: &[u8],
@@ -49,15 +55,21 @@ impl Input {
             return self.push(&raw, last, buf, max);
         }
         match self {
-            Self::Sniff(_) | Self::Utf8 => buf.extend_from_slice(chunk),
+            Self::Done if !chunk.is_empty() => return Err(XmlError::Finished),
+            Self::Sniff(_) | Self::Utf8 | Self::Done => buf.extend_from_slice(chunk),
             Self::Decode { decoder, strip } => {
-                transcode(decoder, chunk, last, buf, max)?;
+                let seen = buf.len();
+                let decoded = transcode(decoder, chunk, last, buf, max);
                 // Until the declaration is dropped nothing is read, so it
                 // sits at the start of the buffer.
                 if *strip && !buf.is_empty() {
-                    *strip = !drop_declaration(buf, last);
+                    *strip = !drop_declaration(buf, seen, last);
                 }
+                decoded?;
             }
+        }
+        if last {
+            *self = Self::Done;
         }
         Ok(())
     }
@@ -81,7 +93,7 @@ pub(super) fn sniff(raw: &[u8], last: bool) -> Result<Option<Input>, XmlError> {
     let Some(end) = memchr::memmem::find(raw, b"?>") else {
         return Ok((last || raw.len() > DECL_MAX).then_some(Input::Utf8));
     };
-    let Some(label) = declared(&raw[..end]) else {
+    let Some(label) = declared(&raw[..end + 2]) else {
         return Ok(Some(Input::Utf8));
     };
     match Charset::for_label(&label) {
@@ -91,17 +103,13 @@ pub(super) fn sniff(raw: &[u8], last: bool) -> Result<Option<Input>, XmlError> {
     }
 }
 
-/// The `encoding` pseudo-attribute of a declaration.
+/// The encoding `decl` declares, when it is an XML declaration and no other
+/// instruction.
 fn declared(decl: &[u8]) -> Option<String> {
-    let at = memchr::memmem::find(decl, b"encoding")?;
-    let rest = &decl[at + 8..];
-    let eq = rest.iter().position(|&b| b == b'=')?;
-    let rest = &rest[eq + 1..];
-    let open = rest.iter().position(|&b| b == b'"' || b == b'\'')?;
-    let quote = rest[open];
-    let value = &rest[open + 1..];
-    let close = value.iter().position(|&b| b == quote)?;
-    Some(String::from_utf8_lossy(&value[..close]).into_owned())
+    let Ok(Event::Decl(decl)) = Reader::from_reader(decl).read_event() else {
+        return None;
+    };
+    Some(decl.encoding()?.ok()?.into_owned())
 }
 
 /// Decode `src` onto the end of `buf`.
@@ -113,27 +121,28 @@ fn transcode(
     max: usize,
 ) -> Result<(), XmlError> {
     decoder.push(src, last, buf).map_err(|e| match e {
-        TranscodeError::Malformed { charset, .. } => XmlError::Encoding {
-            label: format!("{charset} (bytes that don't decode)"),
+        TranscodeError::Malformed { charset, offset } => XmlError::Malformed {
+            offset,
+            reason: format!("bytes that don't decode as {charset}"),
         },
         TranscodeError::TooLarge => XmlError::RecordTooLarge { max },
-        TranscodeError::Finished => XmlError::Malformed {
-            offset: 0,
-            reason: "bytes after the last chunk".to_owned(),
-        },
+        TranscodeError::Finished => XmlError::Finished,
     })
 }
 
 /// Drop a leading XML declaration from `buf`. `true` once settled: dropped,
-/// or the text clearly holds none.
-fn drop_declaration(buf: &mut Vec<u8>, last: bool) -> bool {
+/// or the text clearly holds none. The first `seen` bytes held no end.
+fn drop_declaration(buf: &mut Vec<u8>, seen: usize, last: bool) -> bool {
     let text = &buf[..];
     if !text.starts_with(b"<?xml") {
         return last || text.len() >= 5 || !b"<?xml".starts_with(text);
     }
-    let close = memchr::memmem::find(text, b"?>");
+    let from = seen.saturating_sub(1);
+    #[cfg(test)]
+    super::stream::READ.set(super::stream::READ.get() + text.len() - from);
+    let close = memchr::memmem::find(&text[from..], b"?>");
     close.map_or(last, |end| {
-        buf.drain(..end + 2);
+        buf.drain(..from + end + 2);
         true
     })
 }

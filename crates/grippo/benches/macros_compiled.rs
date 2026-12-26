@@ -9,7 +9,9 @@
 //! One line three ways: the pattern compiled by `grok!`, the same pattern
 //! built at run time, and the stock parser written by hand for the format.
 //!
-//! Run with `cargo bench -p grippo-macros --bench compiled`.
+//! Run with `cargo bench -p grippo --bench macros_compiled --features strmatch,glob,grok,format-cri,format-syslog`.
+//! The stock parser names more fields than the pattern does, so `hand` is a different
+//! record: `partial` for the CRI flag, `facility` and `severity` for the syslog priority.
 
 #![allow(
     clippy::unwrap_used,
@@ -20,28 +22,16 @@
     reason = "grok patterns, not format strings"
 )]
 
+#[path = "common/sinks.rs"]
+mod sinks;
+
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use grippo::format::{cri::Cri, syslog::Syslog};
 use grippo::grok::Grok;
-use grippo::parse::{FieldSink, FieldValue, Parsed, Parser, SinkMark};
-
-/// Counts field bytes so no arm pays for storing them.
-#[derive(Default)]
-struct Count(usize);
-
-impl<'a> FieldSink<'a> for Count {
-    fn field(&mut self, _name: &str, value: FieldValue<'a>) {
-        self.0 += value.bytes.len();
-    }
-    fn push_prefix(&mut self, _prefix: &str) {}
-    fn pop_prefix(&mut self) {}
-    fn mark(&self) -> SinkMark {
-        SinkMark(0)
-    }
-    fn rollback(&mut self, _mark: SinkMark) {}
-}
+use grippo::parse::{Fields, Parsed, Parser};
+use sinks::Count;
 
 /// `head`, then filler to `n` bytes.
 fn line(head: &str, n: usize) -> Vec<u8> {
@@ -88,9 +78,20 @@ fn bench(c: &mut Criterion) {
             let miss = line("x", size);
             let mut g = c.benchmark_group(format!("{name}/{size}"));
             g.throughput(Throughput::Bytes(hit.len() as u64));
+            let read = |parser: &dyn Parser| {
+                let mut fields = Fields::new();
+                assert_eq!(parser.parse(&hit, &mut fields).unwrap(), Parsed::Done);
+                fields.into_owned()
+            };
+            assert_eq!(read(compiled), read(runtime), "{name}/{size}");
             for (arm, parser) in [("compiled", compiled), ("runtime", runtime), ("hand", hand)] {
                 assert_ne!(
                     parser.parse(&hit, &mut Count::default()).unwrap(),
+                    Parsed::NoMatch,
+                    "{name} {arm}"
+                );
+                assert_eq!(
+                    parser.parse(&miss, &mut Count::default()).unwrap(),
                     Parsed::NoMatch,
                     "{name} {arm}"
                 );

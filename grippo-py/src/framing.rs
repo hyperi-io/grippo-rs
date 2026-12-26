@@ -14,10 +14,10 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
-use std::io::{BufReader, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::num::NonZeroUsize;
 use std::ops::Range;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
 use grippo::framing::{
@@ -25,30 +25,29 @@ use grippo::framing::{
     Frames as RustFrames, FramingConfig, FramingPlan as RustPlan, Scanner as RustScanner,
     StreamConfig, StreamEncoding, StreamFrame, WriteError as RustWriteError, Writer as RustWriter,
 };
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyBlockingIOError, PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::pyclass::{PyTraverseError, PyVisit};
 use pyo3::types::{
     PyAnyMethods, PyByteArray, PyByteArrayMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods,
-    PyList, PyModule, PyModuleMethods, PyString, PyTypeMethods,
+    PyList, PyModule, PyModuleMethods, PyString,
 };
 use pyo3::{
-    Bound, Py, PyAny, PyErr, PyRef, PyResult, Python, pyclass, pyfunction, pymethods,
+    Bound, Py, PyAny, PyErr, PyRef, PyResult, Python, intern, pyclass, pyfunction, pymethods,
     wrap_pyfunction,
 };
 use pyo3_file::PyFileLikeObject;
 use serde_json::{Map, Value};
 
+use crate::arguments::{as_kind, each, entries, wrong_type};
 use crate::errors::{classed, guarded};
-use crate::fields::{Handover, hand_over};
-use crate::gil::detached_over;
+use crate::gil::{Serial, detached_over};
+use crate::text_bytes;
 
 pyo3::import_exception!(grippo._framing_types, FrameError);
 pyo3::import_exception!(grippo._framing_types, WriteError);
 
 /// What a `frames` source is asked for on each read.
 const READ_SIZE: usize = 1 << 16;
-
-/// The bytes of a long input scanned at a time, so they stay in cache while their objects are made.
-const WINDOW: usize = 1 << 16;
 
 /// Bytes `write_frames` gathers before it writes.
 const BATCH: usize = 64 * 1024;
@@ -71,37 +70,26 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 /// A bytes-like argument's bytes: borrowed from `bytes` and from a `str` that
 /// is valid UTF-8, copied from a `bytearray`.
 pub fn bytes_of<'a>(obj: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
-    if let Ok(b) = obj.cast::<PyBytes>() {
+    if let Some(b) = as_kind::<PyBytes>(obj) {
         return Ok(Cow::Borrowed(b.as_bytes()));
     }
-    if let Ok(b) = obj.cast::<PyByteArray>() {
+    if let Some(b) = as_kind::<PyByteArray>(obj) {
         return Ok(Cow::Owned(b.to_vec()));
     }
     if let Ok(s) = obj.cast::<PyString>() {
-        return Ok(match hand_over(s)? {
-            Handover::Utf8(s) => Cow::Borrowed(s.as_bytes()),
-            Handover::Encoded(b) => Cow::Owned(b.as_bytes().to_vec()),
-        });
+        return text_bytes(s);
     }
-    Err(PyTypeError::new_err(format!(
-        "expected bytes, bytearray or str, not {}",
-        obj.get_type().name()?
-    )))
+    Err(wrong_type(obj, "expected bytes, bytearray or str"))
 }
 
-/// A held lock, taken whether or not an earlier panic poisoned it.
-pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The lock of a stream a `read()` call is already running on, or `RuntimeError` when a
-/// `read()` of the source re-enters the stream. Blocking there would hang the thread.
+/// The lock of a stream, or `RuntimeError` while another call has it. The source's `read()` runs
+/// under it, so one that iterates its own stream would wait for itself.
 fn reader_locked<T>(mutex: &Mutex<T>) -> PyResult<MutexGuard<'_, T>> {
     match mutex.try_lock() {
         Ok(guard) => Ok(guard),
         Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
         Err(TryLockError::WouldBlock) => Err(PyRuntimeError::new_err(
-            "the frames are already being read, a source's read() can't iterate them",
+            "the frames are being read, by another thread or by the call this read() is in",
         )),
     }
 }
@@ -334,61 +322,49 @@ impl ScanState {
         }
     }
 
-    /// The objects for the items `data`, the next bytes of the stream, finishes.
-    ///
-    /// A long `data` is scanned a window at a time, which frames as one pass does and
-    /// keeps the scanned bytes in cache while their objects are made.
-    fn feed<'py>(
-        &mut self,
-        py: Python<'py>,
-        data: &[u8],
-        eof: bool,
-    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        if data.len() <= WINDOW {
-            return self.feed_window(py, data, eof);
-        }
-        let mut made = Vec::new();
-        let windows = data.chunks(WINDOW);
-        let last = windows.len() - 1;
-        for (i, window) in windows.enumerate() {
-            made.extend(self.feed_window(py, window, eof && i == last)?);
-        }
-        Ok(made)
-    }
-
-    fn feed_window<'py>(
-        &mut self,
-        py: Python<'py>,
-        data: &[u8],
-        eof: bool,
-    ) -> PyResult<Vec<Bound<'py, PyAny>>> {
-        let objects = |buf: &[u8], items: Vec<Item>| {
-            items
-                .into_iter()
-                .map(|item| item.object(py, buf))
-                .collect::<PyResult<Vec<_>>>()
-        };
+    /// What `data`, the next bytes of the stream, finishes.
+    fn feed(&mut self, data: &[u8], eof: bool) -> Fed {
         if self.carry.is_empty() {
-            let (used, items) =
-                detached_over(py, data.len(), || scan(&mut self.scanner, data, eof));
-            let made = objects(data, items)?;
+            let (used, items) = scan(&mut self.scanner, data, eof);
             self.carry.extend_from_slice(&data[used..]);
-            return Ok(made);
+            let joined = None;
+            return Fed { items, joined };
         }
         self.carry.extend_from_slice(data);
-        let (used, items) = detached_over(py, self.carry.len(), || {
-            scan(&mut self.scanner, &self.carry, eof)
-        });
-        let made = objects(&self.carry, items)?;
-        self.carry.drain(..used);
-        Ok(made)
+        let (used, items) = scan(&mut self.scanner, &self.carry, eof);
+        // A frame many chunks long is carried on as it is, not copied for each of them.
+        if items.is_empty() {
+            self.carry.drain(..used);
+            let joined = None;
+            return Fed { items, joined };
+        }
+        let rest = self.carry[used..].to_vec();
+        let joined = Some(std::mem::replace(&mut self.carry, rest));
+        Fed { items, joined }
+    }
+}
+
+/// The items a chunk finished, whose objects are made with no lock held.
+struct Fed {
+    items: Vec<Item>,
+    /// The bytes the records sit in, `None` where that is the chunk.
+    joined: Option<Vec<u8>>,
+}
+
+impl Fed {
+    fn objects<'py>(self, py: Python<'py>, chunk: &[u8]) -> PyResult<Vec<Bound<'py, PyAny>>> {
+        let buf = self.joined.as_deref().unwrap_or(chunk);
+        self.items
+            .into_iter()
+            .map(|item| item.object(py, buf))
+            .collect()
     }
 }
 
 /// Finds the frames of one stream in the chunks it is fed.
 #[pyclass(frozen, module = "grippo.framing")]
 struct Scanner {
-    state: Mutex<ScanState>,
+    state: Serial<ScanState>,
 }
 
 #[pymethods]
@@ -427,7 +403,7 @@ impl Scanner {
             }
             .utf8_config()?;
             Ok(Self {
-                state: Mutex::new(ScanState::new(&config)),
+                state: Serial::new(ScanState::new(&config)),
             })
         })
     }
@@ -438,27 +414,28 @@ impl Scanner {
         guarded(|| {
             let py = chunk.py();
             let data = bytes_of(chunk)?;
-            let made = locked(&self.state).feed(py, &data, eof)?;
-            PyList::new(py, made)
+            let feed = |state: &mut ScanState| state.feed(&data, eof);
+            let fed = self.state.with(py, data.len(), feed);
+            PyList::new(py, fed.objects(py, &data)?)
         })
     }
 
     /// Stream bytes dropped so far: the stream offset of the front of the held bytes.
     #[getter]
-    fn consumed(&self) -> u64 {
-        locked(&self.state).scanner.consumed()
+    fn consumed(&self, py: Python<'_>) -> u64 {
+        self.state.with(py, 0, |state| state.scanner.consumed())
     }
 
     /// Bytes held of a frame whose end hasn't arrived.
     #[getter]
-    fn held(&self) -> usize {
-        locked(&self.state).carry.len()
+    fn held(&self, py: Python<'_>) -> usize {
+        self.state.with(py, 0, |state| state.carry.len())
     }
 
     /// Whether the scanner is dropping an oversize frame, which it reports where it ends.
     #[getter]
-    fn discarding(&self) -> bool {
-        locked(&self.state).scanner.discarding()
+    fn discarding(&self, py: Python<'_>) -> bool {
+        self.state.with(py, 0, |state| state.scanner.discarding())
     }
 }
 
@@ -480,7 +457,7 @@ fn write_error(e: &RustWriteError) -> PyErr {
 /// Frames records for one stream's split.
 #[pyclass(frozen, module = "grippo.framing")]
 struct Writer {
-    inner: Mutex<RustWriter>,
+    inner: Serial<RustWriter>,
 }
 
 #[pymethods]
@@ -519,7 +496,7 @@ impl Writer {
             }
             .utf8_config()?;
             Ok(Self {
-                inner: Mutex::new(RustWriter::new(&config)),
+                inner: Serial::new(RustWriter::new(&config)),
             })
         })
     }
@@ -530,9 +507,8 @@ impl Writer {
             let py = record.py();
             let data = bytes_of(record)?;
             let mut out = Vec::new();
-            let framed = detached_over(py, data.len(), || {
-                locked(&self.inner).frame(&data, &mut out)
-            });
+            let frame = |writer: &mut RustWriter| writer.frame(&data, &mut out);
+            let framed = self.inner.with(py, data.len(), frame);
             framed.map_err(|e| write_error(&e))?;
             Ok(PyBytes::new(py, &out))
         })
@@ -542,7 +518,7 @@ impl Writer {
     fn finish<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         guarded(|| {
             let mut out = Vec::new();
-            locked(&self.inner).finish(&mut out);
+            self.inner.with(py, 0, |writer| writer.finish(&mut out));
             Ok(PyBytes::new(py, &out))
         })
     }
@@ -590,7 +566,7 @@ fn write_frames(
             PyFileLikeObject::with_requirements(file.clone().unbind(), false, true, false, false)?;
         let mut writer = RustWriter::new(&config);
         let mut out = Vec::with_capacity(BATCH);
-        for record in records.try_iter()? {
+        for record in each(records, "records is an iterable of records, not one str")? {
             let record = record?;
             let data = bytes_of(&record)?;
             if let Err(e) = writer.frame(&data, &mut out) {
@@ -621,7 +597,66 @@ enum Reading {
         source: Py<PyAny>,
         pull: Mutex<Pull>,
     },
-    Decoded(Mutex<RustFrames<BufReader<PyFileLikeObject>>>),
+    Decoded {
+        source: Arc<Py<PyAny>>,
+        inner: Mutex<Decoded>,
+    },
+}
+
+/// The frames of a decoded source, the objects a failed `rest` had made ahead of them.
+struct Decoded {
+    ready: VecDeque<Py<PyAny>>,
+    frames: RustFrames<Source>,
+}
+
+/// What `source.read()` gives, `BlockingIOError` for the `None` of a source with nothing yet.
+fn read_from<'py>(source: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let got = source.call_method1(intern!(source.py(), "read"), (READ_SIZE,))?;
+    if got.is_none() {
+        return Err(PyBlockingIOError::new_err(
+            "the source has nothing to read yet",
+        ));
+    }
+    Ok(got)
+}
+
+/// A source that needs decoding, read a chunk at a time. It shares its owner's reference, which
+/// the garbage collector is shown.
+struct Source {
+    file: Arc<Py<PyAny>>,
+    chunk: Vec<u8>,
+    at: usize,
+}
+
+impl BufRead for Source {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.at == self.chunk.len() {
+            self.chunk = Python::attach(|py| {
+                let got = read_from(self.file.bind(py))?;
+                if got.is_instance_of::<PyString>() {
+                    return Err(wrong_type(&got, "a source with an encoding gives bytes"));
+                }
+                bytes_of(&got).map(Cow::into_owned)
+            })
+            // The core ends a stream at a second error of one kind, but never at this one, and
+            // PyO3 hands the exception back out of it.
+            .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))?;
+            self.at = 0;
+        }
+        Ok(&self.chunk[self.at..])
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.at += n;
+    }
+}
+
+impl Read for Source {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.fill_buf()?.read(buf)?;
+        self.consume(n);
+        Ok(n)
+    }
 }
 
 /// The frames of a file object, one at a time.
@@ -645,10 +680,11 @@ impl Frames {
             if pull.done {
                 return Ok(None);
             }
-            let got = source.bind(py).call_method1("read", (READ_SIZE,))?;
+            let got = read_from(source.bind(py))?;
             let data = bytes_of(&got)?;
             let eof = data.is_empty();
-            let made = pull.state.feed(py, &data, eof)?;
+            let fed = detached_over(py, data.len(), || pull.state.feed(&data, eof));
+            let made = fed.objects(py, &data)?;
             pull.ready.extend(made.into_iter().map(Bound::unbind));
             pull.done = eof;
         }
@@ -669,10 +705,11 @@ impl Frames {
             .collect();
         let read = (|| -> PyResult<()> {
             while !pull.done {
-                let got = source.bind(py).call_method1("read", (READ_SIZE,))?;
+                let got = read_from(source.bind(py))?;
                 let data = bytes_of(&got)?;
                 let eof = data.is_empty();
-                items.extend(pull.state.feed(py, &data, eof)?);
+                let fed = detached_over(py, data.len(), || pull.state.feed(&data, eof));
+                items.extend(fed.objects(py, &data)?);
                 pull.done = eof;
             }
             Ok(())
@@ -687,23 +724,30 @@ impl Frames {
         }
     }
 
-    fn rest_decoded<'py>(
-        py: Python<'py>,
-        inner: &Mutex<RustFrames<BufReader<PyFileLikeObject>>>,
-    ) -> PyResult<Bound<'py, PyList>> {
-        let mut items = Vec::new();
-        while let Some(item) = Self::next_decoded(py, inner)? {
-            items.push(item);
+    fn rest_decoded<'py>(py: Python<'py>, inner: &Mutex<Decoded>) -> PyResult<Bound<'py, PyList>> {
+        let mut inner = reader_locked(inner)?;
+        let mut items = VecDeque::new();
+        loop {
+            match Self::next_decoded(py, &mut inner) {
+                Ok(Some(item)) => items.push_back(item.unbind()),
+                Ok(None) => return PyList::new(py, items),
+                Err(error) => {
+                    // The frames made so far wait for the next call.
+                    inner.ready = items;
+                    return Err(error);
+                }
+            }
         }
-        PyList::new(py, items)
     }
 
     fn next_decoded<'py>(
         py: Python<'py>,
-        inner: &Mutex<RustFrames<BufReader<PyFileLikeObject>>>,
+        inner: &mut Decoded,
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
-        let next = reader_locked(inner)?.next();
-        let Some(frame) = next.transpose().map_err(PyErr::from)? else {
+        if let Some(item) = inner.ready.pop_front() {
+            return Ok(Some(item.into_bound(py)));
+        }
+        let Some(frame) = inner.frames.next().transpose().map_err(PyErr::from)? else {
             return Ok(None);
         };
         let item = match frame {
@@ -728,12 +772,20 @@ impl Frames {
     /// Every frame still to come, as a list: what `list(frames)` gives, in one call.
     ///
     /// A source that raises from `read()` raises here and the frames made before it stay for
-    /// the next call. A source decoded from another encoding raises with none of them.
+    /// the next call.
     fn rest<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         guarded(|| match &self.reading {
             Reading::Here { source, pull } => Self::rest_here(py, source, pull),
-            Reading::Decoded(inner) => Self::rest_decoded(py, inner),
+            Reading::Decoded { inner, .. } => Self::rest_decoded(py, inner),
         })
+    }
+
+    /// Shows the garbage collector a source that keeps its own frames.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        match &self.reading {
+            Reading::Here { source, .. } => visit.call(source),
+            Reading::Decoded { source, .. } => visit.call(&**source),
+        }
     }
 
     /// The next record's bytes, or the oversize, malformed or cut frame that stands in for one.
@@ -746,7 +798,7 @@ impl Frames {
         }
         guarded(|| match &self.reading {
             Reading::Here { source, pull } => Self::next_here(py, source, pull),
-            Reading::Decoded(inner) => Self::next_decoded(py, inner),
+            Reading::Decoded { inner, .. } => Self::next_decoded(py, &mut *reader_locked(inner)?),
         })
     }
 }
@@ -754,6 +806,7 @@ impl Frames {
 /// The frames of `source`, a file object read in chunks, with `split`'s settings.
 ///
 /// A source that raises from `read()` raises from the next item, and the next item reads again.
+/// So does one whose `read()` gives `None`, as `BlockingIOError`.
 #[pyfunction]
 #[pyo3(signature = (
     source, split=None, *, max_bytes=None, carriage_returns=None, max_frame_bytes=None,
@@ -803,16 +856,24 @@ fn frames(
                 },
             });
         }
-        let file = PyFileLikeObject::with_requirements(
-            source.clone().unbind(),
-            true,
-            false,
-            false,
-            false,
-        )?;
-        let reader = BufReader::with_capacity(READ_SIZE, file);
+        // The core gives a split it refuses as the stream's first item.
+        if let Some(Err(why)) = grippo::framing::frames(&b""[..], &config).next() {
+            return Err(PyValueError::new_err(why.to_string()));
+        }
+        let source = Arc::new(source.clone().unbind());
+        let reader = Source {
+            file: Arc::clone(&source),
+            chunk: Vec::new(),
+            at: 0,
+        };
         Ok(Frames {
-            reading: Reading::Decoded(Mutex::new(grippo::framing::frames(reader, &config))),
+            reading: Reading::Decoded {
+                source,
+                inner: Mutex::new(Decoded {
+                    ready: VecDeque::new(),
+                    frames: grippo::framing::frames(reader, &config),
+                }),
+            },
         })
     })
 }
@@ -832,7 +893,8 @@ impl Frame {
     fn new(bytes: Bound<'_, PyBytes>, context: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
         let context = context
             .map(|d| {
-                d.iter()
+                let entries = entries(d, usize::MAX).0.into_iter();
+                entries
                     .map(|(k, v)| Ok((k.extract::<String>()?, v.cast_into::<PyBytes>()?.unbind())))
                     .collect::<PyResult<Vec<_>>>()
             })
@@ -842,6 +904,14 @@ impl Frame {
             bytes: bytes.unbind(),
             context,
         })
+    }
+
+    /// Shows the garbage collector a `bytes` subclass that keeps its own frame.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.bytes)?;
+        self.context
+            .iter()
+            .try_for_each(|(_, value)| visit.call(value))
     }
 
     /// What the record sits inside, by name: an OTLP record's `resource` and `scope`, each as
@@ -887,7 +957,7 @@ impl Frame {
 /// What a framing plan keeps between one source's inputs.
 #[pyclass(frozen, module = "grippo.framing")]
 pub struct FrameState {
-    inner: Mutex<RustFrameState>,
+    inner: Serial<RustFrameState>,
 }
 
 #[pymethods]
@@ -895,7 +965,7 @@ impl FrameState {
     #[new]
     fn new() -> Self {
         Self {
-            inner: Mutex::new(RustFrameState::default()),
+            inner: Serial::new(RustFrameState::default()),
         }
     }
 
@@ -985,15 +1055,15 @@ pub fn framed<'py>(
     let py = input.py();
     let data = bytes_of(input)?;
     let at = instant(now)?;
-    let state = state.map(|s| &s.get().inner);
-    let (out, result) = detached_over(py, data.len(), || {
+    let work = |state: &mut RustFrameState| {
         let mut out = Vec::new();
-        let result = match state {
-            Some(shared) => run(&data, &mut locked(shared), at, &mut out),
-            None => run(&data, &mut RustFrameState::default(), at, &mut out),
-        };
+        let result = run(&data, state, at, &mut out);
         (out, result)
-    });
+    };
+    let (out, result) = match state {
+        Some(shared) => shared.get().inner.with(py, data.len(), work),
+        None => detached_over(py, data.len(), || work(&mut RustFrameState::default())),
+    };
     list(py, &out, result)
 }
 
@@ -1001,10 +1071,12 @@ pub fn framed<'py>(
 pub fn released<'py>(
     py: Python<'py>,
     state: &Bound<'py, FrameState>,
-    run: impl FnOnce(&mut RustFrameState, &mut Vec<RustFrame<'static>>) -> Result<(), RustFrameError>,
+    run: impl FnOnce(&mut RustFrameState, &mut Vec<RustFrame<'static>>) -> Result<(), RustFrameError>
+    + Send,
 ) -> PyResult<Bound<'py, PyList>> {
     let mut out = Vec::new();
-    let result = run(&mut locked(&state.get().inner), &mut out);
+    let held = &state.get().inner;
+    let result = held.with(py, 0, |state| run(state, &mut out));
     frames_or_error(py, &out, result)
 }
 

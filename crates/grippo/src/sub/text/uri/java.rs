@@ -43,7 +43,7 @@ pub struct JavaParts<'a> {
     pub reading: Reading,
     /// The scheme, as written.
     pub scheme: Option<&'a str>,
-    /// The user info before the authority's `@`.
+    /// The user info before the `@` of a server-based authority.
     pub user_info: Option<&'a str>,
     /// The host, non-empty. Under [`Reading::Uri`] only a server-based
     /// authority has one, so a registry authority such as `m1:1,m2:2` has none.
@@ -104,22 +104,23 @@ pub fn parts(text: &str) -> Option<JavaParts<'_>> {
     if text.is_empty() {
         return None;
     }
-    let whole = split(text);
-    let uri_legal = uri_legal(text, &whole);
-    let (uri, reading) = if uri_legal {
-        (whole, Reading::Uri)
-    } else {
-        let uri = split(url_spec(text));
-        if !url_parses(&uri) {
+    let mut uri = split(text);
+    let mut server = server_authority(&uri);
+    let rest = &text[uri.scheme.map_or(0, |scheme| scheme.len() + 1)..];
+    let opaque = uri.scheme.is_some() && !rest.starts_with('/');
+    let reading = if !uri_legal(text, rest, &uri, server) {
+        // `java.net.URL` trims the characters at or below a space off both ends.
+        uri = split(text.trim_matches(|c: char| c <= ' '));
+        // Java reads no host, port or user info from an authority with two `@`.
+        server = !uri.user_info.is_some_and(|info| info.contains('@'));
+        if !url_parses(&uri, server) {
             return None;
         }
-        (uri, Reading::Url)
-    };
-
-    if let Some(scheme) = uri_legal.then(|| opaque_scheme(text)).flatten() {
+        Reading::Url
+    } else if opaque {
         return Some(JavaParts {
             reading: Reading::Opaque,
-            scheme: Some(scheme),
+            scheme: uri.scheme,
             user_info: None,
             host: None,
             port: None,
@@ -127,95 +128,68 @@ pub fn parts(text: &str) -> Option<JavaParts<'_>> {
             query: None,
             fragment: uri.fragment,
         });
-    }
-
-    let server = !uri_legal || server_authority(&uri);
-    let path = if uri.path.is_empty() {
-        uri.host.map(|_| uri.path)
     } else {
-        Some(uri.path)
+        Reading::Uri
     };
+    let path = (uri.host.is_some() || !uri.path.is_empty()).then_some(uri.path);
     Some(JavaParts {
         reading,
         scheme: uri.scheme,
-        user_info: uri.user_info,
+        user_info: uri.user_info.filter(|_| server),
         host: uri.host.filter(|host| server && !host.is_empty()),
         port: uri
             .port
             .filter(|_| server)
-            .and_then(|port| port.parse::<u32>().ok()),
+            // An `int` first, as Java's `-0` is 0.
+            .and_then(|port| port.parse::<i32>().ok())
+            .and_then(|port| u32::try_from(port).ok()),
         path,
         query: uri.query,
         fragment: uri.fragment,
     })
 }
 
-/// Whether `java.net.URI` accepts every character of `text` and its authority.
+/// Whether `java.net.URI` takes `text`, which is `rest` after its scheme and
+/// `uri` split.
 ///
-/// The legal set is RFC 2396's unreserved, reserved and escaped characters
-/// plus any non-ASCII character that is neither a control nor a space. The
-/// path's set has no bracket, where the query's does.
-fn uri_legal(text: &str, uri: &UriRef<'_>) -> bool {
-    if !scheme_prefix_legal(text) || !authority_legal(uri) {
+/// The first colon before any `/`, `?` or `#` needs a scheme name in front, a
+/// scheme needs something after it and `//` can't end the text. A bracket is
+/// legal in a server's host, an opaque part, a query and a fragment.
+fn uri_legal(text: &str, rest: &str, uri: &UriRef<'_>, server: bool) -> bool {
+    let stop = text.find(['/', '?', '#']).unwrap_or(text.len());
+    if (uri.scheme.is_none() && text[..stop].contains(':'))
+        || (uri.scheme.is_some() && (rest.is_empty() || rest.starts_with('#')))
+        || rest == "//"
+        || uri.fragment.is_some_and(|fragment| fragment.contains('#'))
+    {
         return false;
     }
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    let mut fragment = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if !b.is_ascii() {
-            i += 1;
-            continue;
-        }
-        if b == b'%' {
-            let hex = bytes.get(i + 1..i + 3);
-            if !hex.is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) {
-                return false;
-            }
-            i += 3;
-            continue;
-        }
-        // The fragment starts at the first `#`, and `#` is none of its characters.
-        if b == b'#' && !std::mem::replace(&mut fragment, true) {
-            i += 1;
-            continue;
-        }
-        if !(b.is_ascii_alphanumeric() || b"-_.!~*'();/?:@&=+$,[]".contains(&b)) {
+    let bracketed = |part: &str| part.contains(['[', ']']);
+    if rest.starts_with('/') || uri.scheme.is_none() {
+        let authority = [uri.user_info, uri.host, uri.port];
+        if bracketed(uri.path) || (!server && authority.into_iter().flatten().any(bracketed)) {
             return false;
         }
-        i += 1;
     }
-    if uri.path.contains(['[', ']']) {
-        return false;
-    }
-    text.chars().all(|c| !c.is_control() && !is_space_char(c))
+    // A bracketed host has been read whole, and its zone's `%` is no escape.
+    let zoned = uri.host.filter(|host| host.starts_with('['));
+    let (before, after) = zoned.and_then(|h| text.split_once(h)).unwrap_or((text, ""));
+    legal(before) && legal(after)
 }
 
-/// Whether the first colon before any `/`, `?` or `#` has a scheme name in
-/// front, which `URI$Parser` demands of it.
-fn scheme_prefix_legal(text: &str) -> bool {
-    let stop = text.find(['/', '?', '#']).unwrap_or(text.len());
-    match text[..stop].find(':') {
-        Some(0) => false,
-        Some(colon) => super::is_scheme(&text[..colon]),
-        None => true,
-    }
-}
-
-/// Whether the authority's brackets, if any, are a host's IPv6 literal, the
-/// one place either authority reading takes them.
-fn authority_legal(uri: &UriRef<'_>) -> bool {
-    let bracketed = |part: &str| part.contains(['[', ']']);
-    if uri.user_info.is_some_and(bracketed) || uri.port.is_some_and(bracketed) {
-        return false;
-    }
-    // A bracket is no registry-name character, so a bracketed authority that
-    // fails as a server fails the URI, where a plain one reads as a registry.
-    match uri.host {
-        Some(host) if bracketed(host) => ipv6_reference(host) && uri.port.is_none_or(port_fits),
-        _ => true,
-    }
+/// Whether `part` holds no control, no space and no ASCII character RFC 2396
+/// leaves out but `#`, `[` and `]`, and every `%` has two hex digits.
+fn legal(part: &str) -> bool {
+    let bytes = part.as_bytes();
+    let escape = |at: usize| {
+        let hex = bytes.get(at + 1..at + 3);
+        hex.is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+    };
+    part.char_indices().all(|(at, c)| match c {
+        '%' => escape(at),
+        '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}' => false,
+        _ => !c.is_control() && !is_space_char(c),
+    })
 }
 
 /// Whether `port` is what `Integer.parseInt` reads from a URI's port: empty,
@@ -224,30 +198,14 @@ fn port_fits(port: &str) -> bool {
     port.is_empty() || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<i32>().is_ok())
 }
 
-/// Whether `host` is a bracketed IPv6 address, an RFC 6874 zone id allowed after it.
-fn ipv6_reference(host: &str) -> bool {
+/// Whether `host` is a bracketed IPv6 address, alone or with a zone id of
+/// characters `zone` takes after a `%`.
+fn ipv6_reference(host: &str, zone: impl Fn(char) -> bool) -> bool {
     let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) else {
         return false;
     };
-    let address = inner.split_once('%').map_or(inner, |(head, _)| head);
-    address.parse::<Ipv6Addr>().is_ok()
-}
-
-/// The text `java.net.URL` parses: characters at or below a space trimmed off both ends.
-fn url_spec(text: &str) -> &str {
-    text.trim_matches(|c: char| c <= ' ')
-}
-
-/// The scheme of a URI `java.net.URI` reads as opaque.
-fn opaque_scheme(text: &str) -> Option<&str> {
-    let stop = text.find(['/', '?', '#']).unwrap_or(text.len());
-    let colon = text[..stop].find(':')?;
-    let scheme = &text[..colon];
-    if !super::is_scheme(scheme) {
-        return None;
-    }
-    let part = &text[colon + 1..text.find('#').unwrap_or(text.len())];
-    (!part.is_empty() && !part.starts_with('/')).then_some(scheme)
+    let (address, id) = inner.split_once('%').unwrap_or((inner, "0"));
+    !id.is_empty() && id.chars().all(zone) && address.parse::<Ipv6Addr>().is_ok()
 }
 
 /// Java's `Character.isSpaceChar`: the Unicode space separators.
@@ -259,20 +217,17 @@ const fn is_space_char(c: char) -> bool {
     )
 }
 
-/// Whether `java.net.URI` reads the authority as server-based: a hostname,
-/// IPv4 address or bracketed IPv6 host and a port of digits that fits an
-/// `i32`, both at once.
+/// Whether `java.net.URI` reads the authority as server-based: at most one
+/// `@`, no bracket in the user info, a hostname, IPv4 address or bracketed IPv6
+/// host and a port of digits that fits an `i32`, all at once.
 fn server_authority(uri: &UriRef<'_>) -> bool {
-    let Some(host) = uri.host else {
-        return false;
-    };
-    if !uri.port.is_none_or(port_fits) {
-        return false;
-    }
-    if let Some(inner) = host.strip_prefix('[') {
-        return inner.ends_with(']');
-    }
-    ipv4_address(host) || hostname(host)
+    let zone = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.');
+    let host = |host: &str| ipv6_reference(host, zone) || ipv4_address(host) || hostname(host);
+    uri.host.is_some_and(host)
+        && uri.port.is_none_or(port_fits)
+        && !uri
+            .user_info
+            .is_some_and(|info| info.contains(['@', '[', ']']))
 }
 
 /// Java's `parseIPv4Address`: four groups of one to three digits up to 255,
@@ -321,21 +276,25 @@ fn hostname(host: &str) -> bool {
 }
 
 /// Whether the `java.net.URL` fallback parses: a protocol the JDK ships a
-/// handler for, a bracketed host that is an IPv6 address, and a port that
-/// is empty or digits that fit an `i32`.
-fn url_parses(uri: &UriRef<'_>) -> bool {
+/// handler for and, where it reads a `server`, a host that is an IPv6 address
+/// in brackets or has no colon, and a port that is empty or an `i32` from -1,
+/// Java's for no port. The JDK splits at the first colon, so one left in the
+/// host is in its port, which then doesn't read.
+fn url_parses(uri: &UriRef<'_>, server: bool) -> bool {
     let Some(scheme) = uri.scheme else {
         return false;
     };
-    let known = ["http", "https", "file", "ftp", "jar", "mailto"];
-    if !known.iter().any(|name| scheme.eq_ignore_ascii_case(name)) {
-        return false;
-    }
-    if uri
-        .host
-        .is_some_and(|host| host.starts_with('[') && !ipv6_reference(host))
-    {
-        return false;
-    }
-    uri.port.is_none_or(port_fits)
+    let port = |port: &str| port.is_empty() || port.parse::<i32>().is_ok_and(|port| port >= -1);
+    ["http", "https", "file", "ftp", "jar", "mailto"]
+        .iter()
+        .any(|name| scheme.eq_ignore_ascii_case(name))
+        && (!server
+            || (uri.port.is_none_or(port)
+                && uri.host.is_none_or(|host| {
+                    if host.starts_with('[') {
+                        ipv6_reference(host, |_| true)
+                    } else {
+                        !host.contains(':')
+                    }
+                })))
 }

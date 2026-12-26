@@ -11,7 +11,9 @@
 //! own, and `CsvReader` and `PrometheusReader` hold the state one stream needs.
 
 use std::borrow::Cow;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::cell::RefCell;
+use std::ops::Range;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use grippo::format::prometheus::{PrometheusLine, PrometheusReader as RustPrometheus};
 use grippo::format::w3c::{W3c, W3cConfig, W3cLine};
@@ -19,7 +21,7 @@ use grippo::format::{
     Factory, Formats as RustFormats, access, csv, http, kv, missing_feature, msgpack, syslog, toml,
     yaml,
 };
-use grippo::number::{Number, NumberReading};
+use grippo::number::Number;
 use grippo::parse::{
     ChainError as RustChainError, DECODE_MAX_BYTES, FallbackConfig, FieldSink, FieldValue, Fields,
     Hint, ParseConfig, ParseError, ParseOutcome, ParsePlan as RustPlan, ParseStatus, Parsed,
@@ -30,25 +32,31 @@ use grippo::parse::{
 use grippo::strmatch::Signature;
 use grippo::{Classify, ErrorClass, Tier};
 use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::pyclass::{PyTraverseError, PyVisit};
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{
     PyAnyMethods, PyBool, PyBoolMethods, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyFloat,
-    PyInt, PyList, PyListMethods, PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
+    PyInt, PyList, PyListMethods, PyModule, PyModuleMethods, PyString, PyTuple, PyType,
 };
 use pyo3::{
-    Bound, IntoPyObject, Py, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods,
-    wrap_pyfunction,
+    Bound, IntoPyObject, Py, PyAny, PyErr, PyResult, Python, intern, pyclass, pyfunction,
+    pymethods, wrap_pyfunction,
 };
 use serde_json::Value;
 
+use crate::arguments::{
+    READINGS, Row, as_kind, class, each, named, text, whole_number, wrong_type,
+};
 use crate::buffers::{give_back, take_buffers};
 use crate::errors::{classed, guarded, set_class};
+use crate::expr::json_value;
 use crate::fields::readable;
-use crate::framing::locked;
 use crate::framing::{FrameState, framed, frames_or_error, instant, released};
-use crate::gil::{detached, detached_over};
-use crate::mapping::mapping_json;
-use crate::row_type;
-use crate::walk::to_python;
+use crate::gil::{Serial, detached, detached_over};
+use crate::indices::Marks;
+use crate::mapping::{mapping_json, own_text};
+use crate::signature::literals;
+use crate::walk::{Numbered, to_python};
 
 pyo3::import_exception!(grippo._formats, PlanError);
 pyo3::import_exception!(grippo._formats, ChainError);
@@ -98,7 +106,10 @@ const LAYOUTS: usize = 16;
 type Layouts = crate::layout::Layouts<LAYOUTS>;
 
 /// The stock registry, built once: a plan built with no `formats` shares it.
-static STOCK: LazyLock<RustFormats> = LazyLock::new(stock_formats);
+static STOCK: LazyLock<Registry> = LazyLock::new(|| Registry {
+    formats: stock_formats(),
+    calls: Calls::default(),
+});
 
 /// grippo's stock parsers, and the yaml, toml and msgpack ones its registry leaves to the caller.
 fn stock_formats() -> RustFormats {
@@ -177,10 +188,9 @@ fn parse_error_from<'py>(
     (kind, offset, reason): (&str, Option<usize>, String),
     source: &dyn Classify,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let error = py
-        .import("grippo._formats")?
-        .getattr("ParseError")?
-        .call1((kind, offset, reason))?;
+    static PARSE_ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    let class = class(&PARSE_ERROR, py, "grippo._formats", "ParseError")?;
+    let error = class.call1((kind, offset, reason))?;
     set_class(&error, source)?;
     Ok(error)
 }
@@ -209,19 +219,13 @@ enum Input<'a> {
 
 impl<'a> Input<'a> {
     fn of(data: &'a Bound<'_, PyAny>) -> PyResult<Self> {
-        if let Ok(bytes) = data.cast::<PyBytes>() {
+        if let Some(bytes) = as_kind::<PyBytes>(data) {
             return Ok(Self::Bytes(bytes.as_bytes()));
         }
         if let Ok(text) = data.cast::<PyString>() {
             return Ok(Self::Text(readable(text)?));
         }
-        let name = data
-            .get_type()
-            .name()
-            .map_or_else(|_| "?".to_owned(), |name| name.to_string());
-        Err(PyTypeError::new_err(format!(
-            "a record is bytes or str, not {name}"
-        )))
+        Err(wrong_type(data, "a record is bytes or str"))
     }
 
     fn bytes(&self) -> &[u8] {
@@ -231,18 +235,16 @@ impl<'a> Input<'a> {
         }
     }
 
-    /// The `str` index of byte `at`: itself for bytes and ASCII text.
-    fn index(&self, at: usize) -> usize {
-        match self {
-            Self::Text(text) if !text.is_ascii() => {
-                let mut at = at.min(text.len());
-                while !text.is_char_boundary(at) {
-                    at -= 1;
-                }
-                text[..at].chars().count()
-            }
-            _ => at,
+    /// The indices of `bytes` in the record, each end inside a character rounded down.
+    fn indices(&self, bytes: &Range<usize>) -> (usize, usize) {
+        let Self::Text(text) = self else {
+            return (bytes.start, bytes.end);
+        };
+        if text.is_ascii() {
+            return (bytes.start, bytes.end);
         }
+        let index = Marks::new(text.as_bytes(), [bytes.start, bytes.end]);
+        (index.down(bytes.start), index.down(bytes.end))
     }
 }
 
@@ -271,8 +273,7 @@ pub fn value<'py>(py: Python<'py>, fields: &Fields<'_>, i: usize) -> PyResult<Bo
                 _ => {}
             }
             if field.hint == Hint::Int
-                && let Ok(text) = std::str::from_utf8(bytes)
-                && let Ok(big) = py.get_type::<PyInt>().call1((text,))
+                && let Some(big) = whole_number(py, bytes)
             {
                 return Ok(big);
             }
@@ -283,8 +284,8 @@ pub fn value<'py>(py: Python<'py>, fields: &Fields<'_>, i: usize) -> PyResult<Bo
             _ => {}
         },
         Hint::Json => {
-            if let Ok(json) = serde_json::from_slice::<Value>(bytes) {
-                return to_python(py, json);
+            if let Ok(json) = json_value(py, serde_json::Deserializer::from_slice(bytes)) {
+                return Ok(json);
             }
         }
         _ => {}
@@ -355,6 +356,13 @@ struct ParseResult {
 
 #[pymethods]
 impl ParseResult {
+    /// Shows the garbage collector a result put in its own fields.
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.fields)?;
+        visit.call(&self.items)?;
+        visit.call(&self.error)
+    }
+
     /// How the parse ended: `parsed`, `fallback`, `depth_limit`, `truncated` or `rejected`.
     #[getter]
     const fn status(&self) -> &'static str {
@@ -450,9 +458,7 @@ fn result_of(
         items: items.map(Bound::unbind),
         error,
         layers: outcome.layers(),
-        rest: outcome
-            .rest()
-            .map(|range| (input.index(range.start), input.index(range.end))),
+        rest: outcome.rest().map(|range| input.indices(&range)),
         format: outcome.format(),
         instance: outcome.instance(&plan.plan).map(str::to_owned),
     })
@@ -462,61 +468,170 @@ fn result_of(
 // Formats
 // ---------------------------------------------------------------------------
 
+/// A registered parser or factory, whose callable only this shows to the garbage collector.
+///
+/// Several objects can share one parser, and each would show the callable's one reference again.
+/// So each holds one of these for every callable it can run, and shows that.
+#[pyclass(frozen, module = "grippo")]
+pub struct Registered(Arc<PyParser>);
+
+#[pymethods]
+impl Registered {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.0.call)
+    }
+}
+
+/// The callables an object can run.
+pub type Calls = Box<[Py<Registered>]>;
+
+thread_local! {
+    /// The callables behind the parsers this thread's innermost [`calls_of`] has resolved.
+    static USED: RefCell<Vec<Py<Registered>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn mark_used(call: &Py<Registered>, py: Python<'_>) {
+    USED.with_borrow_mut(|used| used.push(call.clone_ref(py)));
+}
+
+/// What `run` returns, and the callables behind the parsers it resolved.
+fn calls_of<T>(run: impl FnOnce() -> T) -> (T, Calls) {
+    let outer = USED.take();
+    let out = run();
+    (out, USED.replace(outer).into())
+}
+
+/// The formats, and every callable in them.
+pub struct Registry {
+    formats: RustFormats,
+    calls: Calls,
+}
+
+impl Registry {
+    fn mark_used(&self, parser: &Arc<dyn Parser>) {
+        let parser = Arc::as_ptr(parser);
+        let is_it = |call: &&Py<Registered>| std::ptr::addr_eq(Arc::as_ptr(&call.get().0), parser);
+        if let Some(call) = self.calls.iter().find(is_it) {
+            Python::attach(|py| mark_used(call, py));
+        }
+    }
+}
+
+impl Resolve for Registry {
+    fn resolve(
+        &self,
+        name: &str,
+        settings: Option<&Value>,
+    ) -> Result<Arc<dyn Parser>, RustResolveError> {
+        let parser = self.formats.resolve(name, settings)?;
+        self.mark_used(&parser);
+        Ok(parser)
+    }
+
+    fn candidates(&self) -> Vec<Arc<dyn Parser>> {
+        let all = self.formats.candidates();
+        let used = all.iter().filter(|parser| parser.detectable());
+        used.for_each(|parser| self.mark_used(parser));
+        all
+    }
+}
+
 /// The parsers a plan resolves a chain's names to.
 #[pyclass(frozen, module = "grippo")]
 pub struct Formats {
-    inner: Mutex<RustFormats>,
+    /// Replaced whole by each change, so no lock is held while Python runs.
+    inner: Mutex<Arc<Registry>>,
 }
 
-/// `run` over a copy of `formats`, or over the stock registry for `None`. The lock is
-/// released before `run`, which may call back into Python.
+impl Formats {
+    fn of(formats: RustFormats) -> Self {
+        let calls = Calls::default();
+        let inner = Mutex::new(Arc::new(Registry { formats, calls }));
+        Self { inner }
+    }
+
+    /// The formats, locked by a thread attached to Python that runs none until it lets go. A
+    /// collection stops every such thread first, so the formats stay as they are throughout it.
+    fn lock(&self) -> MutexGuard<'_, Arc<Registry>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The formats as they are now.
+    fn now(&self, _attached: Python<'_>) -> Arc<Registry> {
+        Arc::clone(&self.lock())
+    }
+
+    /// Makes `change` to what `name` holds on a copy, and again on a newer one where the formats
+    /// changed meanwhile.
+    fn change(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        change: impl Fn(&mut RustFormats) -> Result<(), RustResolveError>,
+    ) -> PyResult<()> {
+        loop {
+            let before = self.now(py);
+            let mut formats = before.formats.clone();
+            let (changed, new) = calls_of(|| change(&mut formats));
+            changed.map_err(|e| resolve_error(&e))?;
+            let kept = before.calls.iter().filter(|call| call.get().0.name != name);
+            let calls = kept.map(|call| call.clone_ref(py)).chain(new).collect();
+            let after = Arc::new(Registry { formats, calls });
+            // A parser the change drops can run Python. `before` holds it until the lock is let go.
+            let mut held = self.lock();
+            if Arc::ptr_eq(&held, &before) {
+                *held = after;
+                return Ok(());
+            }
+        }
+    }
+}
+
+/// `run` over `formats` as they are now, or over the stock registry for `None`, and the callables
+/// behind the parsers it resolved. What keeps the parsers keeps those, and traverses them.
 pub fn with_formats<T>(
     formats: Option<&Bound<'_, Formats>>,
-    run: impl FnOnce(&RustFormats) -> T,
-) -> T {
-    match formats {
-        Some(formats) => {
-            let held: RustFormats = locked(&formats.get().inner).clone();
-            run(&held)
-        }
+    run: impl FnOnce(&Registry) -> T,
+) -> (T, Calls) {
+    calls_of(|| match formats {
+        Some(formats) => run(&formats.get().now(formats.py())),
         None => run(&STOCK),
-    }
+    })
 }
 
 #[pymethods]
 impl Formats {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.lock().calls.iter().try_for_each(|c| visit.call(c))
+    }
+
     /// Every parser this build has, `auto` choosing from them in grippo's order.
     #[staticmethod]
     fn stock() -> Self {
-        Self {
-            inner: Mutex::new(stock_formats()),
-        }
+        Self::of(stock_formats())
     }
 
     /// No parsers.
     #[staticmethod]
     fn empty() -> Self {
-        Self {
-            inner: Mutex::new(RustFormats::empty()),
-        }
+        Self::of(RustFormats::empty())
     }
 
     /// Every format name held, sorted.
-    fn formats(&self) -> Vec<String> {
-        locked(&self.inner)
-            .formats()
-            .into_iter()
-            .map(str::to_owned)
-            .collect()
+    fn formats(&self, py: Python<'_>) -> Vec<String> {
+        let held = self.now(py);
+        let names = held.formats.formats().into_iter();
+        names.map(str::to_owned).collect()
     }
 
     /// The parser named `name`, built with `settings` when it takes any.
     #[pyo3(signature = (name, settings=None))]
-    fn parser(&self, name: &str, settings: Option<&Bound<'_, PyAny>>) -> PyResult<FormatParser> {
-        guarded(|| {
-            let held: RustFormats = locked(&self.inner).clone();
-            build_parser(&held, name, settings)
-        })
+    fn parser(
+        slf: &Bound<'_, Self>,
+        name: &str,
+        settings: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<FormatParser> {
+        format_parser(name, settings, Some(slf))
     }
 
     /// Add a parser written in Python under `name`, replacing what the name held.
@@ -539,14 +654,18 @@ impl Formats {
         &self,
         name: &str,
         parse: &Bound<'_, PyAny>,
-        detect: Option<Vec<Bound<'_, PyAny>>>,
+        detect: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
         guarded(|| {
-            let signature = signature_of(detect)?;
-            let parser = PyParser::new(name, callable(parse)?, signature);
-            locked(&self.inner)
-                .register(Arc::new(parser))
-                .map_err(|e| resolve_error(&e))
+            let py = parse.py();
+            let signature = Signature::builder().anchored(literals(detect)?).build();
+            let signature = signature.map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let parser = Arc::new(PyParser::new(name, callable(parse)?, signature));
+            let call = Py::new(py, Registered(Arc::clone(&parser)))?;
+            self.change(py, name, |formats| {
+                mark_used(&call, py);
+                formats.register(Arc::<PyParser>::clone(&parser))
+            })
         })
     }
 
@@ -557,20 +676,33 @@ impl Formats {
     /// parsers it builds takes the GIL.
     fn register_factory(&self, format: &str, factory: &Bound<'_, PyAny>) -> PyResult<()> {
         guarded(|| {
-            let factory = callable(factory)?;
+            let py = factory.py();
+            let none = Signature::builder().build();
+            let none = none.map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let factory = Arc::new(PyParser::new(format, callable(factory)?, none.clone()));
+            let call = Py::new(py, Registered(Arc::clone(&factory)))?;
+            // Held until this call ends, so a second change takes the parser the first one built.
+            let first: Arc<OnceLock<Py<Registered>>> = Arc::default();
+            let (built, of) = (Arc::downgrade(&first), format.to_owned());
             let build: Factory = Arc::new(move |name, settings| {
-                Python::attach(|py| {
+                let first = built.upgrade();
+                let first = first.filter(|_| settings.is_none() && *name == *of);
+                Python::attach(|py| -> Result<Arc<dyn Parser>, _> {
+                    if let Some(made) = first.as_ref().and_then(|first| first.get()) {
+                        mark_used(made, py);
+                        return Ok(Arc::<PyParser>::clone(&made.get().0));
+                    }
                     let reason = |why: String| RustResolveError::Settings {
                         name: name.to_owned(),
                         reason: why,
                     };
                     let given = match settings {
-                        Some(value) => {
-                            to_python(py, value.clone()).map_err(|e| reason(e.to_string()))?
-                        }
+                        Some(value) => to_python(py, value.clone(), &Numbered::default())
+                            .map_err(|e| reason(e.to_string()))?,
                         None => py.None().into_bound(py),
                     };
                     let made = factory
+                        .call
                         .bind(py)
                         .call1((given,))
                         .map_err(|e| reason(e.to_string()))?;
@@ -579,30 +711,33 @@ impl Formats {
                             "the factory returned a value that isn't callable".to_owned(),
                         ));
                     }
-                    let none = Signature::builder()
-                        .build()
-                        .map_err(|e| reason(e.to_string()))?;
-                    let parser: Arc<dyn Parser> =
-                        Arc::new(PyParser::new(name, made.unbind(), none));
+                    let parser = Arc::new(PyParser::new(name, made.unbind(), none.clone()));
+                    let made = Py::new(py, Registered(Arc::clone(&parser)));
+                    let made = made.map_err(|e| reason(e.to_string()))?;
+                    mark_used(&made, py);
+                    if let Some(first) = first {
+                        let _ = first.set(made);
+                    }
                     Ok(parser)
                 })
             });
-            locked(&self.inner)
-                .register_factory(format, build)
-                .map_err(|e| resolve_error(&e))
+            self.change(py, format, |formats| {
+                mark_used(&call, py);
+                formats.register_factory(format, Arc::clone(&build))
+            })
         })
     }
 
-    fn __contains__(&self, name: &str) -> bool {
-        locked(&self.inner).formats().contains(&name)
+    fn __contains__(&self, py: Python<'_>, name: &str) -> bool {
+        self.now(py).formats.formats().contains(&name)
     }
 
-    fn __len__(&self) -> usize {
-        locked(&self.inner).formats().len()
+    fn __len__(&self, py: Python<'_>) -> usize {
+        self.now(py).formats.formats().len()
     }
 
-    fn __repr__(&self) -> String {
-        format!("Formats({} formats)", locked(&self.inner).formats().len())
+    fn __repr__(&self, py: Python<'_>) -> String {
+        format!("Formats({} formats)", self.__len__(py))
     }
 }
 
@@ -612,23 +747,6 @@ fn callable(object: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     } else {
         Err(PyTypeError::new_err("a parser is a callable"))
     }
-}
-
-fn signature_of(detect: Option<Vec<Bound<'_, PyAny>>>) -> PyResult<Signature> {
-    let mut literals: Vec<Vec<u8>> = Vec::new();
-    for item in detect.unwrap_or_default() {
-        if let Ok(text) = item.cast::<PyString>() {
-            literals.push(readable(text)?.as_bytes().to_vec());
-        } else if let Ok(bytes) = item.cast::<PyBytes>() {
-            literals.push(bytes.as_bytes().to_vec());
-        } else {
-            return Err(PyTypeError::new_err("detect holds str or bytes"));
-        }
-    }
-    Signature::builder()
-        .anchored(literals)
-        .build()
-        .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 /// A parser written in Python: each call takes the GIL.
@@ -653,26 +771,22 @@ pub fn field_value(value: &Bound<'_, PyAny>) -> PyResult<Option<(Vec<u8>, Hint)>
     if value.is_none() {
         return Ok(None);
     }
-    if let Ok(flag) = value.cast::<PyBool>() {
+    if let Some(flag) = as_kind::<PyBool>(value) {
         let text = if flag.is_true() { "true" } else { "false" };
         return Ok(Some((text.as_bytes().to_vec(), Hint::Bool)));
     }
-    if value.is_instance_of::<PyInt>() {
-        return Ok(Some((value.str()?.to_string().into_bytes(), Hint::Int)));
+    if let Some(number) = own_text(value)? {
+        let int = value.is_instance_of::<PyInt>();
+        let hint = if int { Hint::Int } else { Hint::Float };
+        return Ok(Some((number.into_bytes(), hint)));
     }
-    if value.is_instance_of::<PyFloat>() {
-        return Ok(Some((value.repr()?.to_string().into_bytes(), Hint::Float)));
-    }
-    if let Ok(text) = value.cast::<PyString>() {
-        return Ok(Some((readable(text)?.as_bytes().to_vec(), Hint::Text)));
-    }
-    if let Ok(bytes) = value.cast::<PyBytes>() {
-        return Ok(Some((bytes.as_bytes().to_vec(), Hint::Text)));
+    if let Some(text) = text(value)? {
+        return Ok(Some((text.into_owned(), Hint::Text)));
     }
     let json = value
         .py()
         .import("json")?
-        .call_method1("dumps", (value,))?
+        .call_method1(intern!(value.py(), "dumps"), (value,))?
         .to_string();
     Ok(Some((json.into_bytes(), Hint::Json)))
 }
@@ -710,7 +824,12 @@ impl Parser for PyParser {
             }
             let mark = out.mark();
             let written = (|| -> PyResult<()> {
-                for pair in got.call_method0("items")?.try_iter()? {
+                // A dict's own list, as another thread may change one the parser kept.
+                let items = match got.cast_exact::<PyDict>() {
+                    Ok(dict) => dict.items().into_any(),
+                    Err(_) => got.call_method0(intern!(py, "items"))?,
+                };
+                for pair in items.try_iter()? {
                     let (key, value) = pair?.extract::<(String, Bound<'_, PyAny>)>()?;
                     if let Some((bytes, hint)) = field_value(&value)? {
                         out.field(&key, FieldValue::owned(bytes, hint));
@@ -747,21 +866,6 @@ fn json_object(mapping: &Bound<'_, PyAny>) -> PyResult<Value> {
     serde_json::from_slice(&bytes).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-fn build_parser(
-    formats: &RustFormats,
-    name: &str,
-    settings: Option<&Bound<'_, PyAny>>,
-) -> PyResult<FormatParser> {
-    let settings = settings.map(json_object).transpose()?;
-    let parser = formats
-        .resolve(name, settings.as_ref())
-        .map_err(|e| resolve_error(&e))?;
-    Ok(FormatParser {
-        parser,
-        layouts: Layouts::new(),
-    })
-}
-
 // ---------------------------------------------------------------------------
 // ParsePlan
 // ---------------------------------------------------------------------------
@@ -771,6 +875,7 @@ fn build_parser(
 struct ParsePlan {
     // The plan holds 32-byte aligned scanners, past the 16 bytes Python gives an object.
     plan: Box<RustPlan>,
+    calls: Calls,
     layouts: Layouts,
 }
 
@@ -826,21 +931,18 @@ fn step_row<'py>(py: Python<'py>, step: &RustStep) -> PyResult<Bound<'py, PyAny>
         TraceEvent::Error(failure) => {
             let parts = match failure {
                 TraceFailure::Malformed { offset, reason } => {
-                    ("malformed", Some(offset), reason.to_owned())
+                    error_parts(&ParseError::Malformed { offset, reason })
                 }
-                TraceFailure::Incomplete { len } => (
-                    "incomplete",
-                    Some(len),
-                    "the record ends before it closes".to_owned(),
-                ),
-                TraceFailure::Limit { what } => ("limit", None, what.to_owned()),
+                TraceFailure::Incomplete { len } => error_parts(&ParseError::Incomplete { len }),
+                TraceFailure::Limit { what } => error_parts(&ParseError::Limit { what }),
                 other => ("other", None, format!("{other:?}")),
             };
             Some(parse_error_from(py, parts, &failure)?)
         }
         _ => None,
     };
-    py.import("grippo._formats")?.getattr("TraceStep")?.call1((
+    static TRACE_STEP: Row = Row::new("grippo._formats", "TraceStep");
+    let fields = (
         step.hop,
         step.parent,
         input,
@@ -849,21 +951,16 @@ fn step_row<'py>(py: Python<'py>, step: &RustStep) -> PyResult<Bound<'py, PyAny>
         event,
         error,
         step.kept,
-    ))
-}
-
-fn reading_of(reading: &str) -> PyResult<NumberReading> {
-    match reading {
-        "exact" => Ok(NumberReading::Exact),
-        "cel" => Ok(NumberReading::Cel),
-        other => Err(PyValueError::new_err(format!(
-            "reading is \"exact\" or \"cel\", not {other:?}"
-        ))),
-    }
+    );
+    TRACE_STEP.of(py, fields)
 }
 
 #[pymethods]
 impl ParsePlan {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.calls.iter().try_for_each(|call| visit.call(call))
+    }
+
     /// `settings` is each parser's settings by the parser's exact name. The
     /// keywords are `ParseConfig`'s other keys, left at grippo's defaults
     /// when `None`.
@@ -945,7 +1042,7 @@ impl ParsePlan {
     fn parse_many(&self, py: Python<'_>, records: &Bound<'_, PyAny>) -> PyResult<Vec<ParseResult>> {
         guarded(|| {
             let mut out = Vec::new();
-            for record in records.try_iter()? {
+            for record in each(records, "records is an iterable of records, not one str")? {
                 out.push(self.one(py, &record?)?);
             }
             Ok(out)
@@ -1048,7 +1145,7 @@ impl ParsePlan {
         reading: &str,
     ) -> PyResult<String> {
         guarded(|| {
-            let reading = reading_of(reading)?;
+            let reading = named(&READINGS, "reading", reading)?;
             let input = Input::of(data)?;
             let (json, fields) = detached_over(py, input.bytes().len(), || {
                 let parsed = run(&self.plan, &input, false);
@@ -1081,14 +1178,14 @@ fn compile(
     config: &ParseConfig,
     formats: Option<&Bound<'_, Formats>>,
 ) -> PyResult<ParsePlan> {
-    let held: Option<RustFormats> = formats.map(|f| locked(&f.get().inner).clone());
-    let resolver = held.as_ref().unwrap_or(&*STOCK);
-    detached(py, || RustPlan::compile(config, resolver))
-        .map(|plan| ParsePlan {
-            plan: Box::new(plan),
-            layouts: Layouts::new(),
-        })
-        .map_err(plan_error)
+    let (plan, calls) = with_formats(formats, |registry| {
+        detached(py, || RustPlan::compile(config, registry))
+    });
+    Ok(ParsePlan {
+        plan: Box::new(plan.map_err(plan_error)?),
+        calls,
+        layouts: Layouts::new(),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,11 +1196,27 @@ fn compile(
 #[pyclass(frozen, module = "grippo")]
 struct FormatParser {
     parser: Arc<dyn Parser>,
+    calls: Calls,
     layouts: Layouts,
+}
+
+impl FormatParser {
+    const fn of(parser: Arc<dyn Parser>, calls: Calls) -> Self {
+        let layouts = Layouts::new();
+        Self {
+            parser,
+            calls,
+            layouts,
+        }
+    }
 }
 
 #[pymethods]
 impl FormatParser {
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        self.calls.iter().try_for_each(|call| visit.call(call))
+    }
+
     /// The parser's registry name, such as `syslog` or `kv:app`.
     #[getter]
     fn name(&self) -> &str {
@@ -1134,10 +1247,12 @@ impl FormatParser {
             });
             let out = match read {
                 Ok(Parsed::NoMatch) => Ok(None),
-                Ok(Parsed::Decoded(_)) => Err(PyValueError::new_err(format!(
-                    "{} is a decoder: run it in a ParsePlan chain",
-                    self.parser.name()
-                ))),
+                Ok(Parsed::Decoded(_)) if self.parser.decodes() => {
+                    Err(PyValueError::new_err(format!(
+                        "{} is a decoder: run it in a ParsePlan chain",
+                        self.parser.name()
+                    )))
+                }
                 Ok(_) => field_rows(py, &fields, &self.layouts).map(|(dict, _)| Some(dict)),
                 Err(e) => Err(raised(py, &e)),
             };
@@ -1160,8 +1275,12 @@ fn format_parser(
     formats: Option<&Bound<'_, Formats>>,
 ) -> PyResult<FormatParser> {
     guarded(|| {
-        let held: Option<RustFormats> = formats.map(|f| locked(&f.get().inner).clone());
-        build_parser(held.as_ref().unwrap_or(&*STOCK), name, settings)
+        let settings = settings.map(json_object).transpose()?;
+        let (parser, calls) = with_formats(formats, |registry| {
+            registry.resolve(name, settings.as_ref())
+        });
+        let parser = parser.map_err(|e| resolve_error(&e))?;
+        Ok(FormatParser::of(parser, calls))
     })
 }
 
@@ -1197,10 +1316,7 @@ fn kv_pairs(
 fn access_nginx(format: &str) -> PyResult<FormatParser> {
     guarded(|| {
         let parser = access::nginx(format).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(FormatParser {
-            parser: Arc::new(parser),
-            layouts: Layouts::new(),
-        })
+        Ok(FormatParser::of(Arc::new(parser), Calls::default()))
     })
 }
 
@@ -1209,10 +1325,7 @@ fn access_nginx(format: &str) -> PyResult<FormatParser> {
 fn access_apache(format: &str) -> PyResult<FormatParser> {
     guarded(|| {
         let parser = access::apache(format).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        Ok(FormatParser {
-            parser: Arc::new(parser),
-            layouts: Layouts::new(),
-        })
+        Ok(FormatParser::of(Arc::new(parser), Calls::default()))
     })
 }
 
@@ -1269,7 +1382,7 @@ fn syslog_join_pri(facility: u8, severity: u8) -> PyResult<u16> {
 /// One stream of CSV fed in chunks, a record held across a chunk end.
 #[pyclass(frozen, module = "grippo")]
 struct CsvReader {
-    inner: Mutex<csv::CsvReader>,
+    inner: Serial<csv::CsvReader>,
     layouts: Layouts,
 }
 
@@ -1291,7 +1404,7 @@ impl CsvReader {
             let reader = csv::CsvReader::from_config(&config)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Self {
-                inner: Mutex::new(reader),
+                inner: Serial::new(reader),
                 layouts: Layouts::new(),
             })
         })
@@ -1302,8 +1415,9 @@ impl CsvReader {
     /// field may hold line ends. With `last` the record held at the end of
     /// the stream is read too, and the next chunk starts a new stream.
     ///
-    /// Raises `ParseError` for a record over `max_bytes` or one that doesn't
-    /// read. The records read before it are dropped.
+    /// Raises `ParseError` for a record over `max_bytes`, one that doesn't
+    /// read, or a stream whose rows take more than 1 KiB of column names a
+    /// byte of it, past the first MiB of names. The call's records are dropped.
     #[pyo3(signature = (chunk, *, last=false))]
     fn feed<'py>(
         &self,
@@ -1312,19 +1426,25 @@ impl CsvReader {
         last: bool,
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
         guarded(|| {
-            let mut reader = locked(&self.inner);
-            let mut frames = Vec::new();
-            reader
-                .frame(chunk.as_bytes(), &mut frames)
-                .map_err(|e| raised(py, &e))?;
-            if last {
-                reader.finish(&mut frames).map_err(|e| raised(py, &e))?;
-            }
+            let (bytes, mut frames) = (chunk.as_bytes(), Vec::new());
+            let read = self.inner.with(py, bytes.len(), |reader| {
+                let cut = reader.frame(bytes, &mut frames);
+                let ended = if last {
+                    reader.finish(&mut frames)
+                } else {
+                    Ok(())
+                };
+                // The records are read by the header in force now, with the lock let go.
+                let read = cut.and(ended);
+                read.map(|()| (!frames.is_empty()).then(|| reader.parsing()))
+            });
+            let Some(reader) = read.map_err(|e| raised(py, &e))? else {
+                return Ok(Vec::new());
+            };
             let mut out = Vec::with_capacity(frames.len());
             for frame in &frames {
                 let mut fields = take_buffers().open(&frame.bytes);
-                let read = reader.parse(&frame.bytes, &mut fields);
-                let row = match read {
+                let row = match reader.parse(&frame.bytes, &mut fields) {
                     Ok(_) => field_rows(py, &fields, &self.layouts).map(|(dict, _)| dict),
                     Err(e) => Err(raised(py, &e)),
                 };
@@ -1340,7 +1460,7 @@ impl CsvReader {
 /// `# UNIT` lines of the family it is in.
 #[pyclass(frozen, module = "grippo")]
 struct PrometheusReader {
-    inner: Mutex<RustPrometheus>,
+    inner: Serial<RustPrometheus>,
     layouts: Layouts,
 }
 
@@ -1349,7 +1469,7 @@ impl PrometheusReader {
     #[new]
     fn new() -> Self {
         Self {
-            inner: Mutex::new(RustPrometheus::new()),
+            inner: Serial::new(RustPrometheus::new()),
             layouts: Layouts::new(),
         }
     }
@@ -1367,7 +1487,9 @@ impl PrometheusReader {
         guarded(|| {
             let input = Input::of(line)?;
             let mut fields = open(&input);
-            let read = locked(&self.inner).line(input.bytes(), &mut fields);
+            let bytes = input.bytes();
+            let line = |reader: &mut RustPrometheus| reader.line(bytes, &mut fields);
+            let read = self.inner.with(py, bytes.len(), line);
             let out = match read {
                 Ok(PrometheusLine::Sample(_)) => {
                     field_rows(py, &fields, &self.layouts).map(|(d, _)| Some(d))
@@ -1392,11 +1514,16 @@ impl PrometheusReader {
     ) -> PyResult<Option<Bound<'py, PyAny>>> {
         guarded(|| {
             let input = Input::of(line)?;
-            let read = locked(&self.inner).sample(input.bytes());
+            let bytes = input.bytes();
+            let read = self
+                .inner
+                .with(py, bytes.len(), |reader| reader.sample(bytes));
             match read {
-                Ok(Some(s)) => row_type(py, "PrometheusSample")?
-                    .call1((s.name, s.labels, s.value, s.timestamp, s.kind))
-                    .map(Some),
+                Ok(Some(s)) => {
+                    static SAMPLE: Row = Row::new("grippo._rows", "PrometheusSample");
+                    let fields = (s.name, s.labels, s.value, s.timestamp, s.kind);
+                    SAMPLE.of(py, fields).map(Some)
+                }
                 Ok(None) => Ok(None),
                 Err(e) => Err(raised(py, &e)),
             }
@@ -1407,15 +1534,15 @@ impl PrometheusReader {
     /// `unit`, or `None` before any.
     #[getter]
     fn family<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
-        let guard = locked(&self.inner);
-        let Some(family) = guard.family() else {
+        let family = self.inner.with(py, 0, |reader| reader.family().cloned());
+        let Some(family) = family else {
             return Ok(None);
         };
         let dict = PyDict::new(py);
-        dict.set_item("name", &family.name)?;
-        dict.set_item("type", family.kind)?;
-        dict.set_item("help", family.help.as_deref())?;
-        dict.set_item("unit", family.unit.as_deref())?;
+        dict.set_item(intern!(py, "name"), &family.name)?;
+        dict.set_item(intern!(py, "type"), family.kind)?;
+        dict.set_item(intern!(py, "help"), family.help.as_deref())?;
+        dict.set_item(intern!(py, "unit"), family.unit.as_deref())?;
         Ok(Some(dict))
     }
 }
@@ -1423,14 +1550,16 @@ impl PrometheusReader {
 /// One W3C extended log file: the names its last `#Fields:` line gave.
 #[pyclass(frozen, module = "grippo")]
 struct W3cReader {
-    inner: Mutex<W3c>,
+    inner: Serial<W3c>,
     layouts: Layouts,
 }
 
 #[pymethods]
 impl W3cReader {
     /// `names` are the field names a record reads by until a `#Fields:` line
-    /// replaces them. With none, a record before one raises `ParseError`.
+    /// replaces them. With none, a record before one raises `ParseError`. They
+    /// don't say IIS wrote a file, so a new reader of an IIS file takes its
+    /// `#Software:` and `#Fields:` lines instead.
     #[new]
     #[pyo3(signature = (names=None))]
     fn new(names: Option<Vec<String>>) -> PyResult<Self> {
@@ -1438,7 +1567,7 @@ impl W3cReader {
             let config: W3cConfig = serde_json::from_value(serde_json::json!({ "names": names }))
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             Ok(Self {
-                inner: Mutex::new(W3c::from_config(&config)),
+                inner: Serial::new(W3c::from_config(&config)),
                 layouts: Layouts::new(),
             })
         })
@@ -1446,8 +1575,9 @@ impl W3cReader {
 
     /// The names the last `#Fields:` line gave, or `None` before one.
     #[getter]
-    fn names(&self) -> Option<Vec<String>> {
-        locked(&self.inner).names().map(<[String]>::to_vec)
+    fn names(&self, py: Python<'_>) -> Option<Vec<String>> {
+        let names = |reader: &mut W3c| reader.names().map(<[String]>::to_vec);
+        self.inner.with(py, 0, names)
     }
 
     /// Read one line, without its line end. A record is its fields, and a
@@ -1463,7 +1593,9 @@ impl W3cReader {
         guarded(|| {
             let input = Input::of(line)?;
             let mut fields = open(&input);
-            let read = locked(&self.inner).line(input.bytes(), &mut fields);
+            let bytes = input.bytes();
+            let line = |reader: &mut W3c| reader.line(bytes, &mut fields);
+            let read = self.inner.with(py, bytes.len(), line);
             let out = match read {
                 Ok(W3cLine::Record(_)) => {
                     field_rows(py, &fields, &self.layouts).map(|(d, _)| Some(d))

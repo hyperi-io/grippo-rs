@@ -12,17 +12,16 @@
 //! context. `Protobuf::otlp` reads each of them into the fields `ndjson`
 //! writes for the OTLP/JSON form.
 //!
-//! Each frame is a copy: prost-reflect decodes into owned values, and each
-//! record is encoded again on its own. The resource and scope are encoded
-//! once and shared by the frames under them, so an export of many records
-//! under one large resource holds that resource once.
+//! Each frame is the record's bytes as the sender wrote them, borrowed from
+//! the export, once every field in the export is known to decode. The resource
+//! and scope are copied once and shared by the frames under them, so an export
+//! of many records under one large resource holds that resource once.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use prost::Message;
 use prost::encoding::{WireType, decode_key, decode_varint};
-use prost_reflect::{DescriptorPool, DynamicMessage, Value};
+use prost_reflect::{DescriptorPool, DynamicMessage, Kind, MessageDescriptor};
 
 use super::{Frame, FrameContext, Shared};
 use crate::sub::parser::parse::FrameError;
@@ -42,42 +41,9 @@ pub fn otlp_pool() -> &'static DescriptorPool {
     &POOL
 }
 
-/// The messages a message holds in its repeated field `name`.
-fn messages<'m>(m: &'m DynamicMessage, name: &str) -> Vec<&'m DynamicMessage> {
-    match m.get_field_by_name(name) {
-        Some(Cow::Borrowed(Value::List(items))) => items
-            .iter()
-            .filter_map(|v| match v {
-                Value::Message(m) => Some(m),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The encoded message in the field `name`, when it is set.
-fn encoded(m: &DynamicMessage, name: &str) -> Option<Arc<[u8]>> {
-    if !m.has_field_by_name(name) {
-        return None;
-    }
-    match m.get_field_by_name(name).as_deref() {
-        Some(Value::Message(inner)) => Some(Arc::from(inner.encode_to_vec())),
-        _ => None,
-    }
-}
-
-/// The text of the string field `name`, when it isn't empty.
-fn url(m: &DynamicMessage, name: &str) -> Option<Arc<[u8]>> {
-    match m.get_field_by_name(name).as_deref() {
-        Some(Value::String(text)) if !text.is_empty() => Some(Arc::from(text.as_bytes())),
-        _ => None,
-    }
-}
-
 /// Why a wire scan stopped before the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stop {
+pub(crate) enum Stop {
     /// The bytes don't read as fields.
     Unreadable,
     /// More log records than the cap.
@@ -97,12 +63,13 @@ impl From<prost::DecodeError> for Stop {
 /// recursion limit of 100 governs when the export decodes.
 const GROUP_DEPTH: usize = 64;
 
-/// Move `buf` past a value of a wire type that isn't a group.
-fn skip_value(buf: &mut &[u8], wire: WireType) -> Result<(), Stop> {
+/// Move `buf` past a value of a wire type that isn't a group, and give the
+/// value's bytes, or none for a varint.
+fn value<'b>(buf: &mut &'b [u8], wire: WireType) -> Result<&'b [u8], Stop> {
     let len = match wire {
         WireType::Varint => {
             decode_varint(buf)?;
-            return Ok(());
+            0
         }
         WireType::SixtyFourBit => 8,
         WireType::ThirtyTwoBit => 4,
@@ -111,8 +78,9 @@ fn skip_value(buf: &mut &[u8], wire: WireType) -> Result<(), Stop> {
         }
         WireType::StartGroup | WireType::EndGroup => return Err(Stop::Unreadable),
     };
-    *buf = buf.get(len..).ok_or(Stop::Unreadable)?;
-    Ok(())
+    let (body, rest) = buf.split_at_checked(len).ok_or(Stop::Unreadable)?;
+    *buf = rest;
+    Ok(body)
 }
 
 /// Move `buf` past the rest of the group `tag`, whose start tag was just
@@ -128,46 +96,36 @@ fn skip_group(buf: &mut &[u8], tag: u32) -> Result<(), Stop> {
                 open.pop();
             }
             WireType::StartGroup | WireType::EndGroup => return Err(Stop::Unreadable),
-            wire => skip_value(buf, wire)?,
+            wire => {
+                value(buf, wire)?;
+            }
         }
     }
     Ok(())
 }
 
-/// Each field `wanted` of an envelope message whose schema fields `known`
-/// are all length-delimited, skipping the rest, unknown groups included.
-/// Fails on bytes prost wouldn't read as fields, on a known field written
-/// as any other wire type, and on a known string field, `strings`, that
-/// isn't UTF-8.
+/// Each field of an envelope message by number: its schema fields are 1 to
+/// `last`, all length-delimited, and 3 is a schema URL. The rest are skipped,
+/// unknown groups included. Fails on bytes prost wouldn't read as fields, on a
+/// schema field written as any other wire type, and on a URL that isn't UTF-8.
 fn each_field<'b>(
     mut buf: &'b [u8],
-    known: &[u32],
-    strings: &[u32],
-    wanted: u32,
-    mut f: impl FnMut(&'b [u8]) -> Result<(), Stop>,
+    last: u32,
+    mut f: impl FnMut(u32, &'b [u8]) -> Result<(), Stop>,
 ) -> Result<(), Stop> {
     while !buf.is_empty() {
         let (tag, wire) = decode_key(&mut buf)?;
-        if known.contains(&tag) {
-            if wire != WireType::LengthDelimited {
+        if tag <= last {
+            let body = value(&mut buf, wire)?;
+            let text = tag != 3 || std::str::from_utf8(body).is_ok();
+            if wire != WireType::LengthDelimited || !text {
                 return Err(Stop::Unreadable);
             }
-            let len = usize::try_from(decode_varint(&mut buf)?).map_err(|_| Stop::Unreadable)?;
-            if buf.len() < len {
-                return Err(Stop::Unreadable);
-            }
-            let (body, rest) = buf.split_at(len);
-            if strings.contains(&tag) && std::str::from_utf8(body).is_err() {
-                return Err(Stop::Unreadable);
-            }
-            if tag == wanted {
-                f(body)?;
-            }
-            buf = rest;
+            f(tag, body)?;
         } else if wire == WireType::StartGroup {
             skip_group(&mut buf, tag)?;
         } else {
-            skip_value(&mut buf, wire)?;
+            value(&mut buf, wire)?;
         }
     }
     Ok(())
@@ -177,7 +135,7 @@ fn each_field<'b>(
 /// together from the wire before any message is decoded, stopping at the
 /// first record past `max` or group past `max_groups`. Anything it can't
 /// count fails, so no export is decoded unless its count is whole.
-fn scan(input: &[u8], max: usize, max_groups: usize) -> Result<(usize, usize), Stop> {
+pub(crate) fn scan(input: &[u8], max: usize, max_groups: usize) -> Result<(usize, usize), Stop> {
     // LogsData: resource_logs 1. ResourceLogs: resource 1, scope_logs 2,
     // schema_url 3. ScopeLogs: scope 1, log_records 2, schema_url 3.
     let (mut records, mut groups) = (0_usize, 0_usize);
@@ -189,12 +147,15 @@ fn scan(input: &[u8], max: usize, max_groups: usize) -> Result<(usize, usize), S
             Ok(())
         }
     };
-    each_field(input, &[1], &[], 1, |resource| {
+    each_field(input, 1, |_, resource| {
         group()?;
-        each_field(resource, &[1, 2, 3], &[3], 2, |scope| {
+        each_field(resource, 3, |tag, scope| {
+            if tag != 2 {
+                return Ok(());
+            }
             group()?;
-            each_field(scope, &[1, 2, 3], &[3], 2, |_| {
-                records += 1;
+            each_field(scope, 3, |tag, _| {
+                records += usize::from(tag == 2);
                 if records > max {
                     Err(Stop::Records)
                 } else {
@@ -206,63 +167,120 @@ fn scan(input: &[u8], max: usize, max_groups: usize) -> Result<(usize, usize), S
     Ok((records, groups))
 }
 
+/// Messages nested deeper than this are left to prost, whose limit is 100.
+const MESSAGE_DEPTH: usize = 64;
+
+/// Succeeds when prost is sure to decode `buf` as `message`. An unknown group,
+/// or messages nested past `depth`, fail and may decode all the same.
+fn decodes(message: &MessageDescriptor, mut buf: &[u8], depth: usize) -> Result<(), Stop> {
+    while !buf.is_empty() {
+        let (tag, wire) = decode_key(&mut buf)?;
+        let body = value(&mut buf, wire)?;
+        match message.get_field(tag).map(|field| field.kind()) {
+            Some(kind) if kind.wire_type() != wire => return Err(Stop::Unreadable),
+            Some(Kind::String) if std::str::from_utf8(body).is_err() => {
+                return Err(Stop::Unreadable);
+            }
+            Some(Kind::Message(_)) if depth == 0 => return Err(Stop::Unreadable),
+            Some(Kind::Message(inner)) => decodes(&inner, body, depth - 1)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// A `ResourceLogs` or a `ScopeLogs`, whose fields take the same numbers.
+struct Group<'b> {
+    /// The resource or scope, when it is set.
+    about: Option<Arc<[u8]>>,
+    /// The scopes or records.
+    items: Vec<&'b [u8]>,
+    /// The schema URL, when it isn't empty.
+    url: Option<Arc<[u8]>>,
+}
+
+fn group(buf: &[u8]) -> Result<Group<'_>, Stop> {
+    let (mut about, mut items, mut url) = (None::<Cow<'_, [u8]>>, Vec::new(), &b""[..]);
+    each_field(buf, 3, |tag, body| {
+        match (tag, &mut about) {
+            // Protobuf merges a message written twice into what the two read
+            // as end to end.
+            (1, Some(about)) => about.to_mut().extend_from_slice(body),
+            (1, about) => *about = Some(Cow::Borrowed(body)),
+            (2, _) => items.push(body),
+            _ => url = body,
+        }
+        Ok(())
+    })?;
+    Ok(Group {
+        about: about.map(Arc::from),
+        items,
+        url: (!url.is_empty()).then(|| Arc::from(url)),
+    })
+}
+
 /// Append a frame for each log record in the export `input`, or none when it
 /// holds more than `max` records or `max_groups` resources and scopes.
-pub(super) fn frame(
-    input: &[u8],
+pub(super) fn frame<'a>(
+    input: &'a [u8],
     max: usize,
     max_groups: usize,
-    out: &mut Vec<Frame<'_>>,
+    out: &mut Vec<Frame<'a>>,
 ) -> Result<(), FrameError> {
+    let refused = |stop| match stop {
+        Stop::Records => FrameError::TooMany { max },
+        Stop::Groups => FrameError::TooManyGroups { max: max_groups },
+        Stop::Unreadable => FrameError::Malformed {
+            offset: 0,
+            reason: "an OTLP logs export whose fields don't read",
+        },
+    };
     let logs = otlp_pool()
         .get_message_by_name("opentelemetry.proto.logs.v1.LogsData")
         .unwrap_or_else(|| unreachable!("invariant: the built-in OTLP schema has LogsData"));
-    match scan(input, max, max_groups) {
-        Ok(_) => {}
-        Err(Stop::Records) => return Err(FrameError::TooMany { max }),
-        Err(Stop::Groups) => return Err(FrameError::TooManyGroups { max: max_groups }),
-        Err(Stop::Unreadable) => {
-            return Err(FrameError::Malformed {
-                offset: 0,
-                reason: "an OTLP logs export whose fields don't read",
-            });
-        }
+    let (records, _) = scan(input, max, max_groups).map_err(refused)?;
+    if decodes(&logs, input, MESSAGE_DEPTH).is_err() {
+        DynamicMessage::decode(logs, input).map_err(|_| FrameError::Malformed {
+            offset: 0,
+            reason: "an OTLP logs export that doesn't decode as protobuf",
+        })?;
     }
-    let export = DynamicMessage::decode(logs, input).map_err(|_| FrameError::Malformed {
-        offset: 0,
-        reason: "an OTLP logs export that doesn't decode as protobuf",
-    })?;
-    for r in messages(&export, "resource_logs") {
-        let resource = encoded(r, "resource");
-        let resource_url = url(r, "schema_url");
-        for s in messages(r, "scope_logs") {
-            let scope = encoded(s, "scope");
-            let scope_url = url(s, "schema_url");
-            let context: FrameContext<'_> = [
-                ("resource", &resource),
-                ("resource_schema_url", &resource_url),
-                ("scope", &scope),
-                ("scope_schema_url", &scope_url),
+    out.reserve(records);
+    each_field(input, 1, |_, resource| {
+        let resource = group(resource)?;
+        for scope in resource.items {
+            let scope = group(scope)?;
+            let context: FrameContext<'a> = [
+                ("resource", &resource.about),
+                ("resource_schema_url", &resource.url),
+                ("scope", &scope.about),
+                ("scope_schema_url", &scope.url),
             ]
             .into_iter()
             .filter_map(|(name, shared)| Some((name, Shared::Shared(Arc::clone(shared.as_ref()?)))))
             .collect();
-            for record in messages(s, "log_records") {
-                out.push(Frame {
-                    bytes: Cow::Owned(record.encode_to_vec()),
-                    context: context.clone(),
-                });
-            }
+            out.extend(scope.items.into_iter().map(|record| Frame {
+                bytes: Cow::Borrowed(record),
+                context: context.clone(),
+            }));
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .map_err(refused)
 }
 
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
 
-    use super::{DynamicMessage, Stop, messages, otlp_pool, scan};
+    use super::{DynamicMessage, Stop, otlp_pool, scan};
+
+    /// The messages in the repeated field `name`.
+    fn messages(m: &DynamicMessage, name: &str) -> Vec<DynamicMessage> {
+        let held = m.get_field_by_name(name).unwrap();
+        let items = held.as_list().unwrap().iter();
+        items.map(|v| v.as_message().unwrap().clone()).collect()
+    }
 
     fn varint(mut v: u64, out: &mut Vec<u8>) {
         while v >= 0x80 {
@@ -328,9 +346,9 @@ mod tests {
         let (mut records, mut groups) = (0, 0);
         for r in messages(&export, "resource_logs") {
             groups += 1;
-            for s in messages(r, "scope_logs") {
+            for s in messages(&r, "scope_logs") {
                 groups += 1;
-                records += messages(s, "log_records").len();
+                records += messages(&s, "log_records").len();
             }
         }
         (records, groups)

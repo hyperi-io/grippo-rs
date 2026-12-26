@@ -16,10 +16,11 @@
 //!
 //! `MessagePack` is binary, so it goes through rmpv rather than a walker of
 //! grippo's own. A string or binary value is borrowed from the input, and a string that
-//! isn't UTF-8 is copied as its bytes. A key
-//! that is a number or a boolean is written as its text, and an extension
-//! value as its data bytes. An input that isn't a map or an array is no match,
-//! and bytes after it are `Malformed`, as is the reserved marker `0xc1`.
+//! isn't UTF-8 is copied as its bytes. A key that is a number or a boolean is
+//! written as its text, and an extension value as its data bytes. In a field of
+//! JSON text, binary and extension data that isn't UTF-8 is base64. An input
+//! that isn't a map or an array is no match, and bytes after it are `Malformed`,
+//! as is the reserved marker `0xc1`.
 //! Nesting past 64 containers, the root counted, is `ParseError::Limit`.
 //!
 //! `auto` never picks it: [`Msgpack::looks_like`] is the sniff for a transport
@@ -72,18 +73,6 @@ impl Msgpack {
     }
 }
 
-/// A float as a number, or an infinity or NaN as text.
-fn float(tree: &mut Tree<'_, '_>, name: Option<&str>, f: f64) -> Result<(), ParseError> {
-    if f.is_finite() {
-        tree.number(name, Number::Float(f))
-    } else {
-        tree.scalar(
-            name,
-            FieldValue::owned(f.to_string().into_bytes(), Hint::Text),
-        )
-    }
-}
-
 /// An integer as the narrowest number that holds it.
 fn integer(n: Integer) -> Number {
     n.as_i64().map_or_else(
@@ -92,17 +81,18 @@ fn integer(n: Integer) -> Number {
     )
 }
 
-/// A scalar key's text.
-fn key<'a>(k: &ValueRef<'a>) -> Result<Cow<'a, str>, ParseError> {
+/// A scalar key's text. `k` was read from `input`.
+fn key<'a>(input: &[u8], k: &ValueRef<'a>) -> Result<Cow<'a, str>, ParseError> {
     let text = match k {
         ValueRef::String(s) => {
-            return (*s)
-                .into_str()
-                .map(Cow::Borrowed)
-                .ok_or(ParseError::Malformed {
-                    offset: 0,
+            return (*s).into_str().map(Cow::Borrowed).ok_or_else(|| {
+                let at = input.subslice_range(s.as_bytes());
+                let bad = s.as_err().map_or(0, std::str::Utf8Error::valid_up_to);
+                ParseError::Malformed {
+                    offset: at.map_or(0, |at| at.start) + bad,
                     reason: "a `MessagePack` key that isn't UTF-8",
-                });
+                }
+            });
         }
         ValueRef::Integer(n) => n.to_string(),
         ValueRef::Boolean(b) => b.to_string(),
@@ -178,8 +168,8 @@ fn walk<'a>(
             tree.scalar(name, FieldValue::borrowed(text, Hint::Bool))?;
         }
         ValueRef::Integer(n) => tree.number(name, integer(n))?,
-        ValueRef::F32(f) => float(tree, name, f64::from(f))?,
-        ValueRef::F64(f) => float(tree, name, f)?,
+        ValueRef::F32(f) => tree.float(name, f64::from(f))?,
+        ValueRef::F64(f) => tree.float(name, f)?,
         ValueRef::String(s) => {
             let value = s.into_str().map_or_else(
                 || FieldValue::owned(s.into_bytes(), Hint::Text),
@@ -188,7 +178,8 @@ fn walk<'a>(
             tree.scalar(name, value)?;
         }
         ValueRef::Binary(b) | ValueRef::Ext(_, b) => {
-            tree.scalar(name, FieldValue::borrowed(b, Hint::Text))?;
+            let (bytes, hint) = (tree.binary(b), Hint::Text);
+            tree.scalar(name, FieldValue { bytes, hint })?;
         }
         ValueRef::Array(items) => {
             let each = each_scalar(&items, |item| {
@@ -204,7 +195,7 @@ fn walk<'a>(
         ValueRef::Map(entries) => {
             tree.map(name, |tree| {
                 entries.into_iter().try_for_each(|(k, v)| {
-                    let key = key_part(key(&k)?);
+                    let key = key_part(key(tree.input, &k)?);
                     walk(tree, Some(&key), v)
                 })
             })?;
@@ -237,7 +228,13 @@ impl Parser for Msgpack {
     ) -> Result<Parsed, ParseError> {
         // fixmap, fixarray, and array and map 16 and 32.
         if !matches!(input.first(), Some(0x80..=0x9f | 0xdc..=0xdf)) {
-            return Ok(Parsed::NoMatch);
+            return match input.first() {
+                Some(0xc1) => Err(ParseError::Malformed {
+                    offset: 0,
+                    reason: RESERVED,
+                }),
+                _ => Ok(Parsed::NoMatch),
+            };
         }
         let mut rest = input;
         // rmpv spends two of its depth on a container and three on a string
@@ -265,7 +262,7 @@ impl Parser for Msgpack {
                 reason: RESERVED,
             });
         }
-        let mut tree = Tree::new(out, input.len());
+        let mut tree = Tree::new(out, input);
         let walked = match value {
             ValueRef::Array(items) => by_index(&mut tree, items),
             value => walk(&mut tree, None, value),
@@ -407,6 +404,23 @@ mod tests {
                     ("l", br#"[{"k":"v"},[1]]"#, Json),
                 ]),
             ),
+            // JSON text holds no raw bytes, so there they are base64. Fluent Bit's
+            // `[[time, metadata], record]` has such a time, an extension.
+            (
+                encode(&map(vec![
+                    ("a", Value::Array(vec![Value::Binary(vec![0xff])])),
+                    (
+                        "b",
+                        Value::Array(vec![Value::Ext(0, vec![0xfe, 0]), map(vec![])]),
+                    ),
+                    ("c", Value::Array(vec![Value::Binary(b"text".to_vec())])),
+                ])),
+                Ok(vec![
+                    ("a", br#"["/w=="]"#, Json),
+                    ("b", br#"["/gA=",{}]"#, Json),
+                    ("c", br#"["text"]"#, Json),
+                ]),
+            ),
             (
                 encode(&odd_keys),
                 Ok(vec![("1", b"one", Text), ("true", b"t", Text)]),
@@ -479,6 +493,25 @@ mod tests {
                 }
                 (got, want) => panic!("{input:x?}: {got:?}, want {want:?}"),
             }
+        }
+    }
+
+    /// Where a map or array breaks the format: the first bad byte of a key, or the reserved
+    /// marker, at the root as anywhere else.
+    #[test]
+    fn a_malformed_input_says_where() {
+        for (input, at) in [
+            (&[0x82, 0xa1, b'a', 0x01, 0xa1, 0xff, 0x02][..], 5),
+            (&[0x82, 0xa1, b'a', 0x01, 0xa2, b'b', 0xff, 0x02], 6),
+            (&[0x92, 0x01, 0x81, 0xa1, 0xff, 0x02], 4),
+            (&[0xc1], 0),
+            (&[0x91, 0xc1], 1),
+        ] {
+            let got = Msgpack::new().parse(input, &mut Fields::new());
+            let Err(ParseError::Malformed { offset, .. }) = got else {
+                panic!("{input:x?}: {got:?}");
+            };
+            assert_eq!(offset, at, "{input:x?}");
         }
     }
 

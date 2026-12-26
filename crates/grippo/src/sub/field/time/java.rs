@@ -28,7 +28,7 @@ use super::render::number as write_number;
 use super::zone::{JAVA_OFFSET_LIMIT, checked_offset, fixed_abbreviation};
 use super::{
     FormatError, RangeError, Stamp, TextZone, TimeDefaults, TimeError, ZoneRead, check_date, nanos,
-    num, place, resolve_named, run, scope, today, year_for,
+    num, place, resolve_named, run_of, scope, today, year_for,
 };
 use crate::sub::field::field::{MONTHS, WEEKDAYS};
 use crate::sub::field::steps::{Field, Names, read_number, word};
@@ -40,6 +40,7 @@ pub(super) mod reference;
 /// The most readings a pattern's optional sections may give it: a miss can
 /// try every one.
 const MAX_READINGS: usize = 1024;
+const TOO_MANY_READINGS: &str = "more than 1024 optional readings";
 
 /// Java's short zone ids, `ZoneId.SHORT_IDS`, that name a zone rather than an offset.
 /// They need the `time-tz` feature's database, and they read ahead of the
@@ -120,9 +121,7 @@ impl JavaPattern {
         };
         let nodes = tree(pattern).map_err(|part| refuse(part.to_owned()))?;
         if readings(&nodes).is_none() {
-            return Err(refuse(format!(
-                "more than {MAX_READINGS} optional readings"
-            )));
+            return Err(refuse(TOO_MANY_READINGS.to_owned()));
         }
         // Every reading is part of the fullest, and one without `Y` part of the second, so
         // these two fail where any reading would, with the same message.
@@ -308,7 +307,7 @@ fn kernel_of(ops: &[Op], base: Facts, split: bool) -> Option<Kernel> {
             Op::Step(Step::Month) => Elem::Month,
             Op::Step(Step::MonthAbbrev) => Elem::MonthName,
             Op::Step(Step::Day) => Elem::Day,
-            Op::Step(Step::Hour) => Elem::Hour,
+            Op::Step(Step::Hour(_)) => Elem::Hour,
             Op::Step(Step::Minute) => Elem::Minute,
             Op::Step(Step::Second) => Elem::Second,
             Op::Step(Step::Space) => Elem::Space,
@@ -366,7 +365,8 @@ enum Step {
     WeekdayAbbrev,
     WeekdayName,
     AmPm,
-    Hour,
+    /// `H`, or with `true` an `h` that has no `a`.
+    Hour(bool),
     /// `k`: the clock hour, 1 to 24.
     ClockHour,
     Hour12,
@@ -382,6 +382,8 @@ enum Step {
     },
     /// `n`: nanoseconds written as a count, so `.9196243` is 9,196,243 ns.
     Nanos,
+    /// `N`: nanoseconds since midnight.
+    DayNanos,
     /// A letter only readings with the split letter hold.
     Never,
 }
@@ -418,7 +420,7 @@ impl Facts {
     const TWELVE: Self = Self(1 << 5);
     const MINUTE: Self = Self(1 << 6);
     const SECOND: Self = Self(1 << 7);
-    /// `S`, `n` or `N`.
+    /// `S` or `n`.
     const FRACTION: Self = Self(1 << 8);
 
     const fn of(tok: Tok) -> Self {
@@ -434,7 +436,8 @@ impl Facts {
             'h' => Self::HOUR.with(Self::TWELVE),
             'm' => Self::MINUTE,
             's' => Self::SECOND,
-            'S' | 'n' | 'N' => Self::FRACTION,
+            'S' | 'n' => Self::FRACTION,
+            'N' => Self(Self::HOUR.0 | Self::MINUTE.0 | Self::SECOND.0),
             _ => Self::NONE,
         }
     }
@@ -513,6 +516,8 @@ struct Fields {
     minute: Option<i8>,
     second: Option<i8>,
     nanos: Option<i32>,
+    /// What `N` read: the hour, minute, second and nanoseconds of the day.
+    of_day: Option<(i8, i8, i8, i32)>,
 }
 
 impl Fields {
@@ -524,6 +529,39 @@ impl Fields {
     const fn set_hour_of_day(&mut self, hour: i8) {
         self.hour = Some(hour);
         self.hour_of_day = true;
+    }
+
+    /// The clock `count` nanoseconds after midnight, which every other `N` has to read too.
+    fn set_nano_of_day(&mut self, count: i64) -> Result<(), Miss> {
+        let secs = count / 1_000_000_000;
+        let read = (
+            bound(Field::Hour, secs / 3600)?,
+            bound(Field::Minute, secs / 60 % 60)?,
+            bound(Field::Second, secs % 60)?,
+            i32::try_from(count % 1_000_000_000).map_err(|_| Miss::Shape)?,
+        );
+        match self.of_day.replace(read) {
+            Some(held) if held != read => Err(Miss::Shape),
+            _ => Ok(()),
+        }
+    }
+
+    /// Gives the clock the time `N` read, or says another letter read another, whatever their
+    /// order, as java.time does. `h` with no `a` is the 12-hour clock's hour, and `N`'s stands.
+    fn take_nano_of_day(&mut self) -> bool {
+        let Some((h, m, s, ns)) = self.of_day else {
+            return true;
+        };
+        let twelve = !self.hour_of_day && self.meridiem.is_none();
+        let hour = self.hour.unwrap_or(h);
+        let agrees = (hour == h || (twelve && hour % 12 == h % 12))
+            && self.meridiem.is_none_or(|half| noon_side(half, h) == h)
+            && self.minute.unwrap_or(m) == m
+            && self.second.unwrap_or(s) == s
+            && self.nanos.unwrap_or(ns) == ns;
+        self.set_hour_of_day(h);
+        (self.minute, self.second, self.nanos) = (Some(m), Some(s), Some(ns));
+        agrees
     }
 
     fn set_meridiem(&mut self, m: Meridiem) {
@@ -567,8 +605,8 @@ const fn noon_side(m: Meridiem, hour: i8) -> i8 {
 impl<'i> Path<'i> {
     /// The instant this path read, where it took the whole of `input` and
     /// `seen` holds its letters.
-    fn finish(self, input: &[u8], d: &TimeDefaults, seen: Facts) -> Result<Stamp, TimeError> {
-        if self.at != input.len() {
+    fn finish(mut self, input: &[u8], d: &TimeDefaults, seen: Facts) -> Result<Stamp, TimeError> {
+        if self.at != input.len() || !self.fields.take_nano_of_day() {
             return Err(miss());
         }
         if self.fields.clock_conflicts() {
@@ -584,16 +622,20 @@ impl<'i> Path<'i> {
                 Some(TextZone::Named(&named))
             }
         };
+        // `hh` with no `a` drops the clock, but not the time `N` gave.
+        let clock = match self.fields.of_day {
+            Some(_) => Clock::Kept,
+            None => seen.clock(),
+        };
         let dt = civil(
             &mut tm,
             (d, zone),
             (seen.year(), self.fields.year_digits),
-            seen.clock(),
+            clock,
         )?;
         place(dt, zone, d)
     }
 
-    /// Read `step` from where this path is in `input`.
     fn read(&mut self, step: Step, input: &'i [u8]) -> Result<(), Miss> {
         let rest = input.get(self.at..).unwrap_or_default();
         let f = &mut self.fields;
@@ -673,9 +715,14 @@ impl<'i> Path<'i> {
                 });
                 2
             }
-            Step::Hour => {
+            Step::Hour(twelve) => {
                 let (n, used) = number(rest, 2)?;
-                f.set_hour_of_day(bound(Field::Hour, n)?);
+                let hour = bound(Field::Hour, n)?;
+                if twelve {
+                    f.set_hour(hour);
+                } else {
+                    f.set_hour_of_day(hour);
+                }
                 used
             }
             Step::ClockHour => {
@@ -702,8 +749,8 @@ impl<'i> Path<'i> {
                 used
             }
             Step::Fraction(exact) => {
-                let n = exact.unwrap_or_else(|| run(rest, 0).min(9));
-                if n == 0 || run(rest, 0) < n {
+                let n = run_of(rest, 0, exact.unwrap_or(9));
+                if n == 0 || exact.is_some_and(|exact| n < exact) {
                     return Err(Miss::Shape);
                 }
                 f.nanos = Some(nanos(&rest[..n]));
@@ -715,18 +762,26 @@ impl<'i> Path<'i> {
                 used
             }
             Step::Skip { min, max } => {
-                let n = run(rest, 0).min(max);
+                let n = run_of(rest, 0, max);
                 if n < min {
                     return Err(Miss::Shape);
                 }
                 n
             }
             Step::Nanos => {
-                let n = run(rest, 0).min(9);
+                let n = run_of(rest, 0, 9);
                 if n == 0 {
                     return Err(Miss::Shape);
                 }
                 f.nanos = Some(i32::try_from(num(&rest[..n])).map_err(|_| Miss::Shape)?);
+                n
+            }
+            Step::DayNanos => {
+                let n = run_of(rest, 0, 18);
+                if n == 0 {
+                    return Err(Miss::Shape);
+                }
+                f.set_nano_of_day(num(&rest[..n]))?;
                 n
             }
             Step::Byte(_) | Step::Era | Step::Never => return Err(Miss::Shape),
@@ -832,22 +887,10 @@ fn civil(
     // Java resolves the date from its numbers and ignores a day name that disagrees.
     tm.set_weekday(None);
     let date = match year {
-        Year::WeekBased => {
-            let first = Date::new(
-                tm.year()
-                    .ok_or(TimeError::Shape("a timestamp in the Java pattern"))?,
-                1,
-                1,
-            )
-            .map_err(TimeError::read)?;
-            let back = i64::from(first.weekday().to_sunday_zero_offset());
-            first
-                .checked_sub(jiff::Span::new().try_days(back).map_err(TimeError::read)?)
-                .map_err(TimeError::read)?
-        }
+        Year::WeekBased => week_start(tm.year().ok_or_else(miss)?).map_err(TimeError::read)?,
         Year::Wide => {
             if tm.year().is_none() {
-                return Err(TimeError::Shape("a timestamp in the Java pattern"));
+                return Err(miss());
             }
             if digits < 4 {
                 return Err(TimeError::Shape("a 4-digit year"));
@@ -898,7 +941,7 @@ fn first_of_year(tm: &mut BrokenDownTime) -> Result<(), jiff::Error> {
 
 /// The year for a text with no date at all: Java's is 1 January this year, in the zone that
 /// places the text.
-fn this_year(d: &TimeDefaults, zone: Option<TextZone<'_>>) -> Result<i16, TimeError> {
+pub(super) fn this_year(d: &TimeDefaults, zone: Option<TextZone<'_>>) -> Result<i16, TimeError> {
     match (d.year, d.now) {
         (Some(year), _) => Ok(year),
         (None, Some(now)) => Ok(today(d, zone, now).year()),
@@ -924,17 +967,14 @@ fn text_zone(rest: &[u8], kind: ZoneText) -> Option<(ZoneRead<'_>, usize)> {
         ZoneText::Name => {}
     }
     // As Java reads them: `UTC`, `GMT` or `UT` takes an offset or nothing, so
-    // `GMT0` reads `GMT` and leaves `0`.
+    // `GMT0` reads `GMT` and leaves `0`, and `UTC-x` leaves `-x`.
     if let Some(prefix) = ["UTC", "GMT", "UT"]
         .into_iter()
         .find(|p| trimmed.starts_with(p))
     {
         let len = prefix.len();
-        if matches!(b.get(len), Some(b'+' | b'-')) {
-            let (off, used) = numeric_offset(&b[len..])?;
-            return Some((ZoneRead::Fixed(off), lead + len + used));
-        }
-        return Some((ZoneRead::Fixed(Offset::UTC), lead + len));
+        let (off, used) = numeric_offset(&b[len..]).unwrap_or((Offset::UTC, 0));
+        return Some((ZoneRead::Fixed(off), lead + len + used));
     }
     let letters = zone_id_len(b);
     let whole = letters
@@ -979,8 +1019,12 @@ fn zone_id_len(b: &[u8]) -> usize {
 /// length. Java's offsets stop at 18 hours either way, and minutes and
 /// seconds at 59.
 fn numeric_offset(b: &[u8]) -> Option<(Offset, usize)> {
-    let neg = *b.first()? == b'-';
-    let two = |at: usize| (run(b, at) >= 2).then(|| num(&b[at..at + 2]));
+    let neg = match b.first()? {
+        b'+' => false,
+        b'-' => true,
+        _ => return None,
+    };
+    let two = |at: usize| (run_of(b, at, 2) == 2).then(|| num(&b[at..at + 2]));
     let hours = two(1)?;
     let mut rest = [0, 0];
     let mut end = 3;
@@ -1127,17 +1171,17 @@ const fn year_of_era(year: i16) -> i16 {
 
 /// The Sunday on or before 1 January of `year`, where its week-based year
 /// starts, as the reader takes it.
-fn week_start(year: i16) -> Option<Date> {
-    let first = Date::new(year, 1, 1).ok()?;
+fn week_start(year: i16) -> Result<Date, jiff::Error> {
+    let first = Date::new(year, 1, 1)?;
     let back = first.weekday().to_sunday_zero_offset();
-    first.checked_sub(jiff::Span::new().days(back)).ok()
+    first.checked_sub(jiff::Span::new().days(back))
 }
 
 /// The week-based year `date` is in: the next year from its starting Sunday on.
 fn week_year(date: Date) -> i16 {
     let next = date.year().saturating_add(1);
     match week_start(next) {
-        Some(start) if date >= start => next,
+        Ok(start) if date >= start => next,
         _ => date.year(),
     }
 }
@@ -1145,7 +1189,7 @@ fn week_year(date: Date) -> i16 {
 /// The week of the week-based year, 1 for the week holding 1 January.
 fn week_of_week_year(date: Date) -> i64 {
     week_start(week_year(date))
-        .and_then(|start| start.until(date).ok())
+        .and_then(|start| start.until(date))
         .map_or(1, |span| i64::from(span.get_days()) / 7 + 1)
 }
 
@@ -1159,7 +1203,6 @@ fn year(out: &mut String, year: i64, n: usize) {
     }
 }
 
-/// `value` zero-padded to `width` digits, with its sign.
 fn pad(out: &mut String, value: i64, width: usize) {
     write_number(out, i128::from(value), width);
 }
@@ -1212,6 +1255,8 @@ fn tree(pattern: &str) -> Result<Vec<Node>, &'static str> {
     let mut stack: Vec<Vec<Node>> = vec![Vec::new()];
     let mut chars = pattern.chars().peekable();
     while let Some(c) = chars.next() {
+        // Each open section is a reading more, and the walks below recurse into it.
+        let full = stack.len() >= MAX_READINGS;
         let mut tok = |t: Tok| {
             if let Some(top) = stack.last_mut() {
                 top.push(Node::Tok(t));
@@ -1227,6 +1272,7 @@ fn tree(pattern: &str) -> Result<Vec<Node>, &'static str> {
                     Some(quoted) => tok(Tok::Lit(quoted)),
                 }
             },
+            '[' if full => return Err(TOO_MANY_READINGS),
             '[' => stack.push(Vec::new()),
             ']' => {
                 let body = stack
@@ -1374,7 +1420,8 @@ fn lower(tok: Tok, ctx: Ctx) -> Result<Step, String> {
                 Step::Skip { min: n, max: n }
             }
         }
-        ('n' | 'N', _) => Step::Nanos,
+        ('n', _) => Step::Nanos,
+        ('N', _) => Step::DayNanos,
         ('z' | 'v' | 'V', _) | ('Z', 4) => Step::Zone(ZoneText::Name),
         ('X', 1..=5) | ('Z', 5) => Step::Zone(ZoneText::Offset(Zulu::Accepted)),
         ('x', 1..=5) | ('Z', 1..=3) => Step::Zone(ZoneText::Offset(Zulu::Refused)),
@@ -1391,7 +1438,7 @@ fn lower(tok: Tok, ctx: Ctx) -> Result<Step, String> {
         ('a', 1) => Step::AmPm,
         ('h', 1 | 2) if ctx.meridiem => Step::Hour12,
         ('k', 1 | 2) => Step::ClockHour,
-        ('H' | 'h', 1 | 2) => Step::Hour,
+        ('H' | 'h', 1 | 2) => Step::Hour(c == 'h'),
         ('m', 1 | 2) => Step::Minute,
         ('s', 1 | 2) => Step::Second,
         ('S', 1..=9) => Step::Fraction(ctx.exact.then_some(n)),

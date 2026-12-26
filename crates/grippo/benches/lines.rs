@@ -88,7 +88,8 @@ impl Tally for Typed {
     }
 }
 
-fn run<S: Tally>(c: &mut Criterion, group: &str, name: &str, lines: &[String]) {
+/// Time `lines`, which all parse, or with `cut` none do.
+fn run<S: Tally>(c: &mut Criterion, group: &str, name: &str, lines: &[String], cut: bool) {
     let ndjson = Ndjson::new();
     let bytes: usize = lines.iter().map(String::len).sum();
     let parsed = lines
@@ -100,11 +101,8 @@ fn run<S: Tally>(c: &mut Criterion, group: &str, name: &str, lines: &[String]) {
             )
         })
         .count();
-    assert!(
-        parsed == 0 || parsed == lines.len(),
-        "{group}/{name}: {parsed} of {} lines parse",
-        lines.len()
-    );
+    let want = if cut { 0 } else { lines.len() };
+    assert_eq!(parsed, want, "{group}/{name}: lines that parse");
     let mut g = c.benchmark_group(group);
     g.throughput(Throughput::Bytes(bytes as u64));
     g.bench_function(name, |b| {
@@ -127,15 +125,22 @@ fn bench(c: &mut Criterion) {
             }
             let lines: Vec<String> = (0..100).map(|n| record(bytes, nested, n)).collect();
             let shape = if nested { "nested" } else { "flat" };
-            run::<Count>(c, &format!("lines/{shape}"), &format!("{bytes}B"), &lines);
+            run::<Count>(
+                c,
+                &format!("lines/{shape}"),
+                &format!("{bytes}B"),
+                &lines,
+                false,
+            );
             if bytes == 256 {
-                run::<Typed>(c, &format!("typed/{shape}"), "256B", &lines);
+                run::<Typed>(c, &format!("typed/{shape}"), "256B", &lines, false);
             }
         }
     }
     let lines: Vec<String> = (0..100).map(measures).collect();
-    run::<Count>(c, "lines/measures", "180B", &lines);
-    run::<Typed>(c, "typed/measures", "180B", &lines);
+    run::<Count>(c, "lines/measures", "180B", &lines, false);
+    run::<Typed>(c, "typed/measures", "180B", &lines, false);
+    #[cfg(all(feature = "convert", feature = "time"))]
     app_sinks(c);
     let mut g = c.benchmark_group("number");
     for (name, text, hint) in [
@@ -151,7 +156,7 @@ fn bench(c: &mut Criterion) {
         g.bench_function(name, |b| b.iter(|| black_box(&value).number()));
     }
     g.finish();
-    run::<Count>(c, "lines/cut_short", "256B", &cut_short());
+    run::<Count>(c, "lines/cut_short", "256B", &cut_short(), true);
     let mut config = ParseConfig::from_chain("ndjson").unwrap();
     config.framing = FramingConfig::JsonArray;
     let plan = ParsePlan::compile(&config, &format::Formats::stock()).unwrap();
@@ -178,8 +183,8 @@ fn bench(c: &mut Criterion) {
     csv_chunks(c);
     if let Ok(path) = std::env::var("GRIPPO_JSON_LINES") {
         let lines: Vec<String> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        run::<Count>(c, "real", "ndjson", &lines);
-        run::<Typed>(c, "real", "ndjson_typed", &lines);
+        run::<Count>(c, "real", "ndjson", &lines, false);
+        run::<Typed>(c, "real", "ndjson_typed", &lines, false);
     }
 }
 
@@ -220,7 +225,7 @@ fn app_sinks(c: &mut Criterion) {
                 black_box(ndjson.parse(black_box(line.as_bytes()), &mut out).is_ok());
                 out.end_row();
             }
-            black_box(out.held())
+            black_box(out.last());
         });
     });
     g.bench_function("store", |b| {
@@ -231,14 +236,11 @@ fn app_sinks(c: &mut Criterion) {
                 black_box(ndjson.parse(black_box(line.as_bytes()), &mut out).is_ok());
                 black_box(held.put(&out));
             }
-            black_box(held.len())
+            black_box(held.last());
         });
     });
     g.finish();
 }
-
-#[cfg(not(all(feature = "convert", feature = "time")))]
-fn app_sinks(_: &mut Criterion) {}
 
 /// A CSV body of `rows` rows under a header row. One row in ten has a
 /// quoted message holding the delimiter and a newline.

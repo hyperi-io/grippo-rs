@@ -31,8 +31,12 @@ mod check;
 mod fallback;
 mod lex;
 mod names;
+#[cfg(feature = "expr-cel")]
+mod own;
 mod parse;
 mod program;
+#[cfg(all(feature = "expr-cel", feature = "semver"))]
+mod semver;
 mod set;
 #[cfg(feature = "expr-cel")]
 mod time;
@@ -45,6 +49,8 @@ pub use crate::sub::core::Value;
 #[cfg(feature = "expr-cel")]
 pub use check::{Diag, Stats, check};
 pub use names::{Call, Names, names};
+#[cfg(feature = "expr-cel")]
+pub use own::{CallError, FunctionError};
 pub use parse::RefusalError;
 pub use program::{Engine, Fallback, MAX_FIELDS, Options, Outcome, Program};
 pub use set::{MAX_SET_FIELDS, ProgramSet, SetError};
@@ -54,7 +60,7 @@ pub use value::EvalError;
 pub use valued::ValueProgram;
 
 #[cfg(all(test, feature = "expr-cel"))]
-pub(crate) use fallback::parse as cel_parse;
+pub(in crate::sub::expr) use fallback::parse as cel_parse;
 #[cfg(test)]
 mod cel_interpreter_tests;
 #[cfg(test)]

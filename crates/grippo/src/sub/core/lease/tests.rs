@@ -79,6 +79,18 @@ fn a_lease_dropped_on_an_ending_thread_does_not_panic() {
     .unwrap();
 }
 
+#[test]
+fn a_recycled_buffer_is_empty_on_the_same_allocation() {
+    let text = String::from("lent");
+    let mut lent: Vec<&str> = Vec::with_capacity(100);
+    lent.extend([text.as_str(), "b"]);
+    let (at, room) = (lent.as_ptr().addr(), lent.capacity());
+    let kept: Vec<&'static str> = recycle(lent);
+    drop(text);
+    assert_eq!(kept, [] as [&str; 0]);
+    assert_eq!((kept.as_ptr().addr(), kept.capacity()), (at, room));
+}
+
 /// A write as wide as the last keeps its room, and a narrow one after a wide
 /// one gives it back down to the ceiling. Each row: the writes' lengths, then
 /// whether the last kept the room the first grew.

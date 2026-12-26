@@ -1,13 +1,16 @@
 // Project:   grippo
 // File:      crates/grippo-testkit/src/corpus.rs
-// Purpose:   The real-world corpus: manifest, licence checks and one record loop
+// Purpose:   The test corpus: manifest, licence checks and one record loop
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! `crates/grippo-bench/benches/instr/fixtures/manifest.toml` names every source of real data the
+//! `crates/grippo-bench/benches/instr/fixtures/manifest.toml` names every source of data the
 //! tests read.
+//!
+//! It's real-world data but `logtriage`, whose samples are made up, and
+//! `lab-hec` and `lab-beats`, real shippers' output over made-up logs.
 //!
 //! Committed sources sit under `crates/grippo-bench/benches/instr/fixtures/<id>/`. Local ones sit in
 //! the cache `scripts/corpus_fetch.py` fills, and are read only when present.
@@ -18,24 +21,44 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use std::time::{Duration, Instant};
 
-/// Licences a committed source may carry. The last is a source whose page
-/// names no licence but says it may be freely redistributed.
+use crate::instructions::{not_counted, user_instructions};
+
 #[cfg(test)]
-const COMMITTABLE: [&str; 11] = [
-    "MIT",
-    "curl",
-    "BSD-2-Clause",
-    "BSD-3-Clause",
-    "Apache-2.0",
-    "CC0-1.0",
-    "CC-BY-3.0",
-    "CC-BY-4.0",
-    "Unicode-3.0",
-    "blessing",
-    "LicenseRef-freely-redistributed",
+const BSD: &str = "Redistribution and use in source and binary";
+
+/// Each licence a committed source may carry, with words its text holds. The
+/// last is a source whose page names no licence but says it may be freely
+/// redistributed.
+#[cfg(test)]
+const COMMITTABLE: [(&str, &str); 11] = [
+    ("MIT", "Permission is hereby granted, free of charge"),
+    ("curl", "Permission to use, copy, modify, and distribute"),
+    ("BSD-2-Clause", BSD),
+    ("BSD-3-Clause", BSD),
+    ("Apache-2.0", "Apache License"),
+    ("CC0-1.0", "publicdomain/zero/1.0"),
+    ("CC-BY-3.0", "Attribution 3.0"),
+    ("CC-BY-4.0", "Attribution 4.0 International"),
+    ("Unicode-3.0", "UNICODE LICENSE V3"),
+    ("blessing", "blessing"),
+    ("LicenseRef-freely-redistributed", "freely redistributed"),
 ];
+
+/// Licences a quoted fixture row may carry and a corpus source may not.
+#[cfg(test)]
+const QUOTABLE: [(&str, &str); 1] = [("Unlicense", "released into the public domain")];
+
+/// Whether `file` is `licence`'s text: named for it, and holding its words.
+#[cfg(test)]
+fn holds_licence(root: &Path, file: &str, licence: &str) -> bool {
+    let named = file == "LICENSE"
+        || (file.starts_with("LICENSES/") && file.ends_with(&format!("-{licence}.txt")));
+    let words = COMMITTABLE.iter().chain(&QUOTABLE);
+    let text = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    named && { words }.any(|&(id, words)| id == licence && text.contains(words))
+}
 
 /// Most bytes one committed source, and all of them, may hold, a gzipped
 /// file counted at its packed size.
@@ -49,23 +72,19 @@ const TOTAL_CAP: u64 = 5 * 1024 * 1024;
 const UNPACKED_CAP: u64 = 256 * 1024 * 1024;
 
 /// The cost check: an input of at least `SCALE_MIN_COPIES` copies of a record
-/// and `SCALE_BYTES` long, and one `SCALE_FACTOR` times longer, each timed
-/// `SCALE_REPS` times, may differ in cost by at most `SCALE_BOUND`. Linear
-/// work differs by `SCALE_FACTOR` (32), work that rereads the input from each
-/// position by its square (1024). The short input holds several copies
-/// because one copy of a record and two of it can take different paths in a
-/// reader. Below `SCALE_FLOOR` a run is too quick for the clock to tell apart.
-/// A seed over `SCALE_SEED_CAP` bytes isn't grown, because 32 times its copies
-/// would run for minutes. A long run over `SCALE_SLOW_RUN` is timed
-/// `SCALE_SLOW_REPS` times, since a stall is small beside it.
+/// and `SCALE_BYTES` long, and one `SCALE_FACTOR` times longer, may differ in
+/// instructions by at most `SCALE_BOUND`. Linear work differs by
+/// `SCALE_FACTOR` (32), work that rereads the input from each position by its
+/// square (1024). The short input holds several copies because one copy of a
+/// record and two of it can take different paths in a reader. A seed over
+/// `SCALE_SEED_CAP` bytes isn't grown, because 32 times its copies would run
+/// for minutes.
 const SCALE_MIN_COPIES: usize = 4;
 const SCALE_BYTES: usize = 1_000;
 const SCALE_FACTOR: usize = 32;
-const SCALE_BOUND: u32 = 256;
-const SCALE_REPS: usize = 5;
-const SCALE_SLOW_REPS: usize = 2;
-const SCALE_SLOW_RUN: Duration = Duration::from_millis(250);
-const SCALE_FLOOR: Duration = Duration::from_micros(1);
+const SCALE_BOUND: u64 = 256;
+/// A short run of fewer instructions is counted as this many.
+const SCALE_FLOOR: u64 = 4_000;
 /// The longest seed a cost check grows.
 pub const SCALE_SEED_CAP: usize = 4 * 1024;
 /// The work check's limit: linear work differs by `SCALE_FACTOR`, a reread of
@@ -156,6 +175,8 @@ pub struct File {
     pub tags: Vec<String>,
     pub unit: Unit,
     pub keep: String,
+    /// The size of what `keep` leaves, so a file cut by an older fetch isn't read as this one.
+    pub bytes: Option<usize>,
     pub gzip: bool,
     /// The outer format a line file was written in, as `syslog` for a LEEF
     /// line carried in syslog. `None` for a file, and for a line file of
@@ -253,8 +274,15 @@ fn read_file(f: &toml::Value, id: &str) -> File {
         .map(|t| t.as_str().expect("a tag is a string").to_owned())
         .collect();
     assert_eq!(text(f, "sha256", &path).len(), 64, "{path}");
+    let real = tags.iter().any(|t| t.starts_with("real-"));
+    let bytes = f.get("bytes").and_then(toml::Value::as_integer);
+    assert!(
+        !real || bytes.is_some(),
+        "manifest: {id}/{path} has no bytes"
+    );
     File {
         keep: text(f, "keep", &path).to_owned(),
+        bytes: bytes.map(|n| usize::try_from(n).expect("bytes is not negative")),
         gzip: f.get("gzip").and_then(toml::Value::as_bool) == Some(true),
         format: f
             .get("format")
@@ -316,22 +344,34 @@ pub static MANIFEST: LazyLock<Vec<Source>> = LazyLock::new(|| {
         .collect()
 });
 
+/// `bytes` read from `path`, held to the size `file`'s manifest row gives.
+fn whole(path: &Path, file: &File, bytes: Vec<u8>) -> Vec<u8> {
+    assert!(
+        file.bytes.is_none_or(|n| n == bytes.len()),
+        "{path:?} holds {} bytes and its manifest row {:?}, run scripts/corpus_fetch.py",
+        bytes.len(),
+        file.bytes
+    );
+    bytes
+}
+
 /// The file's bytes, or `None` for a local source the cache doesn't hold.
 ///
-/// After [`require_local`] a local file the cache lacks panics naming it.
+/// # Panics
+///
+/// When the file isn't the size its row gives, as one an older fetch cut isn't.
 pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
-    let strict = STRICT.load(Ordering::Relaxed);
     let dir = match source.mode {
         Mode::Committed => root(),
-        Mode::Local => cache().or_else(|| unread(strict, source, file))?,
+        Mode::Local => cache()?,
     };
     let path = dir.join(&source.id).join(file.stored());
     if source.mode == Mode::Local && !path.is_file() {
-        return unread(strict, source, file);
+        return None;
     }
     let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     if !file.gzip {
-        return Some(raw);
+        return Some(whole(&path, file, raw));
     }
     let mut out = Vec::new();
     flate2::read::GzDecoder::new(raw.as_slice())
@@ -342,37 +382,43 @@ pub fn load(source: &Source, file: &File) -> Option<Vec<u8>> {
         out.len() as u64 <= UNPACKED_CAP,
         "{path:?} unpacks past {UNPACKED_CAP} bytes"
     );
-    Some(out)
-}
-
-static STRICT: AtomicBool = AtomicBool::new(false);
-
-/// A local file the tier lacks when it is loaded: skipped, or a panic naming it when `strict`.
-fn unread<T>(strict: bool, source: &Source, file: &File) -> Option<T> {
-    assert!(
-        !strict,
-        "the local tier lacks {}/{}",
-        source.id,
-        file.stored()
-    );
-    None
-}
-
-/// Make [`files`] panic on a local file the cache lacks, in place of skipping it with a warning.
-///
-/// A bench asked for the local tier calls this, so a partial cache can't give rows over fewer records.
-pub fn require_local() {
-    STRICT.store(true, Ordering::Relaxed);
+    Some(whole(&path, file, out))
 }
 
 static COMMITTED_ONLY: AtomicBool = AtomicBool::new(false);
+/// Whether [`files`] has read a tag that held whatever local files were here.
+static LOOSE_READ: AtomicBool = AtomicBool::new(false);
 
-/// Make [`files`] hold the committed tier alone, though the cache holds local files.
+/// Make [`files`] hold the same files on every host, whatever local files the cache holds.
 ///
-/// A test that checks a digest of the committed records calls this, so a developer's cache can't
-/// add records to it.
+/// A tag holds its committed files alone. A `real-` tag holds every one of its files, and one the
+/// cache lacks panics.
+///
+/// # Panics
+///
+/// When a tag was read before this.
 pub fn committed_only() {
     COMMITTED_ONLY.store(true, Ordering::Relaxed);
+    let loose = LOOSE_READ.load(Ordering::Relaxed);
+    assert!(!loose, "committed_only() comes before the first read");
+}
+
+/// Whether the cache holds every local file of `tags`, with a line to stderr where it doesn't.
+pub fn fetched(tags: &[&str]) -> bool {
+    let every = MANIFEST
+        .iter()
+        .flat_map(|s| s.files.iter().map(move |f| (s, f)));
+    let tagged: Vec<_> = every
+        .filter(|(_, f)| f.tags.iter().any(|t| tags.contains(&t.as_str())))
+        .collect();
+    let missing = lacking(&tagged, cache().as_deref());
+    if !missing.is_empty() {
+        eprintln!(
+            "corpus {tags:?}: {} local files missing, run scripts/corpus_fetch.py",
+            missing.len()
+        );
+    }
+    missing.is_empty()
 }
 
 /// Each of `tagged` that is a local file the `tier` directory lacks, as `source/path`.
@@ -392,31 +438,26 @@ fn lacking(tagged: &[(&Source, &File)], tier: Option<&Path>) -> Vec<String> {
 ///
 /// Committed files always are, local ones when the cache holds them. Each is
 /// read as the iterator reaches it, so only one is held at a time. Prints one
-/// line naming what the cache lacks, and one for each file gone by the time it
-/// is read.
+/// line to stderr naming what the cache lacks, and one for each file gone by the
+/// time it is read. A bench lists its arms on stdout.
 pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File, Vec<u8>)> + use<> {
+    let fixed = COMMITTED_ONLY.load(Ordering::Relaxed);
+    LOOSE_READ.fetch_or(!fixed, Ordering::Relaxed);
+    let real = tag.starts_with("real-");
     let tagged: Vec<(&'static Source, &'static File)> = MANIFEST
         .iter()
         .flat_map(|s| s.files.iter().map(move |f| (s, f)))
         .filter(|(s, f)| {
-            f.tags.iter().any(|t| t == tag)
-                && (s.mode == Mode::Committed || !COMMITTED_ONLY.load(Ordering::Relaxed))
+            f.tags.iter().any(|t| t == tag) && (s.mode == Mode::Committed || real || !fixed)
         })
         .collect();
     let missing = lacking(&tagged, cache().as_deref());
+    assert!(
+        missing.is_empty() || !fixed,
+        "corpus {tag} lacks {missing:?}, run scripts/corpus_fetch.py"
+    );
     if !missing.is_empty() {
-        let shown = missing
-            .iter()
-            .take(20)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        assert!(
-            !STRICT.load(Ordering::Relaxed),
-            "corpus {tag}: the local tier lacks {} files, {shown}",
-            missing.len()
-        );
-        println!(
+        eprintln!(
             "corpus {tag}: {} local files skipped, run scripts/corpus_fetch.py",
             missing.len()
         );
@@ -426,7 +467,7 @@ pub fn files(tag: &str) -> impl Iterator<Item = (&'static Source, &'static File,
         let Some(bytes) = load(source, file) else {
             let name = format!("{}/{}", source.id, file.stored());
             if !missing.contains(&name) {
-                println!("corpus {tag}: {name} went missing after the check, skipped");
+                eprintln!("corpus {tag}: {name} went missing after the check, skipped");
             }
             return None;
         };
@@ -515,6 +556,48 @@ pub fn for_each_record_of(tags: &[&str], mut f: impl FnMut(&Record<'_>)) -> usiz
     n
 }
 
+/// Every record tagged `tag`, or those of one source, held for the life of the process, the
+/// files mixed so a run of any length reads each of them.
+///
+/// # Panics
+///
+/// When the corpus holds none.
+pub fn mixed(tag: &str, source: Option<&str>) -> &'static [&'static [u8]] {
+    let mut out: Vec<&'static [u8]> = Vec::new();
+    for_each_record(tag, |r| {
+        if source.is_none_or(|id| id == r.source) {
+            out.push(Vec::leak(r.bytes.to_vec()));
+        }
+    });
+    assert!(
+        !out.is_empty(),
+        "no {tag} record, run scripts/corpus_fetch.py"
+    );
+    mix(&mut out);
+    Vec::leak(out)
+}
+
+/// The sources with a file tagged `tag`, in the manifest's order.
+pub fn sources(tag: &str) -> Vec<&'static str> {
+    let tagged = |s: &&Source| s.files.iter().any(|f| f.tags.iter().any(|t| t == tag));
+    let found = MANIFEST.iter().filter(tagged);
+    found.map(|s| s.id.as_str()).collect()
+}
+
+/// Put `items` in an order that steps about half their length each time.
+pub fn mix<T: Copy>(items: &mut Vec<T>) {
+    let n = items.len();
+    let gcd = |mut a: usize, mut b: usize| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    if let Some(step) = (n / 2..=n + 1).find(|&step| gcd(step, n) == 1) {
+        *items = (0..n).map(|i| items[i * step % n]).collect();
+    }
+}
+
 /// `line` with `é`, then a lone `\xff`, put at its end and in front of its last
 /// `=`, so the last value and the last key each take a valid and an invalid
 /// UTF-8 byte sequence.
@@ -573,8 +656,18 @@ impl Tally {
         if len > self.longest.len() && len <= SCALE_SEED_CAP {
             self.longest = record.bytes.to_vec();
         }
-        let out = catch_unwind(AssertUnwindSafe(f));
-        self.unwound(what, record, out)
+        match catch_unwind(AssertUnwindSafe(f)) {
+            Ok(v) => Some(v),
+            Err(p) => {
+                let msg = p
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_default();
+                self.problem(what, record, &format!("panicked: {msg}"));
+                None
+            }
+        }
     }
 
     /// Start the cost check's short input at `bytes` instead of `SCALE_BYTES`,
@@ -594,13 +687,11 @@ impl Tally {
         self.scales(what, &seed, join, run);
     }
 
-    /// Records a problem when `run` costs more than `SCALE_BOUND` times as
-    /// much on an input `SCALE_FACTOR` times longer, built from copies of
-    /// `seed`. A run that reread the input from each position would cost
-    /// `SCALE_FACTOR` squared. Short and long runs alternate and each keeps
-    /// its fastest of `SCALE_REPS`, so a stall on a shared host slows
-    /// neither. An input `run` stops reading early costs the same at either
-    /// length and passes.
+    /// Records a problem when `run` retires `SCALE_BOUND` times the
+    /// instructions on an input `SCALE_FACTOR` times longer, built from copies
+    /// of `seed`. A run that reread the input from each position would retire
+    /// `SCALE_FACTOR` squared. An input `run` stops reading early costs the
+    /// same at either length and passes. Without a counter only a panic fails.
     pub fn scales(&mut self, what: &str, seed: &[u8], join: Join<'_>, run: impl FnMut(&[u8])) {
         self.scales_built(what, seed, |seed, copies| join.repeat(seed, copies), run);
     }
@@ -622,48 +713,38 @@ impl Tally {
             .div_ceil(seed.len())
             .max(SCALE_MIN_COPIES);
         let (short, long) = (build(seed, copies), build(seed, copies * SCALE_FACTOR));
-        let mut time = |input: &[u8]| {
-            let start = Instant::now();
-            let out = catch_unwind(AssertUnwindSafe(|| run(input)));
-            (start.elapsed(), out.is_ok())
-        };
-        let (_, ok_short) = time(&short);
-        let (warm_long, ok_long) = time(&long);
-        if !(ok_short && ok_long) {
+        // The first runs fill what later ones reuse, and catch a panic where nothing counts. The
+        // short input runs again on what the long one left.
+        if catch_unwind(AssertUnwindSafe(|| {
+            run(&short);
+            run(&long);
+            run(&short);
+        }))
+        .is_err()
+        {
             self.flag(format!(
                 "{what}: panicked on {copies} copies of a real record"
             ));
             return;
         }
-        let reps = if warm_long > SCALE_SLOW_RUN {
-            SCALE_SLOW_REPS
-        } else {
-            SCALE_REPS
-        };
-        let (mut fast, mut slow) = (Duration::MAX, Duration::MAX);
-        for _ in 0..reps {
-            let ((short_took, ok_short), (long_took, ok_long)) = (time(&short), time(&long));
-            if !(ok_short && ok_long) {
-                self.flag(format!(
-                    "{what}: panicked on a timed run of {copies} copies of a real record"
-                ));
-                return;
+        let mut count = |input: &[u8]| user_instructions(|| run(input));
+        match (count(&short), count(&long)) {
+            (Ok(few), Ok(many)) => {
+                if many >= few.max(SCALE_FLOOR) * SCALE_BOUND {
+                    self.flag(format!(
+                        "{what}: {SCALE_FACTOR}x the input ({} bytes) took {many} instructions against {few}",
+                        long.len()
+                    ));
+                }
             }
-            fast = fast.min(short_took);
-            slow = slow.min(long_took);
-        }
-        if slow >= fast.max(SCALE_FLOOR) * SCALE_BOUND {
-            self.flag(format!(
-                "{what}: {SCALE_FACTOR}x the input ({} bytes) took {slow:?} against {fast:?}",
-                long.len()
-            ));
+            (Err(why), _) | (_, Err(why)) => not_counted(what, &why),
         }
     }
 
-    /// [`Self::scales`] counted in work units instead of time. `run` returns
+    /// [`Self::scales`] counted in the reader's own work units. `run` returns
     /// what it concluded and the units it spent, and the long input must reach
     /// the same conclusion on less than `SCALE_WORK_BOUND` times the units.
-    /// A unit count is exact, so a stalled host can't fail it.
+    /// A unit count needs no counter, so it runs on every host.
     pub fn scales_work<O: PartialEq + std::fmt::Debug>(
         &mut self,
         what: &str,
@@ -708,28 +789,8 @@ impl Tally {
         self.problems.push(detail);
     }
 
-    fn unwound<T>(
-        &mut self,
-        what: &str,
-        record: &Record<'_>,
-        out: std::thread::Result<T>,
-    ) -> Option<T> {
-        match out {
-            Ok(v) => Some(v),
-            Err(p) => {
-                let msg = p
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-                    .unwrap_or_default();
-                self.problem(what, record, &format!("panicked: {msg}"));
-                None
-            }
-        }
-    }
-
     /// Fails on any problem, or on a committed file whose hits fell below its
-    /// floor in `hits.toml` beside the manifest. A missing floor fails too, printing
+    /// floor in this crate's `hits.toml`. A missing floor fails too, printing
     /// the rows to add, and so does a floor for a file and a check this test
     /// ran that never ran together.
     pub fn finish(self, what: &str) {
@@ -772,7 +833,7 @@ impl Tally {
         let shown: Vec<&String> = self.problems.iter().take(20).collect();
         if !absent.is_empty() {
             println!(
-                "{what}: no floor in crates/grippo-bench/benches/instr/fixtures/hits.toml for:\n{}",
+                "{what}: no floor in crates/grippo-testkit/hits.toml for:\n{}",
                 absent.join("\n")
             );
         }
@@ -788,14 +849,14 @@ impl Tally {
         );
         assert!(
             absent.is_empty(),
-            "{what}: no floor in crates/grippo-bench/benches/instr/fixtures/hits.toml for:\n{}",
+            "{what}: no floor in crates/grippo-testkit/hits.toml for:\n{}",
             absent.join("\n")
         );
     }
 }
 
 static FLOORS: LazyLock<BTreeMap<String, usize>> = LazyLock::new(|| {
-    let path = root().join("hits.toml");
+    let path = crate::repo().join("crates/grippo-testkit/hits.toml");
     let body = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
     let table: toml::Table = body.parse().unwrap_or_else(|e| panic!("{path:?}: {e}"));
     table
@@ -834,11 +895,12 @@ fn a_local_tier_that_lacks_a_file_names_it() {
         mode: Mode::Local,
         files: Vec::new(),
     };
-    let gone = File {
+    let mut gone = File {
         path: "no/such/file".to_owned(),
         tags: Vec::new(),
         unit: real.unit,
         keep: "whole".to_owned(),
+        bytes: None,
         gzip: false,
         format: None,
         headers: 0,
@@ -854,16 +916,12 @@ fn a_local_tier_that_lacks_a_file_names_it() {
     );
     assert_eq!(lacking(&[(&local, real)], None).len(), 1);
     assert_eq!(load(&local, &gone), None);
-    assert_eq!(unread::<()>(false, &local, &gone), None);
-    let stopped = catch_unwind(|| unread::<()>(true, &local, &gone));
-    let message = stopped
-        .expect_err("a strict load stops")
-        .downcast::<String>()
-        .expect("a formatted message");
-    assert!(
-        message.ends_with(&format!("lacks {}/no/such/file", committed.id)),
-        "{message}"
-    );
+    let held = |file: &File| whole(&tier, file, b"four".to_vec());
+    assert_eq!(held(&gone), b"four");
+    gone.bytes = Some(4);
+    assert_eq!(held(&gone), b"four");
+    gone.bytes = Some(5);
+    assert!(catch_unwind(|| held(&gone)).is_err());
 }
 
 #[test]
@@ -898,7 +956,7 @@ fn committed_sources_carry_a_licence_we_may_ship() {
             continue;
         }
         assert!(
-            COMMITTABLE.contains(&s.licence.as_str()),
+            COMMITTABLE.iter().any(|(id, _)| *id == s.licence),
             "{} is committed under {}, which only a local source may carry",
             s.id,
             s.licence
@@ -909,9 +967,10 @@ fn committed_sources_carry_a_licence_we_may_ship() {
             .unwrap_or_else(|| panic!("{} names no licence_file", s.id));
         // Data we generate ourselves ships under the repo's own LICENSE.
         assert!(
-            (file.starts_with("LICENSES/") || file == "LICENSE") && root.join(file).is_file(),
-            "{}: no licence text at {file}",
-            s.id
+            holds_licence(&root, file, &s.licence),
+            "{}: {file} isn't the {} text",
+            s.id,
+            s.licence
         );
     }
 }
@@ -993,16 +1052,6 @@ const FIXTURE_LICENCES: [(&str, &str); 32] = [
     ("github.com/yt-dlp/yt-dlp", "LICENSES/yt-dlp-Unlicense.txt"),
 ];
 
-/// The string `key` holds in a one-line JSON object, for a value with no
-/// escapes in it, such as a URL or a licence id.
-#[cfg(test)]
-fn json_text<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let after = &line[line.find(&format!("\"{key}\""))? + key.len() + 2..];
-    let value = after.trim_start().strip_prefix(':')?.trim_start();
-    let value = value.strip_prefix('"')?;
-    value.find('"').map(|end| &value[..end])
-}
-
 /// A URL's host and first two path segments, `github.com/owner/repo`.
 #[cfg(test)]
 fn repository(url: &str) -> Option<String> {
@@ -1032,20 +1081,18 @@ fn every_fixture_row_quoting_a_repository_has_its_licence_text() {
             }
             let text = std::fs::read_to_string(&path).expect("a fixture is UTF-8");
             for line in text.lines() {
-                let Some(repo) = json_text(line, "source").and_then(repository) else {
+                let row: serde_json::Value = serde_json::from_str(line).expect("a row is JSON");
+                let Some(repo) = row["source"].as_str().and_then(repository) else {
                     continue;
                 };
-                let licence = json_text(line, "licence").unwrap_or_default();
+                let licence = row["licence"].as_str().unwrap_or_default();
                 let file = FIXTURE_LICENCES
                     .iter()
                     .find(|(r, _)| *r == repo)
                     .map(|&(_, file)| file)
                     .or_else(|| manifest.get(&repo).copied())
                     .or_else(|| (licence == "Apache-2.0").then_some("LICENSE"));
-                let fits = file.is_some_and(|file| {
-                    root.join(file).is_file()
-                        && (file == "LICENSE" || file.ends_with(&format!("-{licence}.txt")))
-                });
+                let fits = file.is_some_and(|file| holds_licence(&root, file, licence));
                 if fits {
                     used.insert(repo);
                 } else {
@@ -1061,6 +1108,49 @@ fn every_fixture_row_quoting_a_repository_has_its_licence_text() {
         .filter(|repo| !used.contains(*repo))
         .collect();
     assert!(unused.is_empty(), "no fixture row quotes {unused:?}");
+}
+
+/// Elastic License 2.0 lets no row of Elastic's integration tests into this
+/// tree, so no fixture, bench, example or corpus source may be labelled as one.
+#[test]
+fn no_fixture_or_bench_row_is_labelled_as_elastics() {
+    let root = crate::repo();
+    let labels = ["elastic-compat", "elastic/"];
+    // The corpus is other people's files as they wrote them.
+    let corpus = root.join("crates/grippo-bench/benches/instr/fixtures");
+    let mut dirs: Vec<PathBuf> = [
+        "tests/fixtures",
+        "crates/grippo/benches",
+        "crates/grippo/examples",
+        "crates/grippo-bench/benches",
+    ]
+    .iter()
+    .map(|dir| root.join(dir))
+    .collect();
+    let mut found = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("a source dir") {
+            let path = entry.expect("a dir entry").path();
+            if path.is_dir() {
+                if path != corpus {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            let bytes = std::fs::read(&path).expect("a source file");
+            let text = String::from_utf8_lossy(&bytes);
+            if labels.iter().any(|label| text.contains(label)) {
+                found.push(path);
+            }
+        }
+    }
+    assert!(found.is_empty(), "labelled as Elastic's: {found:#?}");
+    let sources: Vec<&str> = MANIFEST
+        .iter()
+        .filter(|s| s.url.contains("elastic/integrations"))
+        .map(|s| s.id.as_str())
+        .collect();
+    assert!(sources.is_empty(), "Elastic License 2.0: {sources:?}");
 }
 
 #[test]
@@ -1087,7 +1177,7 @@ fn committed_data_stays_under_its_caps_and_matches_the_manifest() {
             let path = entry.expect("corpus entry").path();
             if path.is_dir() {
                 walk.push(path);
-            } else if path.parent() != Some(root().as_path()) && !named.contains(&path) {
+            } else if path != root().join("manifest.toml") && !named.contains(&path) {
                 stray.push(path);
             }
         }
@@ -1099,6 +1189,36 @@ fn committed_data_stays_under_its_caps_and_matches_the_manifest() {
 }
 
 #[test]
+fn a_cost_that_grows_faster_than_its_input_is_a_problem() {
+    fn linear(bytes: &[u8]) {
+        for byte in bytes {
+            std::hint::black_box(byte);
+        }
+    }
+    fn rereads(bytes: &[u8]) {
+        for at in 0..bytes.len() {
+            linear(&bytes[at..]);
+        }
+    }
+    let problems = |run: &mut dyn FnMut(&[u8])| {
+        let mut tally = Tally::default();
+        tally.scales("sum", b"a line of text", Join::SPACE, run);
+        tally.problems.len()
+    };
+    assert_eq!(problems(&mut linear), 0);
+    let mut longest = 0;
+    let mut panics_after_a_long_input = |bytes: &[u8]| {
+        assert!(bytes.len() >= longest, "{} after {longest}", bytes.len());
+        longest = bytes.len();
+    };
+    assert_eq!(problems(&mut panics_after_a_long_input), 1);
+    match user_instructions(|| ()) {
+        Ok(_) => assert_eq!(problems(&mut rereads), 1),
+        Err(why) => not_counted("a cost that grows", &why),
+    }
+}
+
+#[test]
 fn every_record_loop_reads_a_committed_source() {
     let mut tags: BTreeSet<&str> = BTreeSet::new();
     for s in MANIFEST.iter().filter(|s| s.mode == Mode::Committed) {
@@ -1106,7 +1226,35 @@ fn every_record_loop_reads_a_committed_source() {
             tags.extend(f.tags.iter().map(String::as_str));
         }
     }
+    let root = crate::repo();
+    let mut dirs = vec![root.join("crates"), root.join("grippo-py")];
+    let mut code = String::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                // A name that starts with a `.` is a tool's own, such as a virtualenv.
+                let name = path.file_name().unwrap().to_string_lossy();
+                if !name.starts_with('.') && name != "fixtures" && name != "target" {
+                    dirs.push(path);
+                }
+            } else if path.extension().is_some_and(|x| x == "rs" || x == "py") {
+                code.push_str(&std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    // These say what a file holds beside the tags that are read.
+    let described = [
+        "evtx-text",
+        "evtx-xml",
+        "meraki",
+        "query-strings",
+        "windows-time",
+    ];
     for tag in tags {
         assert!(for_each_record(tag, |_| {}) > 0, "{tag} has no records");
+        // Any other tag nothing names is a misspelling, or a file no test reads.
+        let named = code.contains(&format!("\"{tag}\"")) || described.contains(&tag);
+        assert!(named, "no code names the tag {tag}");
     }
 }

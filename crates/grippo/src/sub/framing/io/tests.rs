@@ -497,6 +497,18 @@ fn an_oversize_frame_the_end_of_input_finds_unfinished_is_reported_once() {
             vec![Ev::Bad(1), Ev::Cut(1)],
         ),
         (
+            "octet: digits past the cap that the end of input leaves an LF line",
+            conf(OctetCounted, 4),
+            vec![b"12345"],
+            vec![over(5)],
+        ),
+        (
+            "octet: the same with a space after them, and a head",
+            conf_head(OctetCounted, 4, 2),
+            vec![b"1234 "],
+            vec![over_head(5, false, b"12")],
+        ),
+        (
             "octet: a count past the cap with the end of input right behind it",
             conf(OctetCounted, 8),
             vec![b"20 <1>"],
@@ -585,7 +597,7 @@ fn an_open_arrays_cut_is_the_element_the_end_came_inside() {
 
 #[test]
 fn a_json_scanner_reports_each_frame_as_its_spec_says() {
-    use StreamSplit::{JsonArray, JsonConcat, JsonSeq};
+    use StreamSplit::JsonConcat;
     check_events(vec![
         (
             "concat: values with and without space between them",
@@ -598,6 +610,22 @@ fn a_json_scanner_reports_each_frame_as_its_spec_says() {
                 rec(b"\"s\\\"\""),
                 rec(b"true"),
                 rec(b"[]"),
+            ],
+        ),
+        (
+            "concat: a literal with a value right after it, cut and whole",
+            conf(JsonConcat, MB),
+            vec![b"tr", b"uefal", b"se", b"nullnull1 false-2 trueish nul"],
+            vec![
+                rec(b"true"),
+                rec(b"false"),
+                rec(b"null"),
+                rec(b"null"),
+                rec(b"1"),
+                rec(b"false"),
+                rec(b"-2"),
+                rec(b"trueish"),
+                rec(b"nul"),
             ],
         ),
         (
@@ -630,6 +658,13 @@ fn a_json_scanner_reports_each_frame_as_its_spec_says() {
             vec![b"{}", b"],", b" x{}"],
             vec![rec(b"{}"), Ev::Bad(2), rec(b"{}")],
         ),
+    ]);
+}
+
+#[test]
+fn a_json_sequence_or_array_reports_each_frame_as_its_spec_says() {
+    use StreamSplit::{JsonArray, JsonSeq};
+    check_events(vec![
         (
             "seq: RS before and LF after, RS doubled",
             conf(JsonSeq, MB),
@@ -669,8 +704,20 @@ fn a_json_scanner_reports_each_frame_as_its_spec_says() {
         (
             "seq: an oversize text an RS cuts short, read a byte at a time, frames on at the RS",
             conf(JsonSeq, 2),
-            vec![b"{", b"<", b"<", b"\x1e[]\n"],
+            vec![b"\x1e", b"{", b"<", b"<", b"\x1e[]\n"],
             vec![over(3), rec(b"[]")],
+        ),
+        (
+            "seq: a backslash before an RS hides neither the RS nor the text after it",
+            conf(JsonSeq, MB),
+            vec![b"\x1e\"x\\\x1e{}\n\x1e{\"a\":\"x\\", b"\x1e[]\n"],
+            vec![Ev::Bad(4), rec(b"{}"), Ev::Bad(17), rec(b"[]")],
+        ),
+        (
+            "seq: a text with no RS before it is malformed, first or after another",
+            conf(JsonSeq, MB),
+            vec![b"{}\n\x1e{}\n[]\n1\n\x1e", b"1\n"],
+            vec![Ev::Bad(0), rec(b"{}"), Ev::Bad(7), rec(b"1")],
         ),
         (
             "array: elements cut across reads",
@@ -1075,6 +1122,7 @@ fn a_writer_frames_each_split_and_refuses_what_would_not_read_back() {
         (conf(OctetCounted, MB), b"1 x", WriteError::NotCounted),
         (conf(JsonConcat, MB), b" 1", WriteError::NotOneValue),
         (conf(JsonConcat, MB), b"1 2", WriteError::NotOneValue),
+        (conf(JsonConcat, MB), b"truefalse", WriteError::NotOneValue),
         (conf(JsonConcat, MB), b"{\"a\":1", WriteError::NotOneValue),
         (conf(JsonSeq, MB), b"[\x1e]", WriteError::NotOneValue),
         (conf(JsonArray, MB), b"{}x", WriteError::NotOneValue),
@@ -1181,6 +1229,32 @@ fn a_utf16_stream_frames_as_its_utf8_text_at_any_read_size() {
                     want,
                     "{path} as {encoding:?}, {capacity}/{chunk}"
                 );
+            }
+            // A plan decodes before it splits, for a split with a kernel and one without.
+            for (split, each) in [
+                (StreamSplit::Lf, false),
+                (StreamSplit::JsonConcat, false),
+                (StreamSplit::JsonConcat, true),
+            ] {
+                let records = |c: &StreamConfig, inputs: &[&[u8]]| -> Vec<Vec<u8>> {
+                    let framed = planned(c, inputs, each).into_iter();
+                    framed.flat_map(|(records, _)| records).collect()
+                };
+                let want = records(&conf(split, MB), &[text.as_bytes()]);
+                let json = path.starts_with("test_parsing/");
+                assert!(!want.is_empty() || !json, "{path}");
+                let c = StreamConfig {
+                    encoding,
+                    ..conf(split, MB)
+                };
+                for chunk in [bytes.len(), 7] {
+                    let inputs: Vec<&[u8]> = bytes.chunks(chunk).collect();
+                    assert_eq!(
+                        records(&c, &inputs),
+                        want,
+                        "{path} as {encoding:?} {split:?}, {chunk} at a time"
+                    );
+                }
             }
         }
     }
@@ -1583,15 +1657,27 @@ fn real_streams() -> Vec<(StreamSplit, Vec<u8>)> {
 }
 
 /// Real streams of every split, framed by a plan cut in two at every offset
-/// of their first 1,024 bytes and read whole or in reads of 1, 7, 64, 65 and
-/// 4,096 bytes, give the step machine's records and errors, at a cap the
-/// records fit under and at one that cuts some.
+/// of their first 1,024 bytes, read whole, in reads of 1, 7, 64, 65 and 4,096
+/// bytes or at random, and after an empty first read, give the step machine's
+/// records and errors, at a cap the records fit under and at one that cuts
+/// some. A text stream does the same behind a byte order mark, so the reads
+/// after the first frame at rest once the mark is dropped.
 #[test]
 fn a_plan_frames_real_streams_as_the_step_machine_does() {
-    for (split, body) in real_streams() {
+    let mut streams = real_streams();
+    let marked: Vec<(StreamSplit, Vec<u8>)> = streams
+        .iter()
+        .filter(|(split, _)| !split.binary())
+        .map(|(split, body)| (*split, [&crate::sub::core::UTF8_BOM[..], body].concat()))
+        .collect();
+    streams.extend(marked);
+    for (split, body) in streams {
         for max_bytes in [MB, 64] {
             let c = conf(split, max_bytes);
-            for inputs in reads_of(&body, 1024) {
+            let mut reads = reads_of(&body, 1024);
+            reads.extend((1..=4).map(|seed| random_cuts(&body, seed)));
+            reads.push(vec![&b""[..], &body]);
+            for inputs in reads {
                 same_as_steps(&c, &inputs).unwrap();
             }
         }
@@ -1699,6 +1785,32 @@ fn a_state_used_under_another_framing_starts_it_new() {
         bytes(&lf, &mut state, input);
         lf.finish(&mut state, &mut Vec::new()).unwrap_or_default();
         assert_eq!(bytes(&lf, &mut state, b"\xef\xbb\xbfz\n"), [b"z".to_vec()]);
+    }
+}
+
+/// A decoded stream drops the one mark at its start, and a second is text.
+#[test]
+fn a_decoded_stream_drops_one_byte_order_mark() {
+    let utf16 = |bytes: fn(u16) -> [u8; 2]| "\u{feff}\u{feff}a\n".encode_utf16().flat_map(bytes);
+    for (encoding, body) in [
+        (
+            StreamEncoding::Bom,
+            "\u{feff}\u{feff}a\n".as_bytes().to_vec(),
+        ),
+        (StreamEncoding::Bom, utf16(u16::to_le_bytes).collect()),
+        (StreamEncoding::Utf16Le, utf16(u16::to_le_bytes).collect()),
+        (StreamEncoding::Utf16Be, utf16(u16::to_be_bytes).collect()),
+    ] {
+        let c = StreamConfig {
+            encoding,
+            ..conf(StreamSplit::Lf, MB)
+        };
+        for chunk in [1, 100] {
+            let want = [rec("\u{feff}a".as_bytes())];
+            assert_eq!(read_frames(&c, &body, 64, chunk), want, "{encoding:?}");
+            #[cfg(feature = "tokio")]
+            assert_eq!(on_tokio::read(&c, &body, chunk), want, "{encoding:?}");
+        }
     }
 }
 
@@ -2015,6 +2127,41 @@ proptest! {
     }
 }
 
+/// The array `["a", 1]` in `MessagePack`.
+const RECORD: [u8; 4] = [0x92, 0xa1, 0x61, 0x01];
+
+/// Each split of counted bytes under each encoding that changes them.
+fn changed_by_decoding() -> Vec<StreamConfig> {
+    let mut configs = Vec::new();
+    for split in [
+        StreamSplit::OctetCounted,
+        #[cfg(feature = "format-msgpack")]
+        StreamSplit::Msgpack,
+    ] {
+        for encoding in [
+            StreamEncoding::Utf16Le,
+            StreamEncoding::Utf16Be,
+            StreamEncoding::Bom,
+        ] {
+            configs.push(StreamConfig {
+                encoding,
+                ..conf(split, MB)
+            });
+        }
+    }
+    configs
+}
+
+#[test]
+fn a_reader_refuses_a_split_its_encoding_changes() {
+    for c in changed_by_decoding() {
+        let mut got = frames(&RECORD[..], &c);
+        let e = got.next().unwrap().unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{c:?}");
+        assert!(got.next().is_none(), "{c:?}");
+    }
+}
+
 #[cfg(feature = "tokio")]
 mod on_tokio {
     use std::future::Future;
@@ -2069,7 +2216,7 @@ mod on_tokio {
     }
 
     /// What `tokio::frames` reads from `bytes` read `chunk` bytes at a time.
-    fn read(c: &StreamConfig, bytes: &[u8], chunk: usize) -> Vec<Ev> {
+    pub(super) fn read(c: &StreamConfig, bytes: &[u8], chunk: usize) -> Vec<Ev> {
         let mut stream = pin!(super::super::tokio::frames(Chunks { bytes, chunk }, c));
         let mut cx = Context::from_waker(Waker::noop());
         let mut got = Vec::new();
@@ -2082,6 +2229,69 @@ mod on_tokio {
                 Poll::Pending => panic!("an in-memory reader waited"),
             }
         }
+    }
+
+    /// A read of many tiny records is framed a part at a time, and one record
+    /// longer than a part is still one record.
+    #[test]
+    fn a_decoder_frames_a_large_read_a_part_at_a_time() {
+        use tokio_util::codec::Decoder;
+        let long = "x".repeat(100_000);
+        let body = ["1\n".repeat(MB / 2), long.clone(), "\n2\n".to_owned()].concat();
+        let mut codec = super::super::tokio::StreamCodec::new(&conf(StreamSplit::Lf, MB));
+        let mut buf = bytes::BytesMut::from(body.as_str());
+        let mut records = 0;
+        while let Some(frame) = codec.decode(&mut buf).unwrap() {
+            records += 1;
+            if records == 1 {
+                assert!(codec.scanner().consumed() <= 16 * 1024);
+            }
+            if records == MB / 2 + 1 {
+                assert_eq!(frame, StreamFrame::Record(Bytes::from(long.clone())));
+            }
+        }
+        assert_eq!((records, buf.len()), (MB / 2 + 2, 0));
+    }
+
+    #[test]
+    fn a_tokio_reader_refuses_a_split_its_encoding_changes() {
+        use tokio_util::codec::Decoder;
+        for c in changed_by_decoding() {
+            let mut stream = pin!(super::super::tokio::frames(&RECORD[..], &c));
+            let mut cx = Context::from_waker(Waker::noop());
+            let Poll::Ready(Some(Err(e))) = stream.as_mut().poll_next(&mut cx) else {
+                panic!("{c:?} gave no error");
+            };
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{c:?}");
+            let mut codec = super::super::tokio::StreamCodec::new(&c);
+            let mut buf = bytes::BytesMut::from(&RECORD[..]);
+            for _ in 0..2 {
+                let e = codec.decode(&mut buf).unwrap_err();
+                assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{c:?}");
+            }
+        }
+    }
+
+    /// UTF-16 that decodes to several parts in one read gives each record in
+    /// turn, with no more input to prompt it.
+    #[test]
+    fn a_decoder_frames_a_large_utf16_read() {
+        use tokio_util::codec::Decoder;
+        let body: Vec<u8> = (0..20_000)
+            .flat_map(|i| format!("{i}\n").encode_utf16().collect::<Vec<_>>())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let c = StreamConfig {
+            encoding: StreamEncoding::Utf16Le,
+            ..conf(StreamSplit::Lf, MB)
+        };
+        let mut codec = super::super::tokio::StreamCodec::new(&c);
+        let mut buf = bytes::BytesMut::from(body.as_slice());
+        for i in 0..20_000 {
+            let want = StreamFrame::Record(Bytes::from(i.to_string()));
+            assert_eq!(codec.decode(&mut buf).unwrap(), Some(want));
+        }
+        assert_eq!(codec.decode_eof(&mut buf).unwrap(), None);
     }
 
     #[test]
@@ -2232,34 +2442,53 @@ mod on_tokio {
     }
 }
 
-/// A reader that gives its data and then fails the same way every time: the
-/// first failure is an item and the second ends the stream, with the record
-/// the data left cut at the end read as the end of input.
+/// A reader that fails again and again gives each failure as an item. The
+/// second in a row ends the stream, with the record the data left cut at the
+/// end read as the end of input, unless the failure is one of waiting.
 #[test]
-fn a_reader_that_keeps_failing_ends_the_stream() {
-    struct Flaky(Option<&'static [u8]>);
-    impl std::io::Read for Flaky {
+fn a_reader_that_keeps_failing_ends_the_stream_unless_it_only_waits() {
+    use std::io::ErrorKind::{ConnectionReset, TimedOut, WouldBlock};
+
+    struct Steps(std::collections::VecDeque<Result<&'static [u8], std::io::ErrorKind>>);
+    impl std::io::Read for Steps {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-            Err(std::io::ErrorKind::ConnectionReset.into())
+            unreachable!("frames reads through fill_buf")
         }
     }
-    impl BufRead for Flaky {
+    impl BufRead for Steps {
         fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
-            self.0
-                .ok_or_else(|| std::io::ErrorKind::ConnectionReset.into())
+            match self.0.front() {
+                Some(&Ok(bytes)) => Ok(bytes),
+                Some(_) => Err(self.0.pop_front().unwrap().unwrap_err().into()),
+                None => Ok(&[]),
+            }
         }
         fn consume(&mut self, _: usize) {
-            self.0 = None;
+            self.0.pop_front();
         }
     }
-    let items: Vec<String> = frames(Flaky(Some(b"a\nb")), &StreamConfig::default())
-        .map(|item| match item {
-            Ok(StreamFrame::Record(bytes)) => String::from_utf8(bytes).unwrap(),
-            Ok(other) => format!("{other:?}"),
-            Err(e) => format!("{:?}", e.kind()),
-        })
-        .collect();
-    assert_eq!(items, ["a", "ConnectionReset", "b"]);
+    let read = |kind| {
+        let steps = [
+            Ok(&b"a\nb"[..]),
+            Err(kind),
+            Err(kind),
+            Err(kind),
+            Ok(b"c\n"),
+        ];
+        frames(Steps(steps.into()), &StreamConfig::default())
+            .map(|item| match item {
+                Ok(StreamFrame::Record(bytes)) => String::from_utf8(bytes).unwrap(),
+                Ok(other) => format!("{other:?}"),
+                Err(e) => format!("{:?}", e.kind()),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(read(ConnectionReset), ["a", "ConnectionReset", "b"]);
+    for kind in [WouldBlock, TimedOut] {
+        let failed = format!("{kind:?}");
+        let failed = failed.as_str();
+        assert_eq!(read(kind), ["a", failed, failed, failed, "bc"]);
+    }
 }
 
 /// The `MessagePack` split: no byte frames a value, so it ends where its
@@ -2518,6 +2747,49 @@ mod msgpack {
                 assert_eq!(got.events, want, "{name}, {how}");
                 assert_eq!(got.consumed_at_end, bytes.len() as u64, "{name}, {how}");
             }
+        }
+    }
+
+    /// A malformed value after whole ones is reported at its offset in the
+    /// stream, which counts the bytes of those values: the first records of
+    /// Fluent Bit's stream, then the reserved marker.
+    #[test]
+    fn a_plan_reports_a_malformed_offset_past_the_values_before_it() {
+        use crate::sub::framing::frame::{FrameState, FramingConfig, FramingPlan};
+        use crate::sub::framing::shared_tests::corpus;
+        use crate::sub::parser::parse::FrameError;
+        let fluent =
+            corpus::file_bytes("fluent-bit-msgpack", "tests/internal/data/mp/apache_10k.mp");
+        let (values, _) = rmpv_reads(&fluent[..4096]);
+        assert!(
+            values.len() > 4,
+            "4 KiB of Fluent Bit holds {} records",
+            values.len()
+        );
+        let plan = FramingPlan::new(FramingConfig::Stream(conf(PACK, MB))).unwrap();
+        let now = std::time::Instant::now();
+        let bad = [values[1], values[2], values[3], &[0xc1]].concat();
+        let offset: usize = values[..4].iter().map(|v| v.len()).sum();
+        for each in [false, true] {
+            let mut state = FrameState::default();
+            let mut got: Vec<Vec<u8>> = Vec::new();
+            let mut frame = |input: &[u8], got: &mut Vec<Vec<u8>>| {
+                if each {
+                    plan.frame_each(input, &mut state, now, |f| got.push(f.bytes.to_vec()))
+                } else {
+                    let mut out = Vec::new();
+                    let result = plan.frame(input, &mut state, now, &mut out);
+                    got.extend(out.iter().map(|f| f.bytes.to_vec()));
+                    result
+                }
+            };
+            frame(values[0], &mut got).unwrap();
+            let failed = frame(&bad, &mut got);
+            assert!(
+                matches!(failed, Err(FrameError::Malformed { offset: at, .. }) if at == offset),
+                "each {each}: {failed:?}, want offset {offset}"
+            );
+            assert_eq!(got, values[..4], "each {each}");
         }
     }
 

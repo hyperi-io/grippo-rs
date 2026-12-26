@@ -15,7 +15,8 @@
 //! at a time.
 
 const ONES: u64 = 0x0101_0101_0101_0101;
-const TOPS: u64 = 0x8080_8080_8080_8080;
+/// The top bit of each lane, which a byte past ASCII has set.
+pub const TOPS: u64 = 0x8080_8080_8080_8080;
 
 /// A set top bit for the first byte of `word` that is 0x20 or less. A byte
 /// after it may be set when it isn't, because the borrow runs up the word.
@@ -28,12 +29,20 @@ pub const fn low(word: u64) -> u64 {
     word.wrapping_sub(0x21 * ONES) & !word & TOPS
 }
 
+/// A set top bit for each byte of `word` under `n`, 1 to 128. Every lane is exact, because the sum
+/// is of seven bits a lane and never carries.
+#[inline]
+#[must_use]
+pub const fn below(word: u64, n: u8) -> u64 {
+    !(((word & !TOPS) + (0x80 - n as u64) * ONES) | word) & TOPS
+}
+
 /// A set top bit for the first byte of `word` equal to `byte`, with the
 /// same caveat as [`low`] for the bytes after it.
-#[cfg(test)]
+#[inline]
 #[must_use]
-pub fn equal(word: u64, byte: u8) -> u64 {
-    let diff = word ^ (u64::from(byte) * ONES);
+pub const fn equal(word: u64, byte: u8) -> u64 {
+    let diff = word ^ (byte as u64 * ONES);
     diff.wrapping_sub(ONES) & !diff & TOPS
 }
 

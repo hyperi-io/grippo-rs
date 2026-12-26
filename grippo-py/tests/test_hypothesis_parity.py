@@ -9,15 +9,31 @@
 """Generated texts and records, the binding against an independent answer.
 
 A literal set is read against a plain loop, a literal pattern against `re`, a
-lowered CEL filter against the cel-rust fallback, and the scrub entry points
-against each other.
+lowered CEL filter against the cel-rust fallback, the same filter on a parsed
+record against its JSON, and the scrub entry points against each other.
 """
 
+import datetime
+import enum
+import itertools
 import json
+import math
 import re
 import string
+import types
+from collections import ChainMap, OrderedDict, defaultdict
+from collections.abc import Mapping
+from typing import Any
 
-from grippo import Field, LiteralSet, Program, ProgramSet, Scrubber, StrMatcher
+from grippo import (
+    Field,
+    LiteralSet,
+    Program,
+    ProgramSet,
+    Scrubber,
+    StrMatcher,
+    ValueProgram,
+)
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -200,3 +216,200 @@ def test_a_program_set_matches_what_each_program_does(
         at for at, text in enumerate(texts) if Program.compile(text).matches(body)
     ]
     assert chosen.matching(body) == expected
+
+
+class Level(enum.IntEnum):
+    LOW = 1
+
+
+class Word(enum.StrEnum):
+    A = "a"
+
+
+# The values a parsed record holds that JSON rewrites, rounds or has no form for.
+ODD_VALUES: list[Any] = [
+    None,
+    True,
+    False,
+    0,
+    1,
+    -1,
+    500,
+    2**53 + 1,
+    2**63 - 1,
+    2**63,
+    -(2**63),
+    -(2**63) - 1,
+    2**64 - 1,
+    2**64,
+    2**70,
+    -(2**70),
+    10**400,
+    Level.LOW,
+    0.0,
+    -0.0,
+    1.0,
+    0.1,
+    2.0**53,
+    2.0**63,
+    1e300,
+    5e-324,
+    math.inf,
+    -math.inf,
+    math.nan,
+    "",
+    "a",
+    "ab",
+    "nan",
+    "inf",
+    "12",
+    "\u00e9\u20ac",
+    'q"\\',
+    "\ud800",
+    "a\udfff",
+    "\ufffd",
+    "x" * 70,
+    Word.A,
+    b"a",
+    datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+    {1, 2},
+    object(),
+]
+KEYS = st.sampled_from(["a", "b", "a.b", "k", "\ufffd", "\ud800"])
+
+
+def mappings(values: st.SearchStrategy[Any]) -> st.SearchStrategy[Any]:
+    """Return each kind of mapping over `values`."""
+    plain = st.dictionaries(KEYS, values, max_size=4)
+    return st.one_of(
+        plain,
+        plain,
+        plain.map(OrderedDict),
+        plain.map(types.MappingProxyType),
+        plain.map(lambda d: defaultdict(lambda: "made", d)),
+        st.tuples(plain, plain).map(lambda pair: ChainMap(*pair)),
+    )
+
+
+VALUES = st.recursive(
+    st.one_of(st.sampled_from(ODD_VALUES), st.integers(), st.floats()),
+    lambda held: st.one_of(
+        st.lists(held, max_size=3),
+        st.lists(held, max_size=3).map(tuple),
+        mappings(held),
+    ),
+    max_leaves=8,
+)
+
+
+def written(value: Any) -> str:
+    """Return the JSON a program reads a parsed value as."""
+    if isinstance(value, str):
+        return json.dumps(re.sub("[\ud800-\udfff]", "\ufffd", str(value)))
+    if isinstance(value, float) and not math.isfinite(value):
+        return json.dumps(str(float(value)))
+    if value is None or isinstance(value, bool | int | float):
+        return json.dumps(value)
+    if isinstance(value, Mapping):
+        members = (f"{written(key)}:{written(value[key])}" for key in value)
+        return "{" + ",".join(members) + "}"
+    if isinstance(value, list | tuple):
+        return "[" + ",".join(map(written, value)) + "]"
+    return "{}"
+
+
+PATHS = [
+    "a",
+    "b",
+    "k",
+    "a.b",
+    "a.b.k",
+    "b.a.b",
+    'a["a.b"]',
+    'k["\ufffd"]',
+    'b["\ufffd"].k',
+]
+CHECKS = [
+    "{} == 1",
+    "{} != 1",
+    "{} >= 500",
+    "{} < 0.5",
+    "{} == 9007199254740993",
+    "{} == 9223372036854775808u",
+    "{} > 1180591620717411303424.0",
+    "{} == true",
+    "{} == null",
+    '{} == "a"',
+    '{} != "\ufffd"',
+    '{} > "a"',
+    '{} in ["a", "nan", "12"]',
+    "{} in [1, 2, 500]",
+    '{}.startsWith("a")',
+    '{}.endsWith("b")',
+    '{}.contains("n")',
+    '{}.matches("^[a-z]+$")',
+    "size({}) == 1",
+    "size({}) > 1",
+    "int({}) == 12",
+]
+CHECK = st.one_of(
+    st.builds(str.format, st.sampled_from(CHECKS), st.sampled_from(PATHS)),
+    # `has()` takes a path of names alone.
+    st.sampled_from([f"has({path})" for path in PATHS if "[" not in path]),
+)
+TEXT = st.recursive(
+    CHECK,
+    lambda held: st.one_of(
+        st.builds("({}) && ({})".format, held, held),
+        st.builds("({}) || ({})".format, held, held),
+        st.builds("!({})".format, held),
+    ),
+    max_leaves=5,
+)
+OPTIONS = st.sampled_from(
+    [
+        {"dotted_root_keys": dotted, "missing_parent_false": parent}
+        for dotted, parent in itertools.product((False, True), repeat=2)
+    ]
+)
+
+
+def answer(call: Any, record: Any) -> tuple[type, str]:
+    """Return the type and text of what `call` gives or raises, `-0.0` and `1.0` kept apart."""
+    try:
+        got = call(record)
+    except ValueError as error:
+        got = error
+    return type(got), repr(got)
+
+
+@given(
+    record=mappings(VALUES),
+    texts=st.lists(TEXT, min_size=1, max_size=12),
+    options=OPTIONS,
+)
+@settings(max_examples=2_000, deadline=None)
+def test_a_parsed_record_answers_as_its_json_does(
+    record: Any, texts: list[str], options: dict[str, bool]
+) -> None:
+    options = {"allow_regex": True, "root_presence": True, **options}
+    body = written(record)
+    for text in texts:
+        program = Program.compile(text, **options)
+        assert answer(program.eval, record) == answer(program.eval, body), text
+        assert program.matches(record) is program.matches(body), text
+    held = ProgramSet.compile(texts, **options)
+    assert held.outcomes(record) == held.outcomes(body)
+    assert held.matching(record) == held.matching(body)
+    assert held.first(record) == held.first(body)
+
+
+@given(record=mappings(VALUES), path=st.sampled_from(PATHS), options=OPTIONS)
+@settings(max_examples=2_000, deadline=None)
+def test_a_value_of_a_parsed_record_is_its_jsons(
+    record: Any, path: str, options: dict[str, bool]
+) -> None:
+    body = written(record)
+    for text in (path, f"{path} + 1", f'{path} == 1 ? {path} : "n"', f"{path} + a"):
+        program = ValueProgram.compile(text, root_presence=True, **options)
+        assert answer(program.eval, record) == answer(program.eval, body), text

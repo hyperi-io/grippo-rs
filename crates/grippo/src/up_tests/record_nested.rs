@@ -133,7 +133,10 @@ fn a_lookup_into_a_torn_json_layer_is_malformed() {
     let ok = r#"{"a":"x","b":1}"#;
     assert_eq!(read(ok, false), Ok("x".to_owned()));
     assert_eq!(read(ok, true), Ok("x".to_owned()));
-    for cut in [r#"{"a":"x","#, r#"{"a":"x"} tail"#, r#"{"a":"x""#] {
+    assert_eq!(read("[1]", false), Err(Miss::WrongParentType));
+    // A form feed isn't JSON's white space, so this is text and no layer.
+    assert_eq!(read("\u{c}{\"a\":1}", false), Err(Miss::WrongParentType));
+    for cut in [r#"{"a":"x","#, r#"{"a":"x"} tail"#, r#"{"a":"x""#, "[1, 2"] {
         assert_eq!(read(cut, false), Err(Miss::Malformed), "{cut}");
         assert_eq!(read(cut, true), Err(Miss::Malformed), "{cut}");
     }
@@ -289,7 +292,15 @@ fn a_torn_first_layer_reads_nothing_through_open_or_over() {
         assert_eq!(over(ok, checked), Ok("a".to_owned()));
         assert_eq!(walk(ok, checked), Ok(()));
     }
-    for torn in [r#"{"id":"a","#, r#"{"id":"a""#, r#"{"id":"a"} tail"#] {
+    let form_feed = "\u{c}{\"id\":\"a\"";
+    assert_eq!(open(form_feed, false), Err(Miss::Malformed));
+    for torn in [
+        r#"{"id":"a","#,
+        r#"{"id":"a""#,
+        r#"{"id":"a"} tail"#,
+        "[1, 2",
+        "[1] tail",
+    ] {
         for checked in [false, true] {
             assert_eq!(open(torn, checked), Err(Miss::Malformed), "open {torn}");
             assert_eq!(over(torn, checked), Err(Miss::Malformed), "over {torn}");
@@ -698,7 +709,9 @@ mod escapes {
     use super::stock;
     use crate::Value;
     use crate::format::csv::{Csv, CsvConfig};
+    use crate::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Tier};
     use crate::record::{LayerCache, LayerPlan, Miss, Record};
+    use crate::strmatch::Signature;
 
     /// `value` written at `path` of `record`, read through `chain`: the
     /// record after, or why it was refused.
@@ -725,6 +738,137 @@ mod escapes {
         written.map(|()| out.split_off(4))
     }
 
+    /// Reads `{"x":"a","y":"b"}` as the JSON field `doc` and its `b` again as `alias`.
+    struct Alias(Signature);
+
+    impl Parser for Alias {
+        fn name(&self) -> &'static str {
+            "alias"
+        }
+        fn tier(&self) -> Tier {
+            Tier::Byte
+        }
+        fn signature(&self) -> &Signature {
+            &self.0
+        }
+        fn parse<'a>(
+            &self,
+            input: &'a [u8],
+            out: &mut dyn FieldSink<'a>,
+        ) -> Result<Parsed, ParseError> {
+            out.field("doc", FieldValue::borrowed(input, Hint::Json));
+            let b = input.len() - 3..input.len() - 2;
+            out.field("alias", FieldValue::borrowed(&input[b], Hint::Text));
+            Ok(Parsed::Done)
+        }
+    }
+
+    /// A field lent bytes from inside a JSON field is written beside an edit of that field.
+    #[test]
+    fn a_field_inside_an_edited_json_field_is_written_too() {
+        let mut parsers = stock();
+        let signature = Signature::builder().anchored(["{"]).build().unwrap();
+        parsers.register(Arc::new(Alias(signature))).unwrap();
+        let layers = LayerPlan::from_chain("alias", &parsers).unwrap();
+        let cache = LayerCache::new();
+        let layered = layers.open(br#"{"x":"a","y":"b"}"#, &cache).unwrap();
+        for (first, alias, want) in [
+            ("z", "b", Some(r#"{"x":"z","y":"b"}"#)),
+            ("long \"z\"", "b", Some(r#"{"x":"long \"z\"","y":"b"}"#)),
+            // The field as edited holds `b` there, so the two edits disagree.
+            ("z", "c", None),
+        ] {
+            let edits = [
+                (layered.find(&["doc", "x"]).unwrap(), first),
+                (layered.find(&["alias"]).unwrap(), alias),
+            ];
+            let mut out = Vec::new();
+            let wrote = layered.splice(&edits, &mut out);
+            assert_eq!(wrote.is_ok(), want.is_some(), "{first} {alias}: {wrote:?}");
+            assert_eq!(String::from_utf8(out).unwrap(), want.unwrap_or_default());
+        }
+    }
+
+    /// An edit that another would undo is refused, and a layer read from JSON
+    /// a field holds goes back as that JSON.
+    #[test]
+    fn a_write_back_keeps_every_edit_or_refuses_them() {
+        use crate::record::Walk;
+        // Chain, record, the text of each value edited, and the record after.
+        type Case<'c> = (&'c str, &'c str, &'c [&'c str], Option<&'c str>);
+
+        let mut parsers = stock();
+        let signature = Signature::builder().anchored(["{"]).build().unwrap();
+        parsers.register(Arc::new(Alias(signature))).unwrap();
+        let deep = r#"ndjson > field("d"):ndjson > field("in"):ndjson"#;
+        let two = r#"{"d":"{\"in\":\"{\\\"x\\\":1}\",\"y\":\"q\"}"}"#;
+        let member = r#"alias > field("doc.x"):ndjson"#;
+        let list = r#"kv > field("x"):ndjson"#;
+        let cases: &[Case<'_>] = &[
+            (
+                deep,
+                two,
+                &["q"],
+                Some(r#"{"d":"{\"in\":\"{\\\"x\\\":1}\",\"y\":\"M\"}"}"#),
+            ),
+            (deep, two, &["whole"], Some(r#"{"d":"M"}"#)),
+            (deep, two, &["whole", "q"], None),
+            (deep, two, &["1", "whole"], None),
+            (deep, two, &["whole", "whole"], None),
+            (
+                member,
+                r#"{"x":{"k":"a"},"y":"b"}"#,
+                &["a"],
+                Some(r#"{"x":{"k":"M"},"y":"b"}"#),
+            ),
+            (
+                member,
+                r#"{"x":"{\"k\":\"a\"}","y":"b"}"#,
+                &["a"],
+                Some(r#"{"x":"{\"k\":\"M\"}","y":"b"}"#),
+            ),
+            (list, "x=a x=b", &["whole"], Some("x=M x=M")),
+            // The second of two values that are written alike is the one replaced.
+            (
+                "kv",
+                r#"a="x\"y" b="x\"y""#,
+                &["x\"y"],
+                Some(r#"a="x\"y" b=M"#),
+            ),
+            // The list's JSON is no value of the record, so no edit in it lands.
+            (list, "x=a x=b", &["a"], None),
+        ];
+        for (chain, record, values, want) in cases {
+            let layers = LayerPlan::from_chain(chain, &parsers).unwrap();
+            let cache = LayerCache::new();
+            let layered = layers.open(record.as_bytes(), &cache).unwrap();
+            let mut nodes = Vec::new();
+            layered
+                .walk(|n| {
+                    let first = nodes.is_empty();
+                    let text = layered.text(n.at).unwrap_or_default().into_owned();
+                    nodes.push((if first { "whole".to_owned() } else { text }, n.at));
+                })
+                .unwrap();
+            let edits: Vec<_> = values
+                .iter()
+                .map(|v| (nodes.iter().rfind(|(text, _)| text == v).unwrap().1, "M"))
+                .collect();
+            let mut out = Vec::new();
+            let wrote = layered.splice(&edits, &mut out);
+            assert_eq!(wrote.is_ok(), want.is_some(), "{chain} {values:?}");
+            assert_eq!(String::from_utf8(out).unwrap(), want.unwrap_or_default());
+        }
+
+        // A layer of another record names nothing in one where it didn't open.
+        let layers = LayerPlan::from_chain(deep, &parsers).unwrap();
+        let caches = [LayerCache::new(), LayerCache::new()];
+        let opened = layers.open(two.as_bytes(), &caches[0]).unwrap();
+        let closed = layers.open(br#"{"d":"text"}"#, &caches[1]).unwrap();
+        let foreign = opened.find(&["d"]).unwrap();
+        assert!(closed.splice(&[(foreign, "M")], &mut Vec::new()).is_err());
+    }
+
     /// The string at `path` of `record`, read through `chain`.
     fn read(chain: &str, record: &[u8], path: &[&str]) -> String {
         let mut parsers = stock();
@@ -741,6 +885,20 @@ mod escapes {
         match value {
             Ok(Value::Str(text)) => text.into_owned(),
             other => panic!("{chain} {path:?}: {other:?}"),
+        }
+    }
+
+    /// Columns that hold the same escaped text are told apart, so the one named changes.
+    #[test]
+    fn a_csv_column_is_written_where_it_was_read() {
+        let row = r#""a""b","a""b","a""b""#;
+        for (column, want) in [
+            ("a", r#"z,"a""b","a""b""#),
+            ("b", r#""a""b",z,"a""b""#),
+            ("c", r#""a""b","a""b",z"#),
+        ] {
+            let out = write("csv", row, &[column], "z").unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), want, "{column}");
         }
     }
 
@@ -795,6 +953,13 @@ mod escapes {
             (
                 cef,
                 "CEF:0|v|p|1|id|n|5|a=1 b=old c=2",
+                &["ev", "b"],
+                "ends ",
+                true,
+            ),
+            (
+                cef,
+                "CEF:0|v|p|1|id|n|5|b=old",
                 &["ev", "b"],
                 "ends ",
                 false,
@@ -2062,6 +2227,44 @@ fn a_place_is_its_position_not_its_value() {
     assert_ne!(root, json);
     assert!(fields.same_place(root, json) && fields.same_place(json, root));
     assert!(!fields.same_place(root, inner));
+
+    // A number past a double's range is a place too, whatever is beside it.
+    let mut wide = Fields::new();
+    wide.field("n", FieldValue::borrowed(b" 1e999\n", Hint::Json));
+    let (wide, mut root) = (&wide, None);
+    wide.walk(|n| root = Some(n.at)).unwrap();
+    assert!(wide.same_place(root.unwrap(), wide.find(&["n"]).unwrap()));
+}
+
+/// A lookup from a parent the walk gave goes on into the layer below it, as
+/// one lookup of the whole path does.
+#[cfg(feature = "format-ndjson")]
+#[test]
+fn a_walked_parent_reads_into_the_layer_below_it() {
+    use crate::record::{Json, LayerCache, Miss, Record, Walk};
+
+    let chain = r#"ndjson > field("a.b"):ndjson > field("c.d"):ndjson"#;
+    let layers = LayerPlan::from_chain(chain, &stock()).unwrap();
+    let record = br#"{"a":{"b":"{\"c\":{\"d\":\"{\\\"e\\\":7}\"}}"},"a":{"b":"{}"}}"#;
+    let cache = LayerCache::new();
+    let layered = layers.over(Json::new(record), &cache);
+    let path = ["a", "b", "c", "d", "e"];
+    let whole = layered.find(&path).and_then(|at| layered.text(at));
+    assert_eq!(whole.as_deref(), Ok("7"));
+    let mut nodes = Vec::new();
+    layered.walk(|n| nodes.push((n.key, n.at))).unwrap();
+    for (split, key) in path.iter().enumerate().take(4) {
+        let mut under = nodes.iter().filter(|(k, _)| k.as_deref() == Some(*key));
+        let (_, at) = under.next().unwrap();
+        let below = layered.find_below(*at, &path[split + 1..]);
+        let text = below.and_then(|at| layered.text(at));
+        assert_eq!(text, whole, "from {key}");
+        // The second `a` isn't the value a lookup names, so no layer is below it.
+        if let Some((_, at)) = under.next() {
+            let below = layered.find_below(*at, &path[split + 1..]);
+            assert_eq!(below.err(), Some(Miss::WrongParentType), "from {key}");
+        }
+    }
 }
 
 #[cfg(all(feature = "xml", feature = "scrub"))]
@@ -3734,12 +3937,44 @@ mod key_names {
     /// gitleaks' `aws-access-token` true positive with its last letter changed.
     const KEY2: &str = "AKIALALEMEL33243OLIZ"; // nosemgrep gitleaks:allow
 
+    /// How many masks `out` holds where it is what `doc` fails closed as: lists
+    /// and objects of the same sizes, and every name and value masked.
+    fn stands_in(doc: &serde_json::Value, out: &serde_json::Value, mask: &str) -> Option<u32> {
+        use serde_json::Value;
+        // Each list's and object's size, the names and values, and whether all are masks.
+        let read = |v: &Value| {
+            let (mut todo, mut sizes, mut held, mut only) = (vec![v], Vec::new(), 0, true);
+            while let Some(v) = todo.pop() {
+                match v {
+                    Value::Array(items) => {
+                        sizes.push((true, items.len()));
+                        todo.extend(items);
+                    }
+                    Value::Object(map) => {
+                        sizes.push((false, map.len()));
+                        held += u32::try_from(map.len()).unwrap();
+                        only &= map.keys().all(|k| k.starts_with(mask));
+                        todo.extend(map.values());
+                    }
+                    v => {
+                        held += 1;
+                        only &= v == mask;
+                    }
+                }
+            }
+            // The masks sort apart from the names they stand for.
+            sizes.sort_unstable();
+            (sizes, held, only)
+        };
+        let ((was, ..), (sizes, held, only)) = (read(doc), read(out));
+        (out.is_object() && was == sizes && only).then_some(held)
+    }
+
     /// Every corpus JSON object as a `serde_json::Value`, given one key
     /// holding a secret, two, or one beside a key that is the mask, at its
     /// top or one object down. One is renamed and every other key stays.
-    /// Two can't both become the mask, so the whole value fails closed, the
-    /// mask alone and counted once, in place and as a copy alike. Under
-    /// observe each is left alone.
+    /// Two can't both become the mask, so the whole value fails closed, in
+    /// place and as a copy alike. Under observe each is left alone.
     #[test]
     fn two_keys_one_mask_fail_the_value_closed() {
         use serde_json::Value;
@@ -3779,7 +4014,6 @@ mod key_names {
                 report.entries().count(),
             )
         };
-        let closed = Value::String(mask.clone());
         let mut wrong: BTreeMap<String, usize> = BTreeMap::new();
         let mut fault = |what: &str| *wrong.entry(what.to_owned()).or_default() += 1;
         let mut ran = 0_usize;
@@ -3812,8 +4046,9 @@ mod key_names {
                     ("top", doc.clone()),
                     ("nested", format!("{{\"event\":{doc}}}")),
                 ] {
-                    let (_, out, copy, alike, malformed, rows) = scrub(&s, &doc);
-                    if out != closed || copy != closed || !alike || malformed != 1 || rows != 1 {
+                    let (was, out, copy, alike, malformed, rows) = scrub(&s, &doc);
+                    let closed = stands_in(&was, &out, &mask).filter(|_| copy == out);
+                    if closed != Some(malformed) || !alike || rows != 1 {
                         fault(&format!("{how} at the {depth} didn't fail closed"));
                     }
                     let (doc, out, copy, _, _, _) = scrub(&observe, &doc);
@@ -3845,7 +4080,6 @@ mod key_names {
                 .and_then(|m| m.keys().next().cloned())
                 .unwrap()
         };
-        let closed = Value::String(mask.clone());
         let mut scrub = |value: &mut Value| {
             report.clear();
             s.scrub_value_with(value, &mut scratch, &mut report);
@@ -3876,8 +4110,10 @@ mod key_names {
                     ));
                 }
             }
-            let mut out: Value = serde_json::from_str(&beside).unwrap();
-            if scrub(&mut out) != 1 || out != closed {
+            let doc: Value = serde_json::from_str(&beside).unwrap();
+            let mut out = doc.clone();
+            let malformed = scrub(&mut out);
+            if stands_in(&doc, &out, &mask) != Some(malformed) {
                 fault("a secret key beside the mask didn't fail closed");
             }
         });
@@ -4139,8 +4375,8 @@ mod key_names {
 
     /// Every corpus JSON object and Windows event given two names that the
     /// email check writes alike. Read as one, either would hide the other, so
-    /// raw JSON fails closed, masked token by token, a `serde_json::Value`
-    /// becomes the mask, counted once, and the keyed event fails closed.
+    /// raw JSON and a `serde_json::Value` fail closed as an object, and
+    /// the keyed event fails.
     /// One address twice is two keys alike before, which stay so, and a
     /// hashed token keeps two addresses apart.
     #[test]
@@ -4156,7 +4392,7 @@ mod key_names {
             .unwrap();
         let rules = [Keyed::new("Event.EventData.Data", "Name")];
         let (mut scratch, mut report) = (s.scratch(), s.report());
-        let mask = serde_json::Value::String("[CREDENTIAL_FIELD_REDACTED]".to_owned());
+        let mask = "[CREDENTIAL_FIELD_REDACTED]";
         let mut wrong: BTreeMap<String, usize> = BTreeMap::new();
         let mut fault = |what: &str| *wrong.entry(what.to_owned()).or_default() += 1;
         let held = |out: &[u8]| holds(out, ADDRESS) || holds(out, ADDRESS2);
@@ -4172,11 +4408,13 @@ mod key_names {
             if !closed || out.is_none_or(|out| held(&out)) {
                 fault("raw json didn't fail closed");
             }
-            let mut value: serde_json::Value = serde_json::from_str(&doc).unwrap();
+            let was: serde_json::Value = serde_json::from_str(&doc).unwrap();
+            let mut value = was.clone();
             report.clear();
             s.scrub_value_with(&mut value, &mut scratch, &mut report);
-            if value != mask || report.count(FIELD_RULE, FindKind::Malformed) != 1 {
-                fault("a serde value didn't fail closed once");
+            let malformed = report.count(FIELD_RULE, FindKind::Malformed);
+            if stands_in(&was, &value, mask) != Some(malformed) {
+                fault("a serde value didn't fail closed as an object");
             }
             let mut value: serde_json::Value = serde_json::from_str(&doc).unwrap();
             hashed.scrub_value_with(&mut value, &mut scratch, &mut report);

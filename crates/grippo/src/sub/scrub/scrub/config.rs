@@ -38,7 +38,7 @@ pub struct RuleConfig {
     pub(crate) _min_version: IgnoredAny,
 }
 
-/// The PII checks a config turns on beside the default ones.
+/// The personal data checks a config turns on beside or in place of the default ones.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -48,12 +48,69 @@ pub struct PiiConfig {
     /// [`super::ScrubRulesBuilder::regions`] takes them. An unknown one fails
     /// the build.
     pub regions: Vec<String>,
+    /// Checks for [`RuleConfig::add_check`]: `[[pii.add]]` in TOML.
+    pub add: Vec<NumberCheck>,
+    /// Checks for [`RuleConfig::replace_check`]: `[[pii.replace]]` in TOML.
+    pub replace: Vec<NumberCheck>,
 }
 
 impl PiiConfig {
-    const fn is_empty(&self) -> bool {
-        self.regions.is_empty()
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
+}
+
+/// A personal data check over a number's digits, in any script, as data.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub struct NumberCheck {
+    /// `staff-number` writes `[STAFF_NUMBER_REDACTED]`.
+    pub id: String,
+    /// How many digits it has, each from 1 to 19: `[8, 9]` for 8 or 9.
+    pub digits: Vec<usize>,
+    /// How many digits one separator may follow: `[3, 6]` for `123 456 782`.
+    pub gaps: Vec<usize>,
+    /// Any of a blank (which is any space separator), a tab, `-` (any dash),
+    /// `.` and `_`. A blank when empty.
+    pub separators: String,
+    /// One of these sits in the 30 characters before the number or in its
+    /// key, whole or in the plural, in any case. ASCII letters and blanks,
+    /// 26 characters at most.
+    pub words: Vec<String>,
+    /// The check digit. A check with none needs `words`.
+    pub check: CheckDigit,
+}
+
+/// How a [`NumberCheck`] tells its numbers from other digits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(unpredictable_function_pointer_comparisons, reason = "no scrub asks")]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[non_exhaustive]
+pub enum CheckDigit {
+    /// By the words near them alone.
+    #[default]
+    None,
+    /// The Luhn check digit cards have.
+    Luhn,
+    /// The digits, each times its weight, sum to `remainder` modulo `modulus`.
+    Weighted {
+        /// One for each digit of the longest number, the check digit included.
+        weights: Vec<u32>,
+        /// What the sum is divided by.
+        modulus: u32,
+        /// What it leaves, 0 when not set.
+        #[serde(default)]
+        remainder: u32,
+    },
+    /// ISO 7064 mod 97-10: the whole number is 1 modulo 97.
+    Mod97,
+    /// A function over the digits, each 0 to 9, run on every number of that
+    /// many. A config file can't hold one.
+    #[serde(skip)]
+    Own(fn(&[u8]) -> bool),
 }
 
 /// One rule.
@@ -200,6 +257,54 @@ impl RuleConfig {
             }
         }
         Ok(config)
+    }
+
+    /// Add a rule of your own.
+    ///
+    /// # Errors
+    ///
+    /// [`ScrubError::Taken`] when a rule or a check has its id.
+    pub fn add_rule(&mut self, rule: RuleSpec) -> Result<(), ScrubError> {
+        if super::known_rules(self).any(|known| known.id == rule.id) {
+            return Err(ScrubError::Taken(rule.id));
+        }
+        self.rules.push(rule);
+        Ok(())
+    }
+
+    /// Put a rule in the place of the one with its id.
+    ///
+    /// # Errors
+    ///
+    /// [`ScrubError::Missing`] when no rule has its id.
+    pub fn replace_rule(&mut self, rule: RuleSpec) -> Result<(), ScrubError> {
+        let held = self.rules.iter_mut().find(|held| held.id == rule.id);
+        let held = held.ok_or_else(|| ScrubError::Missing(rule.id.clone()))?;
+        *held = rule;
+        Ok(())
+    }
+
+    /// Add a personal data check of your own, run after those there are.
+    ///
+    /// # Errors
+    ///
+    /// [`ScrubError::Taken`] when a rule or a check has its id, or [`ScrubError::Check`].
+    pub fn add_check(&mut self, check: NumberCheck) -> Result<(), ScrubError> {
+        self.pii.add.push(check);
+        let table = super::pii::table(self).map(drop);
+        table.inspect_err(|_| drop(self.pii.add.pop()))
+    }
+
+    /// Put a personal data check in the place of the one with its id: a
+    /// default one, a region's or your own. It runs whatever the regions.
+    ///
+    /// # Errors
+    ///
+    /// [`ScrubError::Missing`] when no check has its id, or [`ScrubError::Check`].
+    pub fn replace_check(&mut self, check: NumberCheck) -> Result<(), ScrubError> {
+        self.pii.replace.push(check);
+        let table = super::pii::table(self).map(drop);
+        table.inspect_err(|_| drop(self.pii.replace.pop()))
     }
 
     /// The [`BUNDLED`] config, to build rules with options of your own.

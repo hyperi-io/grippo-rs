@@ -1,6 +1,0 @@
-# source: crates/grippo/examples/instr_logfmt.rs
-subject	baseline	value	unit	measure
-grippo Kv::logfmt		2,300.8	instructions	Instructions
-grippo's default Kv, which reads each pair where it sits		1,683.8	instructions	Instructions
-a hand-written split, a line		2,051.0	instructions	Instructions
-a hand-written split, a line split naming each field to a sink, escapes undone		3,006.9	instructions	Instructions

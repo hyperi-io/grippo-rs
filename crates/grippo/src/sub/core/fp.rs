@@ -12,7 +12,7 @@
 //! our reference mix, about that many aren't the thing it names. Higher is
 //! worse. It belongs to the check and was fixed when it was counted, so it
 //! isn't a confidence in one match, and your data will differ from ours.
-//! `docs/false-positives.md` has the mixes the counts use, the four ways a
+//! `docs/false-positives.md` has the mixes the counts use, the three ways a
 //! figure is found and the four things a check relies on.
 //!
 //! ```
@@ -37,7 +37,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub enum Method {
     /// Counted over a corpus whose values carry a label for what they are.
     Labelled,
-    /// Counted over a corpus by a person reviewing a sample of the finds.
+    /// Counted over a corpus by a person reviewing a sample of the finds. No
+    /// bundled figure is found this way.
     Reviewed,
     /// Worked out from the check's own arithmetic, such as a checksum's
     /// chance of passing a wrong number.
@@ -170,9 +171,9 @@ pub struct FpEstimate {
     pub wrong: u32,
     /// What was counted, as above.
     pub counted: u32,
-    /// The corpus it was counted on, as `t1+t2@9f3a2c1e`: the tiers and the
-    /// first 8 hex of the manifest's sha256. Empty for a worked or judged
-    /// figure.
+    /// The corpus it was counted on: its tiers, as `t1` or `t1+t2`, an `@` and
+    /// the 64 hex digits of a sha256 over its files. Empty for a worked or
+    /// judged figure.
     pub corpus: &'static str,
     /// The date of the count, as `2026-12-06`.
     pub date: &'static str,
@@ -220,7 +221,7 @@ impl FpEstimate {
     }
 }
 
-/// The threshold no estimate is over: every estimate is 100 or less.
+/// The threshold no estimate in the table is over: every one is 100 or less.
 pub const NO_THRESHOLD: u8 = 100;
 
 /// The one line `explain` and the docs print: `fp 8 (worked, checksum +
@@ -242,7 +243,6 @@ impl fmt::Display for FpEstimate {
     }
 }
 
-/// `n` with a comma between each three digits.
 fn grouped(n: u32) -> String {
     let digits = n.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -255,7 +255,6 @@ fn grouped(n: u32) -> String {
     out
 }
 
-/// The months a date is written with.
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -279,16 +278,15 @@ fn long_date(date: &str) -> String {
 /// The hash a row keeps of the definition it was counted on, the row's
 /// identity key.
 ///
-/// A definition is a field's regex, or a scrub rule's parts joined by a
-/// newline. The table writes it as 16 hex digits. It names what was counted
-/// and doesn't prove the figure fresh: each lane's recount test does that, by
-/// counting the committed corpus again and failing on any count that moved.
+/// A definition is a field's regex. The table writes it as 16 hex digits. It
+/// names what was counted and doesn't prove the figure fresh: each lane's
+/// recount test does that, by counting the committed corpus again and failing
+/// on any count that moved.
 #[must_use]
 pub const fn definition_hash(text: &str) -> u64 {
     xxhash_rust::const_xxh3::xxh3_64(text.as_bytes())
 }
 
-/// One row of the table.
 struct Row {
     name: &'static str,
     estimate: FpEstimate,
@@ -306,11 +304,7 @@ struct Table {
 }
 
 /// Each lane's table, in the order `all` gives them: one writer a file.
-const FILES: [&str; 3] = [
-    include_str!("fp/field.tsv"),
-    include_str!("fp/parser.tsv"),
-    include_str!("fp/scrub.tsv"),
-];
+const FILES: [&str; 2] = [include_str!("fp/field.tsv"), include_str!("fp/parser.tsv")];
 
 /// How many times a check's estimate has been read, so a test can show the
 /// match path reads none.
@@ -360,7 +354,6 @@ fn row(line: &'static str) -> Option<Row> {
     })
 }
 
-/// The row of `name` of the kind `kind`, counted as one lookup.
 fn find(kind: &str, name: &str) -> Option<&'static Row> {
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let table = &*TABLE;
@@ -371,9 +364,9 @@ fn find(kind: &str, name: &str) -> Option<&'static Row> {
 /// The estimate of the check `name`.
 ///
 /// A name is a kind, a dot and the check: a field scanner as `field.IPV4`, a
-/// stock parser as `parser.syslog`, what `auto` picks as `auto.syslog`, or a
-/// scrub rule as `scrub.credit-card`. `None` means not estimated: a pattern or a
-/// rule of the caller's, or a parser built from settings.
+/// stock parser as `parser.syslog`, or what `auto` picks as `auto.syslog`. `None`
+/// means not estimated: a pattern of the caller's, a parser built from settings,
+/// or a scrub rule.
 #[must_use]
 pub fn of(name: &str) -> Option<FpEstimate> {
     let (kind, name) = name.split_once('.')?;
@@ -387,8 +380,8 @@ pub fn of_in(kind: &str, name: &str) -> Option<FpEstimate> {
     find(kind, name).map(|r| r.estimate)
 }
 
-/// Every check the table holds with its estimate, fields then parsers then
-/// scrub rules, each in file order, for the docs.
+/// Every check the table holds with its estimate, fields then parsers, each in
+/// file order, for the docs.
 pub fn all() -> impl Iterator<Item = (&'static str, FpEstimate)> {
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     TABLE.rows.iter().map(|r| (r.name, r.estimate))

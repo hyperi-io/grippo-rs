@@ -1,29 +1,26 @@
 // Project:   grippo
 // File:      grippo-py/src/tables.rs
-// Purpose:   grippo's cost and false-positive tables, and its number readings
+// Purpose:   grippo's cost, false-positive and score tables, and its number readings
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! `grippo.cost`, `grippo.fp` and `grippo.number`: what a primitive costs, how
-//! often a check is wrong, and a number's text read as a value.
+//! `grippo.cost`, `grippo.fp`, `grippo.score` and `grippo.number`: what a
+//! primitive costs, how often a check is wrong, the score of the job it does, and
+//! a number's text read as a value.
 
-use std::borrow::Cow;
-
+use grippo::Value;
 use grippo::cost::{self, Cost as RustCost, Linear as RustLinear};
 use grippo::fp::{self, FpEstimate as RustFp};
-use grippo::number::{Number, NumberReading, number_from_hint};
-use grippo::{Hint, Value};
-use pyo3::exceptions::PyValueError;
-use pyo3::types::{
-    PyAnyMethods, PyBytes, PyBytesMethods, PyFloat, PyModule, PyModuleMethods, PyString, PyTuple,
-    PyTypeMethods,
-};
+use grippo::number::{Number, number_from_hint};
+use grippo::score::{self, Score as RustScore};
+use pyo3::types::{PyFloat, PyModule, PyModuleMethods, PyString, PyTuple};
 use pyo3::{
     Bound, IntoPyObject, PyAny, PyResult, Python, pyclass, pyfunction, pymethods, wrap_pyfunction,
 };
 
+use crate::arguments::{self, HINTS, READINGS, named, wrong_type};
 use crate::errors::guarded;
 use crate::fields::readable;
 
@@ -32,6 +29,16 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Linear>()?;
     m.add_class::<Cost>()?;
     m.add_class::<FpEstimate>()?;
+    m.add_class::<Score>()?;
+    m.add_function(wrap_pyfunction!(score_of, m)?)?;
+    m.add_function(wrap_pyfunction!(score_all, m)?)?;
+    m.add(
+        "SCORE_FLOOR",
+        Score {
+            inner: score::FLOOR,
+        },
+    )?;
+    m.add("SCORE_PASS", score::PASS)?;
     m.add_function(wrap_pyfunction!(cost_of, m)?)?;
     m.add_function(wrap_pyfunction!(cost_primitives, m)?)?;
     m.add_function(wrap_pyfunction!(fp_of, m)?)?;
@@ -244,7 +251,7 @@ fn fp_of_in(kind: &str, name: &str) -> Option<FpEstimate> {
     fp::of_in(kind, name).map(|inner| FpEstimate { inner })
 }
 
-/// Every check the table holds with its estimate, fields then parsers then scrub rules.
+/// Every check the table holds with its estimate, fields then parsers.
 #[pyfunction]
 #[pyo3(name = "fp_all")]
 fn fp_all() -> Vec<(&'static str, FpEstimate)> {
@@ -260,6 +267,69 @@ const fn fp_definition_hash(text: &str) -> u64 {
     fp::definition_hash(text)
 }
 
+/// Three marks from 0 to 10 for the job a primitive does, `None` for one not counted.
+#[pyclass(frozen, eq, module = "grippo.score")]
+#[derive(PartialEq)]
+pub struct Score {
+    pub(crate) inner: RustScore,
+}
+
+#[pymethods]
+impl Score {
+    /// How many public projects that match text do the job.
+    #[getter]
+    const fn common(&self) -> Option<u8> {
+        self.inner.common
+    }
+
+    /// How much less work it is than the fastest of what people use today.
+    #[getter]
+    const fn faster(&self) -> Option<u8> {
+        self.inner.faster
+    }
+
+    /// How few lines the job adds.
+    #[getter]
+    const fn small(&self) -> Option<u8> {
+        self.inner.small
+    }
+
+    /// The average of the marks that were counted, to the nearest whole mark.
+    #[getter]
+    fn overall(&self) -> Option<u8> {
+        self.inner.overall()
+    }
+
+    /// Whether each mark reaches `FLOOR`'s and the overall `PASS`, `None` where a
+    /// mark that isn't counted leaves it open.
+    #[getter]
+    fn passes(&self) -> Option<bool> {
+        self.inner.passes()
+    }
+
+    fn __str__(&self) -> String {
+        self.inner.to_string()
+    }
+
+    fn __repr__(&self) -> String {
+        format!("Score({:?})", self.inner.to_string())
+    }
+}
+
+/// The score of the job the reader `name` does, a module and a name as `field.IPV4`.
+#[pyfunction]
+fn score_of(name: &str) -> Option<Score> {
+    score::of(name).map(|inner| Score { inner })
+}
+
+/// Every job grippo does, with its readers and its score.
+#[pyfunction]
+fn score_all() -> Vec<(&'static str, Vec<&'static str>, Score)> {
+    score::all()
+        .map(|job| (job.name, job.readers.clone(), Score { inner: job.score }))
+        .collect()
+}
+
 /// `number` as the Python `int` or `float` it is.
 fn number_object<'py>(py: Python<'py>, number: Number) -> PyResult<Bound<'py, PyAny>> {
     Ok(match number {
@@ -268,16 +338,6 @@ fn number_object<'py>(py: Python<'py>, number: Number) -> PyResult<Bound<'py, Py
         Number::Float(f) => PyFloat::new(py, f).into_any(),
         _ => py.None().into_bound(py),
     })
-}
-
-fn reading_of(name: &str) -> PyResult<NumberReading> {
-    match name {
-        "exact" => Ok(NumberReading::Exact),
-        "cel" => Ok(NumberReading::Cel),
-        other => Err(PyValueError::new_err(format!(
-            "reading is exact or cel, not {other:?}"
-        ))),
-    }
 }
 
 /// `text` as an `int` or `float`, or `None` when it isn't a number in the form read.
@@ -291,7 +351,7 @@ fn number_read<'py>(
     reading: &str,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     guarded(|| {
-        let reading = reading_of(reading)?;
+        let reading = named(&READINGS, "reading", reading)?;
         reading
             .read(&readable(text)?)
             .map(|number| number_object(text.py(), number))
@@ -310,7 +370,7 @@ fn number_value<'py>(
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     guarded(|| {
         let py = text.py();
-        let reading = reading_of(reading)?;
+        let reading = named(&READINGS, "reading", reading)?;
         let held = readable(text)?;
         Ok(match reading.value(&held) {
             Some(Value::Int(n)) => Some(n.into_pyobject(py)?.into_any()),
@@ -333,33 +393,9 @@ fn number_from_hint_py<'py>(
     hint: &str,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     guarded(|| {
-        let hint = match hint {
-            "text" => Hint::Text,
-            "int" => Hint::Int,
-            "float" => Hint::Float,
-            "bool" => Hint::Bool,
-            "ip" => Hint::Ip,
-            "timestamp" => Hint::Timestamp,
-            "json" => Hint::Json,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "hint is text, int, float, bool, ip, timestamp or json, not {other:?}"
-                )));
-            }
-        };
-        let bytes: Cow<'_, [u8]> = if let Ok(text) = text.cast::<PyString>() {
-            match readable(text)? {
-                Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
-                Cow::Owned(s) => Cow::Owned(s.into_bytes()),
-            }
-        } else if let Ok(bytes) = text.cast::<PyBytes>() {
-            Cow::Borrowed(bytes.as_bytes())
-        } else {
-            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                "text is str or bytes, not {}",
-                text.get_type().name()?
-            )));
-        };
+        let hint = named(&HINTS, "hint", hint)?;
+        let bytes =
+            arguments::text(text)?.ok_or_else(|| wrong_type(text, "text is str or bytes"))?;
         number_from_hint(&bytes, hint)
             .map(|number| number_object(text.py(), number))
             .transpose()
@@ -370,3 +406,4 @@ fn number_from_hint_py<'py>(
 const _: () = assert!(std::mem::align_of::<Linear>() <= 16);
 const _: () = assert!(std::mem::align_of::<Cost>() <= 16);
 const _: () = assert!(std::mem::align_of::<FpEstimate>() <= 16);
+const _: () = assert!(std::mem::align_of::<Score>() <= 16);

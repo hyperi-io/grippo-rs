@@ -1,0 +1,10 @@
+PS C:\> $Secure = Read-Host -AsSecureString
+PS C:\> $Secure
+PS C:\> $Encrypted = ConvertFrom-SecureString -SecureString $Secure
+PS C:\> $Secure2 = ConvertTo-SecureString -String $Encrypted
+PS C:\> $Secure2
+$Secure = Read-Host -AsSecureString
+$Encrypted = ConvertFrom-SecureString -SecureString $Secure -Key (1..16)
+$Secure2 = Get-Content Encrypted.txt | ConvertTo-SecureString -Key (1..16)
+This command converts the plain text string `P@ssW0rD!` into a secure string and stores the result
+$Secure_String_Pwd = ConvertTo-SecureString "P@ssW0rD!" -AsPlainText -Force

@@ -8,11 +8,10 @@
 
 //! Secret detection and redaction with gitleaks' rules and gitleaks' answers.
 //!
-//! Each rule's keywords go into one overlapping signature set over the
-//! lower-cased text, so text that names no keyword runs no regex. A table of
-//! the keywords' first three bytes rules most clean text out before the set
-//! runs. A rule's
-//! regex runs ASCII-only, as RE2 does. Its secret is the configured capture
+//! Each rule's keywords go into one overlapping signature set, which reads
+//! ASCII text in either case and any other lower-cased, so text that names no
+//! keyword runs no regex. A search for the first keyword rules most clean text
+//! out before the set runs. A rule's regex runs ASCII-only, as RE2 does. Its secret is the configured capture
 //! group, else the first non-empty one, else the whole match. A secret at or
 //! under the rule's entropy is dropped, and so is one an allowlist matches.
 
@@ -20,13 +19,14 @@ mod classes;
 mod closed;
 mod command;
 mod config;
+mod digits;
 pub mod field;
+mod held;
 #[cfg(feature = "scrub-json")]
 mod json;
 mod logfp;
 mod pii;
 mod policy;
-mod prefix;
 mod record;
 mod redact;
 mod report;
@@ -37,17 +37,19 @@ mod target;
 mod walk;
 mod written;
 
-use std::borrow::{Borrow, Cow};
-use std::ops::{ControlFlow, Range};
+use std::borrow::Cow;
+use std::ops::Range;
 
 use crate::sub::core::ErrorClass;
+use crate::sub::core::fold::ends_with_fold;
 use crate::sub::core::lease;
 use crate::sub::kernel::kernel::pool::Guard;
 use regex_automata::util::captures::Captures;
 use thiserror::Error;
 
 pub use config::{
-    AllowlistConfig, BUNDLED, CommandSpec, GITLEAKS, PiiConfig, RuleConfig, RuleSpec,
+    AllowlistConfig, BUNDLED, CheckDigit, CommandSpec, GITLEAKS, NumberCheck, PiiConfig,
+    RuleConfig, RuleSpec,
 };
 pub use logfp::{LogFp, UnknownLogFp};
 pub use policy::PolicyBuilder;
@@ -68,7 +70,6 @@ use crate::sub::scrub::record::{KeyPath, Name, NameKeys};
 use crate::sub::scrub::strmatch::{SignatureError, SignatureScratch};
 use field::CredentialMatcher;
 use logfp::{Unit, UnitOf};
-use prefix::Fold;
 use redact::Redactor;
 use report::RuleMeta;
 use rule::{Allow, Allows, Outcome};
@@ -148,6 +149,15 @@ pub enum ScrubError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
+    /// An id to add that a rule or a check has.
+    #[error("scrub: the id {0:?} is taken")]
+    Taken(String),
+    /// An id to replace that none has.
+    #[error("scrub: nothing to replace has the id {0:?}")]
+    Missing(String),
+    /// The [`NumberCheck`] of this id can't run as written, and why.
+    #[error("scrub: the check {0:?} can't run: {1}")]
+    Check(String, &'static str),
     /// The keyword set didn't build.
     #[error(transparent)]
     Keywords(#[from] SignatureError),
@@ -357,16 +367,18 @@ pub const PII_REGIONS: &[&str] = &["au"];
 
 /// Every rule id a build from `config` accepts, with its layer.
 ///
-/// The config's rules come first, then every PII check, a region's too, then [`FIELD_RULE`]
-/// under the field and text layers. It reads no regex, so a caller checks its
+/// The config's rules come first, then every PII check, a region's and the config's own too, then
+/// [`FIELD_RULE`] under the field and text layers. It reads no regex, so a caller checks its
 /// ids against it without a build.
 pub fn known_rules(config: &RuleConfig) -> impl Iterator<Item = RuleId<'_>> {
     let secret = config.rules.iter().map(|r| RuleId {
         id: &r.id,
         layer: Layer::Secret,
     });
-    let pii = pii::ROWS.iter().map(|row| RuleId {
-        id: row.id,
+    let ours = pii::ROWS.iter().map(|row| &row.id);
+    let own = config.pii.add.iter().map(|check| &check.id);
+    let pii = ours.chain(own).map(|id| RuleId {
+        id,
         layer: Layer::Pii,
     });
     let field = [Layer::Field, Layer::Text].into_iter().map(|layer| RuleId {
@@ -432,8 +444,6 @@ impl Layers {
 #[derive(Debug, Clone)]
 struct FieldException {
     segments: Vec<String>,
-    /// Each segment as a credential name is compared, for a scope.
-    compared: Vec<String>,
     below: bool,
 }
 
@@ -446,56 +456,41 @@ impl FieldException {
         crate::sub::scrub::path::Path::parse(path).ok()?;
         let segments: Vec<String> = keys(path).map(Cow::into_owned).collect();
         let bad = segments.iter().any(|s| s.is_empty() || s.contains('*'));
-        let compared = segments
-            .iter()
-            .map(|s| field::key_skeleton(s).into_owned())
-            .collect();
-        (!bad).then_some(Self {
-            segments,
-            compared,
-            below,
-        })
+        (!bad).then_some(Self { segments, below })
+    }
+
+    /// The bit of the last key of a path this covers, or every bit where that may be any.
+    fn tail(&self) -> u64 {
+        let last = self.segments.last().filter(|_| !self.below);
+        last.map_or(u64::MAX, |key| tail(key))
     }
 
     fn covers(&self, path: &[&str]) -> bool {
-        self.covers_in(path, &[])
-    }
-
-    /// [`FieldException::covers`] for the path `head` then `tail`.
-    fn covers_in(&self, head: &[&str], tail: &[&str]) -> bool {
-        let (n, len) = (self.segments.len(), head.len() + tail.len());
+        let (n, len) = (self.segments.len(), path.len());
         let len_fits = if self.below { len > n } else { len == n };
-        len_fits && self.starts(head, tail)
+        len_fits && self.starts(path)
     }
 
-    /// Whether this path names a field strictly below the path `head` then
-    /// `tail`.
-    fn lies_below_in(&self, head: &[&str], tail: &[&str]) -> bool {
-        let (n, len) = (self.segments.len(), head.len() + tail.len());
-        (n > len || (self.below && n == len)) && self.starts(head, tail)
+    /// Whether this path names a field strictly below `path`.
+    fn lies_below(&self, path: &[&str]) -> bool {
+        let (n, len) = (self.segments.len(), path.len());
+        (n > len || (self.below && n == len)) && self.starts(path)
     }
 
-    /// Whether this path and the path `head` then `tail` agree as far as the
-    /// shorter runs.
-    fn starts(&self, head: &[&str], tail: &[&str]) -> bool {
-        let path = head.iter().chain(tail);
-        self.segments.iter().zip(path).all(|(a, b)| a == b)
+    /// Whether this path and `path` agree as far as the shorter runs, the last
+    /// key first, as the exceptions of one object differ there.
+    fn starts(&self, path: &[&str]) -> bool {
+        let n = path.len().min(self.segments.len());
+        let keys = self.segments[..n].iter().zip(&path[..n]);
+        keys.rev().all(|(a, b)| a == b)
     }
 
     /// Where `path` sits against this path taken as a scope. `a.*` holds the
-    /// fields below `a`, not `a` itself, as it does for an exception. Where
-    /// either is past ASCII, a key matches a segment whose skeleton it shares,
-    /// so a scope reaches a key in any Unicode normal form.
+    /// fields below `a`, not `a` itself, as it does for an exception.
     fn scope(&self, path: &[&str]) -> Scope {
-        let shared = self
-            .segments
-            .iter()
-            .zip(&self.compared)
-            .zip(path)
-            .all(|((a, skeleton), b)| a == b || same_skeleton(a, skeleton, b));
         let n = self.segments.len();
         match path.len().cmp(&n) {
-            _ if !shared => Scope::Out,
+            _ if !self.starts(path) => Scope::Out,
             std::cmp::Ordering::Less => Scope::Above,
             std::cmp::Ordering::Equal if self.below => Scope::Above,
             std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => Scope::In,
@@ -503,21 +498,14 @@ impl FieldException {
     }
 }
 
-/// Whether `key` matches the scope segment `segment`, whose skeleton is
-/// `skeleton`, by skeleton: only where either is past ASCII.
-#[inline]
-fn same_skeleton(segment: &str, skeleton: &str, key: &str) -> bool {
-    !(segment.is_ascii() && key.is_ascii()) && skeleton_of(key) == skeleton
+/// One bit of 64 for `key`, by its length and last byte.
+fn tail(key: &str) -> u64 {
+    let last = key.bytes().next_back().map_or(0, usize::from);
+    1 << ((key.len() * 5 + last) % 64)
 }
 
-/// `key`'s skeleton, which allocates for a key past ASCII.
-#[inline(never)]
-fn skeleton_of(key: &str) -> Cow<'_, str> {
-    field::key_skeleton(key)
-}
-
-/// Where a value's path sits against a scrubber's scope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where a value's path sits against a scrubber's scope, the first of these any path gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Scope {
     /// At or below a scoped path: scrubbed.
     In,
@@ -543,6 +531,8 @@ pub struct Scrubber {
     redactor: Redactor,
     credentials: CredentialMatcher,
     exceptions: Vec<FieldException>,
+    /// The bits the exceptions' last keys set.
+    except_tails: u64,
     /// The paths scrubbed, with everything below them: every path when empty.
     scope: Vec<FieldException>,
     /// The caller's global allowlists, beside the config's.
@@ -603,12 +593,14 @@ pub struct ScrubScratch {
     /// Whether the text [`Scrubber::plainly`] hands on may hold a terminal
     /// code or an escaped line break, so its layers read it through a shadow.
     coded: bool,
-    pii_seen: regex_automata::PatternSet,
     keys: KeyMemo,
     /// A record walk's index stack.
     stack: Vec<usize>,
     /// A record walk's key path, empty between calls.
     path: Vec<&'static str>,
+    /// How many keys of a record walk's path are outside the JSON a string
+    /// holds that the value is in, 0 between calls.
+    outer: usize,
     /// A record walk's PII context words, empty between calls.
     context: Vec<walk::InForce<'static>>,
     /// A record walk's credential lists and objects opened for an exception,
@@ -616,6 +608,8 @@ pub struct ScrubScratch {
     opened: Vec<walk::Opened<'static>>,
     /// A raw JSON record's values, empty between calls.
     events: Vec<walk::Event<'static, &'static str>>,
+    /// The values of JSON a string holds, empty between calls.
+    held: Vec<walk::Event<'static, &'static str>>,
     /// A `serde_json::Value`'s values, empty between calls.
     #[cfg(feature = "scrub-json")]
     value_events: Vec<walk::Event<'static, (usize, &'static serde_json::Value)>>,
@@ -627,6 +621,8 @@ pub struct ScrubScratch {
     fields_events: Vec<walk::Event<'static, FieldsAt<'static>>>,
     /// The events a record's edits leave, empty between calls.
     left: Vec<usize>,
+    /// The events a record's edits replace, empty between calls.
+    whole: Vec<usize>,
     json: crate::sub::scrub::record::WalkBufs,
     /// A record rewritten in place is spliced here, then copied back.
     spliced: Vec<u8>,
@@ -680,13 +676,14 @@ impl ScrubScratch {
             number: String::new(),
             spellings: field::Spellings::default(),
             coded: false,
-            pii_seen: c.pii_gate.scratch(),
             keys: KeyMemo::default(),
             stack: Vec::new(),
             path: Vec::new(),
+            outer: 0,
             context: Vec::new(),
             opened: Vec::new(),
             events: Vec::new(),
+            held: Vec::new(),
             #[cfg(feature = "scrub-json")]
             value_events: Vec::new(),
             #[cfg(feature = "scrub-json")]
@@ -694,6 +691,7 @@ impl ScrubScratch {
             #[cfg(feature = "parse")]
             fields_events: Vec::new(),
             left: Vec::new(),
+            whole: Vec::new(),
             json: crate::sub::scrub::record::WalkBufs::default(),
             spliced: Vec::new(),
             names: Names::default(),
@@ -719,6 +717,7 @@ impl ScrubScratch {
         lease::trim(&mut self.context);
         lease::trim(&mut self.opened);
         lease::trim(&mut self.events);
+        lease::trim(&mut self.held);
         #[cfg(feature = "scrub-json")]
         lease::trim(&mut self.value_events);
         #[cfg(feature = "scrub-json")]
@@ -836,10 +835,8 @@ struct SecretName<'n> {
 enum Pick<'r> {
     /// Those whose keyword the text holds.
     Keyed,
-    /// Those whose keyword the text holds, a text read as ASCII that a
-    /// keyword starts in, with the secret layer on and a scratch for the
-    /// rules.
-    Started,
+    /// Those [`Scrubber::pick_rules`] left in the scratch for this text.
+    Picked,
     /// These, in rule order, whatever keywords the text holds.
     Only(&'r [usize]),
 }
@@ -868,9 +865,15 @@ enum FieldLayer {
 impl FieldLayer {
     /// The token written, if any.
     fn replaced(self) -> Option<Vec<u8>> {
+        self.or_else(|| None)
+    }
+
+    /// The token written, or what the other layers make of a value left to them.
+    fn or_else(self, others: impl FnOnce() -> Option<Vec<u8>>) -> Option<Vec<u8>> {
         match self {
+            Self::NotCredential | Self::Observed => others(),
+            Self::Kept => None,
             Self::Replaced(out) => Some(out),
-            Self::NotCredential | Self::Observed | Self::Kept => None,
         }
     }
 }
@@ -1026,6 +1029,27 @@ struct KeyMemo {
     words: String,
     /// A nested path's keys joined by `_`, reused for its words.
     joined: String,
+}
+
+/// The most bytes of keys, each with the `_` joining it to the next, that
+/// name a value past its own and its parent. Every value below a key reads it,
+/// so a longer path would cost its length at each.
+const PATH_LIMIT: usize = 512;
+
+/// The last two keys of `path`, and those above them back to the one that
+/// reaches [`PATH_LIMIT`].
+#[inline]
+fn near<'p, 'k>(path: &'p [&'k str]) -> &'p [&'k str] {
+    let Some((above, _)) = path.split_last_chunk::<2>() else {
+        return path;
+    };
+    let mut left = PATH_LIMIT;
+    let far = above.iter().rposition(|key| {
+        let full = left == 0;
+        left = left.saturating_sub(key.len() + 1);
+        full
+    });
+    &path[far.map_or(0, |i| i + 1)..]
 }
 
 /// `path`'s keys joined by `_`, into `out`.
@@ -1194,10 +1218,19 @@ impl Scrubber {
         !self.scope.is_empty() || !self.exceptions.is_empty()
     }
 
+    /// Whether an exception covers `path`.
+    fn excepts(&self, path: &[&str]) -> bool {
+        let tail = path.last().map_or(u64::MAX, |key| tail(key));
+        self.except_tails & tail != 0 && self.exceptions.iter().any(|x| x.covers(path))
+    }
+
     /// Whether a name whose value sits at `path`, its own key last, is read:
-    /// the scope holds `path` and no exception names it, as for its value.
+    /// the scope holds `path`, and no exception covers it or a value below
+    /// it, as masking a name an exception spells would lift that exception
+    /// from the next scrub.
     fn reads_name(&self, path: &[&str]) -> bool {
-        self.scope_of(path) == Scope::In && !self.exceptions.iter().any(|x| x.covers(path))
+        let names = |x: &FieldException| x.covers(path) || x.lies_below(path);
+        self.scope_of(path) == Scope::In && !self.exceptions.iter().any(names)
     }
 
     /// Whether each of the last `n` keys of the path `at` visits is read as
@@ -1241,58 +1274,12 @@ impl Scrubber {
         };
         self.names_read(Some(&path), keys(name).count(), &mut ScopeLevels::default())
     }
-}
 
-/// Which keys of a field's name are read as names, so the unscoped path
-/// compiles with no check at all.
-#[cfg(feature = "parse")]
-trait KeyReads {
-    /// Whether key `i` is read.
-    fn reads(&self, i: usize) -> bool;
-    /// Whether the name is read whole: every key is.
-    fn whole(&self) -> bool;
-}
-
-/// Every key read, as with no scope or exception.
-#[cfg(feature = "parse")]
-struct AllKeys;
-
-#[cfg(feature = "parse")]
-impl KeyReads for AllKeys {
-    #[inline]
-    fn reads(&self, _: usize) -> bool {
-        true
-    }
-    #[inline]
-    fn whole(&self) -> bool {
-        true
-    }
-}
-
-/// [`Scrubber::keys_read`]'s answer: `None` reads every key.
-#[cfg(feature = "parse")]
-impl KeyReads for Option<Vec<bool>> {
-    fn reads(&self, i: usize) -> bool {
-        self.as_ref().is_none_or(|read| read.get(i) != Some(&false))
-    }
-    fn whole(&self) -> bool {
-        self.as_ref().is_none_or(|read| !read.contains(&false))
-    }
-}
-
-impl Scrubber {
     /// As [`Scrubber::scope_of`], for a scrubber with a scope.
     #[inline(never)]
     fn scoped(&self, path: &[&str]) -> Scope {
-        let mut at = Scope::Out;
-        for s in &self.scope {
-            match s.scope(path) {
-                Scope::In => return Scope::In,
-                Scope::Above => at = Scope::Above,
-                Scope::Out => {}
-            }
-        }
-        at
+        let scopes = self.scope.iter().map(|s| s.scope(path));
+        scopes.min().unwrap_or(Scope::Out)
     }
 
     /// The FIELD layer for one value.
@@ -1395,14 +1382,9 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         self.own(report);
-        let excepted = self.exceptions.iter().any(|e| e.covers(path));
-        match self.field_layer(read, value, excepted, scratch, report) {
-            FieldLayer::Replaced(out) => Some(out),
-            FieldLayer::Kept => None,
-            FieldLayer::NotCredential | FieldLayer::Observed => {
-                self.number_past_field(keys, value, excepted, unit, scratch, report)
-            }
-        }
+        let excepted = self.excepts(path);
+        let field = self.field_layer(read, value, excepted, scratch, report);
+        field.or_else(|| self.number_past_field(keys, value, excepted, unit, scratch, report))
     }
 
     /// The PII layer for a number or bool the FIELD layer has read: only a
@@ -1465,7 +1447,7 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         let read = self.credential_above(path, scratch).unwrap_or(path);
-        self.scrub_field_as(path, (read, path), value, unit, scratch, report)
+        self.scrub_field_as(path, (near(read), near(path)), value, unit, scratch, report)
     }
 
     /// The path of the first key above `path`'s last that names a credential,
@@ -1500,14 +1482,9 @@ impl Scrubber {
         if self.scope_of(path) != Scope::In {
             return None;
         }
-        let excepted = self.exceptions.iter().any(|e| e.covers(path));
-        match self.field_layer(read, value, excepted, scratch, report) {
-            FieldLayer::NotCredential | FieldLayer::Observed => {
-                self.past_field((read, keys), value, excepted, unit, scratch, report)
-            }
-            FieldLayer::Kept => None,
-            FieldLayer::Replaced(out) => Some(out),
-        }
+        let excepted = self.excepts(path);
+        let field = self.field_layer(read, value, excepted, scratch, report);
+        field.or_else(|| self.past_field((read, keys), value, excepted, unit, scratch, report))
     }
 
     /// The secret, text and PII layers for a value the FIELD layer has read
@@ -1526,7 +1503,23 @@ impl Scrubber {
             self.count_excepted(value, keys, scratch, report);
             return None;
         }
-        let (read_name, cut) = self.secret_name(read, scratch);
+        // A name in held JSON starts at that JSON's root, as it does in the record alone.
+        let own = read.get(scratch.outer..).unwrap_or(read);
+        // A member its own name says holds a digest reads as it would with no parent.
+        let alone = match (own, value.last_chunk::<32>()) {
+            // No digest and its prefix are longer.
+            ([_, .., last], Some(end))
+                if value.len() <= 256
+                    && end
+                        .iter()
+                        .all(|&b| b.is_ascii_alphanumeric() || b"+/".contains(&b)) =>
+            {
+                Some(self.secret_name(&[*last], scratch))
+                    .filter(|(name, _)| !name.is_empty() && logfp::names_digest(last, value))
+            }
+            _ => None,
+        };
+        let (read_name, cut) = alone.unwrap_or_else(|| self.secret_name(own, scratch));
         let rules = std::mem::take(&mut scratch.named);
         let name = SecretName {
             read: &read_name,
@@ -1570,7 +1563,7 @@ impl Scrubber {
             if !self.layers.runs(Layer::Pii) {
                 continue;
             }
-            let candidates = c.pii_gate.candidates(chunk.valid(), &mut scratch.pii_seen);
+            let candidates = c.pii_gate.candidates(chunk.valid());
             let mut keyed = KeyContext::new(keys, c, &mut scratch.keys);
             for (k, validator) in c.pii.iter().enumerate() {
                 if candidates & (1 << k) == 0 {
@@ -1602,41 +1595,33 @@ impl Scrubber {
         let c = self.compiled();
         scratch.named.clear();
         let none = (Cow::Borrowed(""), false);
-        // ASCII `name` holding no keyword of a rule that reads it, read
-        // without case.
-        let ruled_out = |name: &str, memo: &mut KeyMemo| {
-            let out = || {
-                name.is_ascii()
-                    && c.name_words.as_ref().map_or_else(
-                        || !keywords_may_hold(c, name.as_bytes()),
-                        |words| !words.any_in(name.as_bytes()),
-                    )
-            };
+        // ASCII `name` holding no keyword of a rule that reads it.
+        let ruled_out = |name: &str, scratch: &mut ScrubScratch| {
+            let (memo, hits) = (&mut scratch.keys, &mut scratch.hits);
             memo.answer(c.id, name.as_bytes(), KeyMemo::RULED_OUT, || {
-                u8::from(out()) * KeyMemo::RULED_OUT
+                let mut out = name.is_ascii();
+                if out {
+                    c.keywords.for_each_first_match(name.as_bytes(), hits, |m| {
+                        out &= c.named_rule(m.index).is_none();
+                    });
+                }
+                u8::from(out) * KeyMemo::RULED_OUT
             }) != 0
         };
         let name = match path {
-            [one] if !c.unkeyed_crosses && ruled_out(one, &mut scratch.keys) => return none,
+            [one] if !c.unkeyed_crosses && ruled_out(one, scratch) => return none,
             [one] => Cow::Borrowed(*one),
-            _ if !c.unkeyed_crosses
-                && !c.keyword_joins
-                && path
-                    .iter()
-                    .all(|k| k.is_ascii() && !keywords_may_hold(c, k.as_bytes())) =>
-            {
-                return none;
-            }
             _ => {
                 let mut joined = std::mem::take(&mut scratch.joined);
                 join_keys(path, &mut joined);
                 Cow::Owned(joined)
             }
         };
-        if path.len() > 1 && !c.unkeyed_crosses && ruled_out(&name, &mut scratch.keys) {
+        if path.len() > 1 && !c.unkeyed_crosses && ruled_out(&name, scratch) {
             scratch.give_back(name);
             return none;
         }
+        let name = redact::untokened(name);
         let Some(at) = self.keyword_at(&name, scratch) else {
             if scratch.named.is_empty() {
                 scratch.give_back(name);
@@ -1677,21 +1662,19 @@ impl Scrubber {
         if scratch.owner != c.id {
             *scratch = self.scratch();
         }
-        rule::fold_into(name.as_bytes(), name.is_ascii(), &mut scratch.lower);
+        let read = rule::folded(name.as_bytes(), name.is_ascii(), &mut scratch.lower);
         let mut at = None;
         let named = &mut scratch.named;
         named.clear();
         c.keywords
-            .for_each_first_match(&scratch.lower, &mut scratch.hits, |m| {
-                let rule = c.keyed[m.index];
+            .for_each_first_match(read, &mut scratch.hits, |m| {
+                let Some(rule) = c.named_rule(m.index) else {
+                    return;
+                };
                 if c.crosses[rule] {
                     at = at.max(Some(m.at));
-                    named.push(rule);
-                } else if c.rules[rule].starts.is_none() {
-                    // With no keyword starts, its match may lie in the value
-                    // with no keyword there.
-                    named.push(rule);
                 }
+                named.push(rule);
             });
         if !named.is_empty() || c.unkeyed_crosses {
             named.extend(c.unkeyed.iter().filter(|&&i| c.crosses[i]));
@@ -1736,31 +1719,21 @@ impl Scrubber {
         report: &mut Report,
     ) -> Option<Vec<u8>> {
         self.own(report);
-        match self.field_known(value, false, report) {
-            FieldLayer::Replaced(out) => Some(out),
-            FieldLayer::Kept => None,
-            FieldLayer::NotCredential | FieldLayer::Observed => {
-                self.scrub_text_with(value, scratch, report)
-            }
-        }
+        let field = self.field_known(value, false, report);
+        field.or_else(|| self.scrub_text_with(value, scratch, report))
     }
 
-    /// The FIELD layer for `value` at `path`, a credential whatever names it:
-    /// its output, or whether an exception on `path` covers it when the
-    /// layer leaves it to the others.
+    /// The FIELD layer for `value` at `path`, a credential whatever names it,
+    /// and whether an exception on `path` covers it.
     fn credential_field(
         &self,
         path: &[&str],
         value: &[u8],
         report: &mut Report,
-    ) -> ControlFlow<Option<Vec<u8>>, bool> {
+    ) -> (FieldLayer, bool) {
         self.own(report);
-        let excepted = self.exceptions.iter().any(|e| e.covers(path));
-        match self.field_known(value, excepted, report) {
-            FieldLayer::Replaced(out) => ControlFlow::Break(Some(out)),
-            FieldLayer::Kept => ControlFlow::Break(None),
-            FieldLayer::NotCredential | FieldLayer::Observed => ControlFlow::Continue(excepted),
-        }
+        let excepted = self.excepts(path);
+        (self.field_known(value, excepted, report), excepted)
     }
 
     /// Scrub `value` at `path`, a credential whatever names it, its PII
@@ -1774,12 +1747,9 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
-        match self.credential_field(path, value, report) {
-            ControlFlow::Break(out) => out,
-            ControlFlow::Continue(excepted) => {
-                self.past_field((path, keys), value, excepted, unit, scratch, report)
-            }
-        }
+        let (field, excepted) = self.credential_field(path, value, report);
+        let read = near(path);
+        field.or_else(|| self.past_field((read, keys), value, excepted, unit, scratch, report))
     }
 
     /// Scrub one argument of a command line, `flag` the argument before it.
@@ -1794,9 +1764,7 @@ impl Scrubber {
     /// `--key=value` or `-key:value` is read as that pair, its whole value one
     /// value, and names nothing after it. A credential name ending in `=` or
     /// `:`, as sc.exe's `password=` is, holds no value: it names the next
-    /// argument, and only the text rules read it. An argument closing a
-    /// typographic quote the flag opens and leaves open, as `2”` after
-    /// `“hunter`, is masked whole whatever named the flag. Anything else goes
+    /// argument, and only the text rules read it. Anything else goes
     /// to [`Scrubber::scrub_text_with`]. The flag and the argument are the
     /// unit a [`LogFp`] exemption reads.
     ///
@@ -1823,9 +1791,6 @@ impl Scrubber {
         }) = &named
         {
             return self.scrub_field_with(&[name], value, scratch, report);
-        }
-        if flag.is_some_and(|f| closes_split_quote(f, value)) {
-            return self.scrub_credential_argument(value, scratch, report);
         }
         if let Some(&sep) = value.last().filter(|&&b| b == b'=' || b == b':')
             && std::str::from_utf8(value).is_ok_and(|v| {
@@ -1865,10 +1830,9 @@ impl Scrubber {
             || context.unwrap_or_default(),
             |(_, found, _)| found.name.as_ref(),
         )];
-        let (name, cut) = context.map_or_else(
-            || (Cow::Borrowed(""), false),
-            |f| self.secret_name(&[f], scratch),
-        );
+        let (name, cut) = context.map_or((Cow::Borrowed(""), false), |f| {
+            self.secret_name(&[f], scratch)
+        });
         let rules = std::mem::take(&mut scratch.named);
         let name = SecretName {
             read: &name,
@@ -1957,9 +1921,8 @@ impl Scrubber {
     }
 
     /// Heap bytes held by the compiled regexes and this policy's allowlists.
-    /// The regexes are shared with every policy over the same rules. Lazy DFA
-    /// caches live in the regexes' own pools and grow per thread as text
-    /// arrives.
+    /// The rules are shared with every policy over them, and
+    /// [`ScrubRules::memory_usage`] says what the count leaves out.
     #[must_use]
     pub fn memory_usage(&self) -> usize {
         let own = |lists: &[Vec<Allow>]| -> usize {
@@ -2079,7 +2042,7 @@ impl Scrubber {
         let plain = walked || (self.tokens_plain && plain);
         scratch.spellings.set_plain(plain);
         // Plain text has no ESC and no `\`, so its shadow is itself.
-        scratch.coded = !plain && escape.is_some_and(|first| field::shadows(text, first));
+        scratch.coded = !plain && escape.is_some_and(|first| field::may_shadow(&text[first..]));
         let out = read(scratch);
         scratch.spellings.set_plain(walked);
         out
@@ -2098,16 +2061,23 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<Vec<u8>> {
+        // Every layer reads each terminal code as blanks, and the bytes a mask
+        // left alone go back at the end.
+        let source = text;
+        let (open, hits) = (&mut scratch.spellings.open, &mut scratch.hits);
+        let shadow = (scratch.coded)
+            .then(|| field::blanked(text, open, |rest| self.starts_token(rest, hits)))
+            .flatten();
+        let (shadow, codes) = shadow.unzip();
+        let text = shadow.as_deref().unwrap_or(text);
         let mut unit = Unit::new(unit, text);
         // The tokens each layer writes, which the PII layer reads as one
         // character each.
         let mut written = Written::default();
-        written.coded = scratch.coded;
+        written.codes = codes.unwrap_or_default();
         let secret = match secrets {
             Secrets::Read(name) => {
-                through_shadow(text, &mut written, report, |read, written, report| {
-                    self.scrub_secrets(read, name, scratch, report, written, &mut unit)
-                })
+                self.scrub_secrets(text, name, scratch, report, &mut written, &mut unit)
             }
             Secrets::Skip => None,
         };
@@ -2124,10 +2094,31 @@ impl Scrubber {
             let settled = self.resolve_held(current, &mut written, Some(&unit), report);
             out = settled.or(out);
         }
-        if out.is_some() {
+        if let Some(out) = &mut out {
+            if !written.codes.is_empty() {
+                *out = field::restore(out, source, &written.codes);
+            }
             report.set_changed();
         }
         out
+    }
+
+    /// Whether a token one of the rules reads starts `text`, up to its first blank,
+    /// control byte, `\`, `=` or `:`, or a number a PII check passes does.
+    fn starts_token(&self, text: &[u8], hits: &mut SignatureScratch) -> bool {
+        let (c, mut starts) = (self.compiled(), false);
+        let ends = |b: &u8| *b <= b' ' || matches!(b, b'\\' | b'=' | b':');
+        let word = &text[..text.iter().position(ends).unwrap_or(text.len())];
+        c.keywords.for_each_match(word, hits, |m| {
+            let rule = c.keyed.get(m.index).filter(|_| m.at == 0);
+            starts |= rule.is_some_and(|&rule| c.rules[rule].starts(word));
+        });
+        // A bounded read, so a text full of codes stays linear.
+        let head = &text[..text.len().min(80)];
+        // A plus or a country's letters may come before the first digit.
+        let past = |b: &&u8| !b.is_ascii_alphabetic() && **b != b'+';
+        let digit = |b: &u8| b.is_ascii_digit() || !b.is_ascii();
+        starts || head.iter().find(past).is_some_and(digit) && c.pii_gate.starts(head)
     }
 
     /// Counts each value a [`LogFp`] exemption left in `text`, `written`
@@ -2279,16 +2270,20 @@ impl Scrubber {
         };
         let width = if invalid.is_some() { 4 } else { 3 };
         let held = written.held.iter_mut().map(|h| &mut h.span);
+        let codes = written.codes.iter_mut().map(|(at, _)| at);
+        decoded_spans(bytes, codes, width);
         decoded_spans(bytes, written.spans.iter_mut().chain(held), width);
         let mut masked = self.scrub_str(&read, key, scratch, report, written, unit);
-        if !written.held.is_empty() || !written.spent.is_empty() {
+        if !(written.held.is_empty() && written.spent.is_empty() && written.codes.is_empty()) {
             let current = masked.as_deref().unwrap_or(&read);
             let settled = self.mask_vetoed(current.as_bytes(), written, report);
             masked = settled
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .or(masked);
-            // The record settles held values in the bytes this returns.
+            // The record settles held values in the bytes this returns, and its
+            // codes go back there.
             let held = written.held.iter_mut().map(|h| &mut h.span);
+            let held = held.chain(written.codes.iter_mut().map(|(at, _)| at));
             match (&invalid, &masked) {
                 (Some(invalid), m) => untagged_spans(m.as_deref().unwrap_or(&read), invalid, held),
                 (None, None) => encoded_spans(bytes, held, width),
@@ -2327,26 +2322,11 @@ impl Scrubber {
         if !self.layers.runs(Layer::Pii) || c.pii.is_empty() {
             return pairs;
         }
-        let (seen, memo) = (&mut scratch.pii_seen, &mut scratch.keys);
-        // Most text holds no code, and its gate is read here rather than in a closure.
-        if !written.coded {
-            return c
-                .pii_gate
-                .may_find(current.as_bytes())
-                .then(|| self.scrub_pii_str(current, (seen, memo), key, report, written, unit))
-                .flatten()
-                .or(pairs);
-        }
-        through_coded(current, written, report, &mut |read, written, report| {
-            c.pii_gate
-                .may_find(read.as_bytes())
-                .then(|| {
-                    let keys = (&mut *seen, &mut *memo);
-                    self.scrub_pii_str(read, keys, key, report, written, unit)
-                })
-                .flatten()
-        })
-        .or(pairs)
+        c.pii_gate
+            .may_find(current.as_bytes())
+            .then(|| self.scrub_pii_str(current, &mut scratch.keys, key, report, written, unit))
+            .flatten()
+            .or(pairs)
     }
 
     /// The text layer: values after credential keys, URL passwords, bearer
@@ -2416,7 +2396,7 @@ impl Scrubber {
     fn scrub_pii_str(
         &self,
         text: &str,
-        (seen, memo): (&mut regex_automata::PatternSet, &mut KeyMemo),
+        memo: &mut KeyMemo,
         key: &[&str],
         report: &mut Report,
         written: &mut Written,
@@ -2424,7 +2404,7 @@ impl Scrubber {
     ) -> Option<String> {
         let c = self.compiled();
         let mut current: Cow<'_, str> = Cow::Borrowed(text);
-        let mut candidates = c.pii_gate.candidates(text, seen);
+        let mut candidates = c.pii_gate.candidates(text);
         let mut keyed = KeyContext::new(key, c, memo);
         // Each check's last tally, kept only once one counts something.
         let mut tallies: Vec<(usize, Tally)> = Vec::new();
@@ -2485,7 +2465,7 @@ impl Scrubber {
                 written.settle();
                 stale = u32::MAX;
                 // A token just written can hold what a later pattern matches.
-                candidates = c.pii_gate.candidates(&current, seen);
+                candidates = c.pii_gate.candidates(&current);
             }
             // A value left that a token now makes sensitive is masked, and
             // its token read as any other.
@@ -2495,7 +2475,7 @@ impl Scrubber {
                     Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
                 });
                 stale = u32::MAX;
-                candidates = c.pii_gate.candidates(&current, seen);
+                candidates = c.pii_gate.candidates(&current);
             }
             // A check that read the text before a write reads it again: a
             // token can bring a word into its window or be the word.
@@ -2644,9 +2624,14 @@ impl Scrubber {
                 if gap == b" " && !opens_with_pair(text) {
                     continue;
                 }
-                let read = [name.read.as_bytes(), gap, text].concat();
+                let mut read = std::mem::take(&mut scratch.spaced);
+                read.clear();
+                for part in [name.read.as_bytes(), gap, text] {
+                    read.extend_from_slice(part);
+                }
                 let pick = Pick::Only(name.rules);
                 self.read_secrets(&read, pick, Some(name), scratch, unit, &mut reads);
+                scratch.spaced = read;
             }
         }
         if reads.is_empty() {
@@ -2719,9 +2704,9 @@ impl Scrubber {
         // without it finds the value after a key, and the digest test still
         // reads the prefix where it stands.
         if let Some((stripped, cuts)) = without_digest_prefixes(read) {
-            // `Started` holds for `read`, not for what's left of it.
+            // `Picked` holds for `read`, not for what's left of it.
             let pick = match pick {
-                Pick::Started => Pick::Keyed,
+                Pick::Picked => Pick::Keyed,
                 other => other,
             };
             self.read_once(&stripped, read, &cuts, pick, name, scratch, unit, reads);
@@ -2731,19 +2716,46 @@ impl Scrubber {
     /// The rules the read of `text` alone runs, `None` when no rule runs on
     /// it or on it less its digest prefixes.
     #[inline]
-    fn first_pick(&self, text: &[u8], scratch: &ScrubScratch) -> Option<Pick<'static>> {
-        let c = self.compiled();
+    fn first_pick(&self, text: &[u8], scratch: &mut ScrubScratch) -> Option<Pick<'static>> {
         if !self.layers.runs(Layer::Secret) {
             return None;
         }
-        if !c.unkeyed.is_empty() || !(scratch.spellings.plain() || text.is_ascii()) {
-            return Some(Pick::Keyed);
+        let cut_joins = self.pick_rules(text, scratch);
+        if scratch.run.is_empty() {
+            return cut_joins.then_some(Pick::Keyed);
         }
-        if keywords_may_hold(c, text) {
-            Some(Pick::Started)
-        } else {
-            (!c.cuts_keep_starts).then_some(Pick::Keyed)
-        }
+        Some(Pick::Picked)
+    }
+
+    /// Puts the rules whose keyword `text` holds in `scratch.run`, with those
+    /// that have none, and where the keywords start in `scratch.gate_hits`.
+    /// Returns whether a digest prefix's cut may join a keyword up in `text`.
+    fn pick_rules(&self, text: &[u8], scratch: &mut ScrubScratch) -> bool {
+        let c = self.compiled();
+        let ascii = scratch.spellings.plain() || text.is_ascii();
+        let read = rule::folded(text, ascii, &mut scratch.lower);
+        let (run, gate) = (&mut scratch.run, &mut scratch.gate_hits);
+        run.clear();
+        run.extend_from_slice(&c.unkeyed);
+        gate.clear();
+        let Some(from) = c.keywords.first_literal(read) else {
+            return false;
+        };
+        let mut cut_joins = false;
+        c.keywords
+            .for_each_match(&read[from..], &mut scratch.hits, |m| {
+                let Some(&rule) = c.keyed.get(m.index) else {
+                    cut_joins = true;
+                    return;
+                };
+                run.push(rule);
+                if c.rules[rule].reads_hits() {
+                    gate.push((rule, from + m.at));
+                }
+            });
+        run.sort_unstable();
+        run.dedup();
+        cut_joins
     }
 
     /// One scan of `scanned`, which is `read` less the bytes `cuts` name, each
@@ -2853,19 +2865,6 @@ impl Scrubber {
             held
         };
         scratch.names = names;
-        held
-    }
-
-    /// [`Scrubber::names_hold_secret`], each observed secret counted.
-    pub(super) fn names_hold_secret_counted(
-        &self,
-        names: Names,
-        scratch: &mut ScrubScratch,
-        report: &mut Report,
-    ) -> bool {
-        let mut observed = Vec::new();
-        let held = self.names_hold_secret(names, scratch, &mut observed);
-        self.count_observed(observed, report);
         held
     }
 
@@ -2994,37 +2993,17 @@ impl Scrubber {
     /// reads them, counting nothing.
     #[cfg(feature = "parse")]
     pub(super) fn path_holds_secret(&self, name: &str, scratch: &mut ScrubScratch) -> bool {
-        if self.names_scoped() {
-            return self.path_holds_secret_scoped(name, scratch);
-        }
-        self.path_holds_secret_in(name, scratch, &AllKeys)
-    }
-
-    /// [`Scrubber::path_holds_secret`] under a scope or an exception.
-    #[cfg(feature = "parse")]
-    #[cold]
-    #[inline(never)]
-    fn path_holds_secret_scoped(&self, name: &str, scratch: &mut ScrubScratch) -> bool {
-        self.path_holds_secret_in(name, scratch, &self.keys_read(name))
-    }
-
-    /// [`Scrubber::path_holds_secret`], reading the keys `read` marks.
-    #[cfg(feature = "parse")]
-    #[inline]
-    fn path_holds_secret_in<R: KeyReads>(
-        &self,
-        name: &str,
-        scratch: &mut ScrubScratch,
-        read: &R,
-    ) -> bool {
         let token = self.pair_token.as_str();
         let holds = |text: &str, scratch: &mut ScrubScratch| {
             text != token && self.holds_secret(text.as_bytes(), scratch)
         };
-        (read.whole() && holds(name, scratch))
+        let read = self.keys_read(name);
+        let reads = |i: usize| read.as_ref().is_none_or(|read| read.get(i) != Some(&false));
+        let whole = read.as_ref().is_none_or(|read| !read.contains(&false));
+        (whole && holds(name, scratch))
             || keys(name)
                 .enumerate()
-                .any(|(i, key)| read.reads(i) && holds(&key, scratch))
+                .any(|(i, key)| reads(i) && holds(&key, scratch))
     }
 
     /// `name`, a field's, with each key the text and PII layers change
@@ -3038,42 +3017,13 @@ impl Scrubber {
         scratch: &mut ScrubScratch,
         report: &mut Report,
     ) -> Option<String> {
-        if self.names_scoped() {
-            return self.masked_path_scoped(name, scratch, report);
-        }
-        self.masked_path_in(name, scratch, report, &AllKeys)
-    }
-
-    /// [`Scrubber::masked_path`] under a scope or an exception.
-    #[cfg(feature = "parse")]
-    #[cold]
-    #[inline(never)]
-    fn masked_path_scoped(
-        &self,
-        name: &str,
-        scratch: &mut ScrubScratch,
-        report: &mut Report,
-    ) -> Option<String> {
-        self.masked_path_in(name, scratch, report, &self.keys_read(name))
-    }
-
-    /// [`Scrubber::masked_path`], writing the keys `read` marks.
-    #[cfg(feature = "parse")]
-    #[inline]
-    fn masked_path_in<R: KeyReads>(
-        &self,
-        name: &str,
-        scratch: &mut ScrubScratch,
-        report: &mut Report,
-        read: &R,
-    ) -> Option<String> {
+        let read = self.keys_read(name);
         let mut out: Option<String> = None;
         for (n, key) in keys(name).enumerate() {
-            let masked = if read.reads(n) {
-                self.mask_name(key.as_bytes(), scratch, report)
-            } else {
-                None
-            };
+            let reads = read.as_ref().is_none_or(|read| read.get(n) != Some(&false));
+            let masked = reads
+                .then(|| self.mask_name(key.as_bytes(), scratch, report))
+                .flatten();
             if masked.is_some() && out.is_none() {
                 let mut before = String::with_capacity(name.len() + 16);
                 keys(name)
@@ -3163,9 +3113,15 @@ impl Scrubber {
             let first = &found[i];
             let mut end = first.secret.end;
             let mut j = i + 1;
-            while j < found.len() && found[j].secret.start <= end {
-                end = end.max(found[j].secret.end);
-                j += 1;
+            loop {
+                while j < found.len() && found[j].secret.start <= end {
+                    end = end.max(found[j].secret.end);
+                    j += 1;
+                }
+                let to = field::past_line(text, first.secret.start..end, &self.credentials);
+                if to == std::mem::replace(&mut end, to) {
+                    break;
+                }
             }
             out.extend_from_slice(&text[at..first.secret.start]);
             let to = out.len();
@@ -3204,47 +3160,24 @@ impl Scrubber {
         mut on: impl FnMut(usize, Outcome) -> bool,
     ) {
         let c = self.compiled();
-        // `Started` follows both checks.
-        let started = matches!(pick, Pick::Started);
-        if !started && scratch.owner != c.id {
+        if scratch.owner != c.id {
             *scratch = self.scratch();
         }
-        if !started && !self.layers.runs(Layer::Secret) {
+        if !self.layers.runs(Layer::Secret) {
             return;
         }
-        // Clean ASCII text is ruled out before it is copied.
-        let ascii = started || scratch.spellings.plain() || text.is_ascii();
-        scratch.run.clear();
-        if let Pick::Only(only) = pick {
-            scratch.run.extend_from_slice(only);
-        } else {
-            if !started && ascii && c.unkeyed.is_empty() && !keywords_may_hold(c, text) {
-                return;
+        match pick {
+            Pick::Keyed => _ = self.pick_rules(text, scratch),
+            Pick::Picked => {}
+            Pick::Only(only) => {
+                scratch.run.clear();
+                scratch.run.extend_from_slice(only);
             }
-            rule::fold_into(text, ascii, &mut scratch.lower);
-            if !ascii
-                && c.unkeyed.is_empty()
-                && !c.keyword_starts.may_hold(scratch.lower.iter().copied())
-            {
-                return;
-            }
-            scratch.run.extend_from_slice(&c.unkeyed);
-            let (keyed, run, gate) = (&c.keyed, &mut scratch.run, &mut scratch.gate_hits);
-            gate.clear();
-            c.keywords
-                .for_each_match(&scratch.lower, &mut scratch.hits, |m| {
-                    let rule = keyed[m.index];
-                    run.push(rule);
-                    if c.rules[rule].reads_hits() {
-                        gate.push((rule, m.at));
-                    }
-                });
-            scratch.run.sort_unstable();
-            scratch.run.dedup();
         }
         if scratch.run.is_empty() {
             return;
         }
+        let ascii = scratch.spellings.plain() || text.is_ascii();
         // gitleaks' rules read `\s` as ASCII white space only.
         let read = if ascii {
             text
@@ -3253,7 +3186,12 @@ impl Scrubber {
         };
         // A keyword starts in ASCII text where it starts in the fold.
         let located = ascii && !matches!(pick, Pick::Only(_));
+        scratch.spellings.open.restart();
         for &i in &scratch.run {
+            // A command rule reads `text`, where `read` has other blanks.
+            if !ascii {
+                scratch.spellings.open.restart();
+            }
             let hits = (located && c.rules[i].reads_hits()).then(|| {
                 let gate = &scratch.gate_hits;
                 let from = gate.partition_point(|h| h.0 < i);
@@ -3272,7 +3210,7 @@ impl Scrubber {
                 },
                 self.allow_marker == AllowMarker::Honour,
                 &mut scratch.caps[i],
-                (&mut scratch.keyword_hits, hits),
+                (&mut scratch.keyword_hits, hits, &mut scratch.spellings.open),
                 |o| on(i, o),
             );
         }
@@ -3354,21 +3292,8 @@ fn user_password(value: &[u8], mask: impl FnOnce(&[u8]) -> Option<Vec<u8>>) -> O
     Some(out)
 }
 
-/// What opens a command-line flag: `-` and `/`, PowerShell's dashes, and the
-/// full-width ones Windows maps to `-` and `/` for a program that reads its
-/// line as ANSI.
-const FLAG_DASHES: [char; 9] = [
-    '-', '/', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{fe63}', '\u{ff0d}', '\u{ff0f}',
-];
-
-/// Whether `value` holds a closer of the typographic quote `flag` opens and
-/// leaves open, by PowerShell's quote sets, as the C runtime splits
-/// `“hunter 2”` into `“hunter` and `2”`.
-fn closes_split_quote(flag: &str, value: &[u8]) -> bool {
-    field::unclosed_quote(flag).is_some_and(|closers| {
-        std::str::from_utf8(value).is_ok_and(|v| field::closer_end(v, closers).is_some())
-    })
-}
+/// What opens a command-line flag: `-` and `/`, and PowerShell's dashes.
+const FLAG_DASHES: [char; 5] = ['-', '/', '\u{2013}', '\u{2014}', '\u{2015}'];
 
 /// The name the item before an argument gives it, in
 /// [`Scrubber::scrub_argument_with`] and in a record's lists. A switch gives
@@ -3458,7 +3383,7 @@ pub(super) fn holds_value(credentials: &CredentialMatcher, item: &str) -> bool {
     let Some((key, value)) = bare.split_once(['=', ':']) else {
         return false;
     };
-    let slash = item.starts_with(['/', '\u{ff0f}']);
+    let slash = item.starts_with('/');
     bare.len() < item.len()
         && !value.is_empty()
         && key.chars().next().is_some_and(char::is_alphabetic)
@@ -3550,17 +3475,6 @@ fn ascii_spaces<'t>(text: &'t [u8], out: &'t mut Vec<u8>) -> &'t [u8] {
         out.extend_from_slice(chunk.invalid());
     }
     out
-}
-
-/// Whether ASCII `text` may hold a keyword of the rules in `c`, read in blocks.
-fn keywords_may_hold(c: &Compiled, text: &[u8]) -> bool {
-    #[cfg(test)]
-    if field::plain_forced_off() {
-        return c
-            .keyword_starts
-            .may_hold(text.iter().map(u8::to_ascii_lowercase));
-    }
-    c.keyword_starts.may_hold_folded(text, Fold::Lower)
 }
 
 #[cfg(test)]
@@ -3683,6 +3597,8 @@ enum Role {
     Kind,
     /// It names the sibling its key starts with, as `cs1Label` names `cs1`.
     Label,
+    /// It holds the text of the XML element its object is, as `#text` does.
+    Text,
     /// None of them.
     Other,
 }
@@ -3691,7 +3607,7 @@ enum Role {
 /// after a separator or a capital, as cloud tags, container env lists, header
 /// lists and `ParameterKey` write them.
 fn role_of(key: &str) -> Role {
-    use Role::{Kind, Label, Name, Other, Value};
+    use Role::{Kind, Label, Name, Other, Text, Value};
     let b = key.as_bytes();
     let words: &[(&str, Role)] = match b.last().map(u8::to_ascii_lowercase) {
         Some(b'e') => &[
@@ -3709,14 +3625,13 @@ fn role_of(key: &str) -> Role {
         ],
         Some(b'r') => &[("header", Name)],
         Some(b'l') => &[("val", Value), ("label", Label)],
-        Some(b't') => &[("object", Kind)],
+        Some(b't') => &[("object", Kind), ("#text", Text)],
         Some(b's') => &[("values", Value), ("class", Kind)],
         _ => return Other,
     };
     let ends_in = |w: &str| {
         let at = b.len().wrapping_sub(w.len());
-        b.len() >= w.len()
-            && b[at..].eq_ignore_ascii_case(w.as_bytes())
+        ends_with_fold(b, w.as_bytes())
             && (at == 0 || !b[at - 1].is_ascii_alphanumeric() || b[at].is_ascii_uppercase())
     };
     words
@@ -3725,12 +3640,14 @@ fn role_of(key: &str) -> Role {
         .map_or(Other, |&(_, role)| role)
 }
 
+/// The words that alone name a pair's value.
+const NAME_WORDS: [&[u8]; 4] = [b"name", b"key", b"field", b"header"];
+
 /// Whether `key` is a pair's role word alone, either case: `name`, `key`,
 /// `field`, `header`, `value` or `val`, and not `displayName`.
 fn is_role_word(key: &str) -> bool {
-    ["name", "key", "field", "header", "value", "val"]
-        .iter()
-        .any(|w| key.eq_ignore_ascii_case(w))
+    let mut words = NAME_WORDS.into_iter().chain([&b"value"[..], b"val"]);
+    words.any(|w| key.as_bytes().eq_ignore_ascii_case(w))
 }
 
 /// Whether `key` holds a header's name in a header list's item: a role word
@@ -3745,40 +3662,31 @@ fn names_header(key: &str) -> bool {
         _ => b,
     };
     let rest = if rest.is_empty() { b } else { rest };
-    ["name", "key", "field", "header"]
-        .iter()
-        .any(|w| rest.eq_ignore_ascii_case(w.as_bytes()))
+    NAME_WORDS.iter().any(|w| rest.eq_ignore_ascii_case(w))
 }
 
 /// Whether `key` holds `headers`, either case, as a whole word, as
-/// `headers_in`, `request_headers` and `requestHeaders` do.
+/// `headers_in`, `requestHeaders` and `HTTPHeaders` do. A letter past ASCII
+/// is none of the word's.
 fn holds_headers(key: &str) -> bool {
-    const WORD: &[u8] = b"headers";
-    let b = key.as_bytes();
-    b.len() >= WORD.len()
-        && b.windows(WORD.len()).enumerate().any(|(at, w)| {
-            w[0] | 0x20 == b'h'
-                && w.eq_ignore_ascii_case(WORD)
-                && (at == 0
-                    || !b[at - 1].is_ascii_alphanumeric()
-                    || b[at].is_ascii_uppercase() && b[at - 1].is_ascii_lowercase())
-                && b.get(at + WORD.len())
-                    .is_none_or(|c| !c.is_ascii_alphanumeric() || c.is_ascii_uppercase())
-        })
+    let is = |w: &[u8]| w[0] | 0x20 == b'h' && w.eq_ignore_ascii_case(b"headers");
+    // Few keys hold the letters, and splitting one into words costs more than looking.
+    key.as_bytes().windows(7).any(is)
+        && crate::sub::text::names::name_words(key)
+            .flat_map(|word| word.split(|c: char| !c.is_ascii()))
+            .any(|word| word.eq_ignore_ascii_case("headers"))
 }
 
 /// `r` widened so it neither starts nor ends inside a UTF-8 character, and
 /// past the combining marks after it, so none is left to sit on the token.
 fn char_bounds(text: &[u8], r: Range<usize>) -> Range<usize> {
-    let inside = |i: usize| text.get(i).is_some_and(|b| b & 0xC0 == 0x80);
-    let mut start = r.start;
-    while start > 0 && inside(start) {
-        start -= 1;
-    }
-    let mut end = r.end;
-    while inside(end) {
-        end += 1;
-    }
+    // A character has at most 3 bytes after its first.
+    let inside = |i: &usize| text.get(*i).is_some_and(|b| b & 0xC0 == 0x80);
+    let start = r.start
+        - (0..r.start.min(3))
+            .take_while(|n| inside(&(r.start - n)))
+            .count();
+    let mut end = r.end + (r.end..r.end + 3).take_while(inside).count();
     while let Some(mark) = text
         .get(end..text.len().min(end + 4))
         .and_then(|head| head.utf8_chunks().next()?.valid().chars().next())
@@ -3921,76 +3829,6 @@ fn shift_back<'s>(
     for span in spans {
         *span = moved(span.start)..moved(span.end);
     }
-}
-
-/// `layer` over `text`, or over its shadow when `written` says the text may
-/// hold a terminal code, each code put back where the layer's edits leave it.
-/// A code inside a value the layer masks goes with the value. A text holding a
-/// code is read twice: with each code dropped, so a value it splits reads as a
-/// terminal shows it, then what that left with each blanked, so a code that
-/// alone sets a value apart still bounds it. Each read masks what it finds.
-#[inline]
-fn through_shadow<T: field::Shadowed + ?Sized>(
-    text: &T,
-    written: &mut Written,
-    report: &mut Report,
-    mut layer: impl FnMut(&T, &mut Written, &mut Report) -> Option<T::Owned>,
-) -> Option<T::Owned> {
-    if !written.coded {
-        return layer(text, written, report);
-    }
-    through_coded(text, written, report, &mut layer)
-}
-
-/// [`through_shadow`] for a text that may hold a code. Out of line, so a text
-/// with none calls its layer in place.
-#[inline(never)]
-fn through_coded<T: field::Shadowed + ?Sized>(
-    text: &T,
-    written: &mut Written,
-    report: &mut Report,
-    layer: &mut dyn FnMut(&T, &mut Written, &mut Report) -> Option<T::Owned>,
-) -> Option<T::Owned> {
-    let Some((read, codes)) = text.shadow(field::Form::Dropped) else {
-        return layer(text, written, report);
-    };
-    if !codes.iter().any(|(place, _)| place.is_empty()) {
-        return read_shadow(text, &read, codes, written, |r, w| layer(r, w, report));
-    }
-    let (mut first, mut second) = (report.clone(), report.clone());
-    first.clear();
-    second.clear();
-    let joined = read_shadow(text, &read, codes, written, |r, w| layer(r, w, &mut first));
-    let current = joined.as_ref().map_or(text, Borrow::borrow);
-    let bounded = current
-        .shadow(field::Form::Blanked)
-        .and_then(|(read, codes)| {
-            read_shadow(current, &read, codes, written, |r, w| {
-                layer(r, w, &mut second)
-            })
-        });
-    report.absorb_reread(&first, &second);
-    bounded.or(joined)
-}
-
-/// `layer` over `read`, the shadow of `text` that `codes` says it stands in
-/// for, with `written`'s places moved into the shadow and back.
-fn read_shadow<T: field::Shadowed + ?Sized>(
-    text: &T,
-    read: &T::Owned,
-    codes: field::Codes,
-    written: &mut Written,
-    layer: impl FnOnce(&T, &mut Written) -> Option<T::Owned>,
-) -> Option<T::Owned> {
-    field::into_shadow(&codes, written.places());
-    written.codes = codes;
-    let out = layer(read.borrow(), written);
-    let codes = std::mem::take(&mut written.codes);
-    field::out_of_shadow(&codes, written.places());
-    out.map(|mut out| {
-        text.restore(&mut out, &codes);
-        out
-    })
 }
 
 #[cfg(test)]

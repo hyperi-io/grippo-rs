@@ -105,6 +105,24 @@ pub(crate) fn frame_of<'b, B>(
     }
 }
 
+/// The scanner for `config`, and the decoder that comes before it when the
+/// stream isn't UTF-8, which then drops the one byte order mark at the start.
+fn readers(config: &StreamConfig) -> (Scanner, Option<Text>) {
+    let mut scanner = Scanner::new(config);
+    let text = Text::new(config.encoding);
+    if text.is_some() {
+        scanner.rule_bom();
+    }
+    (scanner, text)
+}
+
+/// [`StreamConfig::check`], its refusal an [`io::ErrorKind::InvalidInput`].
+fn readable(config: &StreamConfig) -> io::Result<()> {
+    config
+        .check()
+        .map_err(|refused| io::Error::new(io::ErrorKind::InvalidInput, refused))
+}
+
 /// Where a [`Feed`] puts what it frames.
 pub(crate) trait Emit<'a> {
     /// A record the input held whole.
@@ -161,10 +179,11 @@ const JOIN_STEP: usize = 256;
 impl Feed {
     #[inline]
     pub(crate) fn new(config: &StreamConfig) -> Self {
+        let (scanner, text) = readers(config);
         Self {
-            scanner: Scanner::new(config),
+            scanner,
             held: Vec::new(),
-            text: Text::new(config.encoding),
+            text,
             decoded: Vec::new(),
             idle: false,
         }
@@ -193,6 +212,17 @@ impl Feed {
         self.held.len()
     }
 
+    /// Give `each` the whole records at the front of `input` and return the
+    /// bytes they took, none when the feed holds or decodes bytes.
+    #[inline]
+    pub(crate) fn whole<'a>(&mut self, input: &'a [u8], each: impl FnMut(&'a [u8])) -> usize {
+        if self.held.is_empty() && self.text.is_none() {
+            self.scanner.records(input, each)
+        } else {
+            0
+        }
+    }
+
     /// Frame `input`, the next bytes of the stream, `eof` when it is the
     /// last, giving each frame to `emit`.
     #[inline]
@@ -216,9 +246,9 @@ impl Feed {
         self.push_utf8(&decoded, eof, &mut Owned(emit, PhantomData));
         if self.text.as_ref().is_some_and(Text::is_utf8) {
             self.text = None;
-            decoded = Vec::new();
+        } else {
+            self.decoded = decoded;
         }
-        self.decoded = decoded;
     }
 
     /// Frame `input`, UTF-8 the scanner reads as it is.
@@ -289,6 +319,10 @@ impl Feed {
 
 /// Read the frames of `config`'s split from `reader`, each one owned.
 ///
+/// A split [`FramingPlan::new`](crate::framing::FramingPlan::new) refuses under the
+/// config's encoding gives one [`io::ErrorKind::InvalidInput`] error holding
+/// the [`FramingConfigError`](crate::framing::FramingConfigError), and no frame.
+///
 /// ```
 /// use grippo::framing::{StreamFrame, frames};
 /// use grippo::framing::{StreamConfig, StreamSplit};
@@ -305,6 +339,7 @@ pub fn frames<R: BufRead>(reader: R, config: &StreamConfig) -> Frames<R> {
         feed: Feed::new(config),
         ready: VecDeque::new(),
         done: false,
+        refused: readable(config).err(),
         failed: None,
     }
 }
@@ -313,13 +348,16 @@ pub fn frames<R: BufRead>(reader: R, config: &StreamConfig) -> Frames<R> {
 ///
 /// A read error is an item, and the next read tries again. A second error of
 /// the same kind in a row ends the stream as the end of input does, so a
-/// reader that keeps failing doesn't keep the iterator going.
+/// reader that keeps failing doesn't keep the iterator going. A read that would
+/// block or timed out never ends it, as what the reader waits for may still come.
 #[derive(Debug)]
 pub struct Frames<R> {
     reader: R,
     feed: Feed,
     ready: VecDeque<StreamFrame<Vec<u8>>>,
     done: bool,
+    /// Why the config can't be read, until it is given out.
+    refused: Option<io::Error>,
     /// The kind of the read error just before, until a read succeeds.
     failed: Option<io::ErrorKind>,
 }
@@ -341,6 +379,10 @@ impl<R: BufRead> Iterator for Frames<R> {
     type Item = io::Result<StreamFrame<Vec<u8>>>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(refused) = self.refused.take() {
+            self.done = true;
+            return Some(Err(refused));
+        }
         loop {
             if let Some(frame) = self.ready.pop_front() {
                 return Some(Ok(frame));
@@ -351,7 +393,13 @@ impl<R: BufRead> Iterator for Frames<R> {
             let input = match self.reader.fill_buf() {
                 Ok(input) => input,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if self.failed != Some(e.kind()) => {
+                Err(e)
+                    if self.failed != Some(e.kind())
+                        || matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                {
                     self.failed = Some(e.kind());
                     return Some(Err(e));
                 }

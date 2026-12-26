@@ -20,27 +20,15 @@
     reason = "a bench case that fails to build is a bench bug"
 )]
 
+#[path = "common/sinks.rs"]
+mod sinks;
+
 use std::fmt::Write as _;
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use grippo::format::prometheus::{PrometheusLine, PrometheusReader};
-use grippo::parse::{FieldSink, FieldValue, SinkMark};
-
-/// Counts the bytes written, so nothing is kept.
-struct Count(usize);
-
-impl<'a> FieldSink<'a> for Count {
-    fn field(&mut self, _name: &str, value: FieldValue<'a>) {
-        self.0 += value.bytes.len();
-    }
-    fn push_prefix(&mut self, _prefix: &str) {}
-    fn pop_prefix(&mut self) {}
-    fn mark(&self) -> SinkMark {
-        SinkMark(0)
-    }
-    fn rollback(&mut self, _mark: SinkMark) {}
-}
+use sinks::Count;
 
 /// A scrape of 40 counters, 20 gauges and 10 histograms of 12 buckets, each
 /// with 2 to 4 labels.
@@ -96,7 +84,7 @@ fn benches(c: &mut Criterion) {
         .iter()
         .filter(|l| {
             matches!(
-                reader.line(l.as_bytes(), &mut Count(0)),
+                reader.line(l.as_bytes(), &mut Count::default()),
                 Ok(PrometheusLine::Sample(_))
             )
         })

@@ -21,15 +21,18 @@ use pyo3::types::{
 };
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python, pyfunction, wrap_pyfunction};
 
-use super::{ConvertError, choice, row};
+use super::ConvertError;
+use crate::arguments::{Row, as_kind, named};
 use crate::errors::{classed, guarded};
 use crate::fields::readable;
+use crate::mapping::int_digits;
 
 /// Add the conversions to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_int, m)?)?;
     m.add_function(wrap_pyfunction!(parse_float, m)?)?;
     m.add_function(wrap_pyfunction!(parse_bool, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_bool_words, m)?)?;
     m.add_function(wrap_pyfunction!(parse_ip, m)?)?;
     m.add_function(wrap_pyfunction!(to_int, m)?)?;
     m.add_function(wrap_pyfunction!(to_float, m)?)?;
@@ -67,17 +70,14 @@ fn width_of(bits: u32) -> PyResult<Width> {
 
 /// An `IpText(text, addr)` row.
 fn ip_row<'py>(py: Python<'py>, found: &IpText<'_>) -> PyResult<Bound<'py, PyAny>> {
-    row(py, "IpText")?.call1((found.text, found.addr.to_string()))
+    static IP_TEXT: Row = Row::new("grippo._text_types", "IpText");
+    IP_TEXT.of(py, (found.text, found.addr.to_string()))
 }
 
-const SYNTAX_INT: &[&str] = &[
-    "hex_or_decimal",
-    "auto_radix",
-    "decimal",
-    "java",
-    "java_decode",
-];
-const SYNTAX_PLAIN: &[&str] = &["rust", "java"];
+/// The conversion one syntax runs on a text.
+type Read<'t, T> = fn(&'t str) -> Result<T, RustError>;
+type ReadInt = fn(&str) -> Result<i64, RustError>;
+type ReadFloat = fn(&str, Width) -> Result<f64, RustError>;
 
 /// `text` as an `int`: `hex_or_decimal` reads `0x` hex or decimal after trimming, `auto_radix`
 /// reads the base from its prefix, `decimal` reads decimal only, `java` reads the
@@ -86,17 +86,20 @@ const SYNTAX_PLAIN: &[&str] = &["rust", "java"];
 #[pyfunction(name = "convert_parse_int")]
 #[pyo3(signature = (text, *, syntax="hex_or_decimal"))]
 fn parse_int(text: &Bound<'_, PyString>, syntax: &str) -> PyResult<i64> {
+    static READS: [(&str, ReadInt); 5] = [
+        ("hex_or_decimal", convert::parse_int),
+        ("auto_radix", |s| {
+            convert::parse_int_as(s, IntSyntax::AutoRadix)
+        }),
+        ("decimal", |s| {
+            convert::parse_int_as(s, IntSyntax::DecimalOnly)
+        }),
+        ("java", java_convert::parse_int),
+        ("java_decode", java_convert::decode),
+    ];
     guarded(|| {
-        let which = choice("syntax", syntax, SYNTAX_INT)?;
-        let text = readable(text)?;
-        match which {
-            0 => convert::parse_int(&text),
-            1 => convert::parse_int_as(&text, IntSyntax::AutoRadix),
-            2 => convert::parse_int_as(&text, IntSyntax::DecimalOnly),
-            3 => java_convert::parse_int(&text),
-            _ => java_convert::decode(&text),
-        }
-        .map_err(convert_error)
+        let read = named(&READS, "syntax", syntax)?;
+        read(&readable(text)?).map_err(convert_error)
     })
 }
 
@@ -117,15 +120,13 @@ fn java_trim(text: &Bound<'_, PyString>) -> PyResult<String> {
 #[pyo3(signature = (text, *, width=64, syntax="rust"))]
 fn parse_float(text: &Bound<'_, PyString>, width: u32, syntax: &str) -> PyResult<f64> {
     guarded(|| {
-        let which = choice("syntax", syntax, SYNTAX_PLAIN)?;
+        let reads: [(&str, ReadFloat); 2] = [
+            ("rust", convert::parse_float),
+            ("java", java_convert::parse_float),
+        ];
+        let read = named(&reads, "syntax", syntax)?;
         let width = width_of(width)?;
-        let text = readable(text)?;
-        if which == 0 {
-            convert::parse_float(&text, width)
-        } else {
-            java_convert::parse_float(&text, width)
-        }
-        .map_err(convert_error)
+        read(&readable(text)?, width).map_err(convert_error)
     })
 }
 
@@ -134,15 +135,19 @@ fn parse_float(text: &Bound<'_, PyString>, width: u32, syntax: &str) -> PyResult
 #[pyo3(signature = (text, *, syntax="rust"))]
 fn parse_bool(text: &Bound<'_, PyString>, syntax: &str) -> PyResult<bool> {
     guarded(|| {
-        let which = choice("syntax", syntax, SYNTAX_PLAIN)?;
-        let text = readable(text)?;
-        if which == 0 {
-            convert::parse_bool(&text)
-        } else {
-            java_convert::parse_bool(&text)
-        }
-        .map_err(convert_error)
+        let reads: [(&str, Read<'_, bool>); 2] = [
+            ("rust", convert::parse_bool),
+            ("java", java_convert::parse_bool),
+        ];
+        let read = named(&reads, "syntax", syntax)?;
+        read(&readable(text)?).map_err(convert_error)
     })
+}
+
+/// `text` as a `bool`: `true`, `yes`, `on` or `1`, or `false`, `no`, `off` or `0`.
+#[pyfunction(name = "convert_parse_bool_words")]
+fn parse_bool_words(text: &Bound<'_, PyString>) -> PyResult<bool> {
+    guarded(|| convert::parse_bool_words(&readable(text)?).map_err(convert_error))
 }
 
 /// `text` as an IP address: an `IpText(text, addr)`.
@@ -154,15 +159,13 @@ fn parse_ip<'py>(
     syntax: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
     guarded(|| {
-        let which = choice("syntax", syntax, SYNTAX_PLAIN)?;
         let text = readable(text)?;
-        let found = if which == 0 {
-            convert::parse_ip(&text)
-        } else {
-            java_convert::parse_ip(&text)
-        }
-        .map_err(convert_error)?;
-        ip_row(py, &found)
+        let reads: [(&str, Read<'_, IpText<'_>>); 2] = [
+            ("rust", convert::parse_ip),
+            ("java", java_convert::parse_ip),
+        ];
+        let read = named(&reads, "syntax", syntax)?;
+        ip_row(py, &read(&text).map_err(convert_error)?)
     })
 }
 
@@ -171,19 +174,23 @@ fn value_of<'a>(value: &'a Bound<'_, PyAny>) -> PyResult<Value<'a>> {
     if value.is_none() {
         return Ok(Value::Null);
     }
-    if let Ok(flag) = value.cast::<PyBool>() {
+    if let Some(flag) = as_kind::<PyBool>(value) {
         return Ok(Value::Bool(flag.is_true()));
     }
     if value.is_instance_of::<PyInt>() {
         if let Ok(n) = value.extract::<i64>() {
             return Ok(Value::Int(n));
         }
-        return value
-            .extract::<u64>()
-            .map(Value::UInt)
+        if let Ok(n) = value.extract::<u64>() {
+            return Ok(Value::UInt(n));
+        }
+        // Past 64 bits an `int` reads as its digits do, and past Python's digit limit it's
+        // `out_of_range`.
+        return int_digits(value)
+            .map(|digits| Value::Str(Cow::Owned(digits)))
             .map_err(|_| convert_error(RustError::OutOfRange));
     }
-    if let Ok(x) = value.cast::<PyFloat>() {
+    if let Some(x) = as_kind::<PyFloat>(value) {
         return Ok(Value::Float(x.value()));
     }
     if let Ok(text) = value.cast::<PyString>() {
@@ -217,8 +224,11 @@ fn to_int(value: &Bound<'_, PyAny>) -> PyResult<i64> {
 fn to_float(value: &Bound<'_, PyAny>, width: u32) -> PyResult<f64> {
     guarded(|| {
         let width = width_of(width)?;
-        let value = value_of(value)?;
-        convert::float(&value, width).map_err(convert_error)
+        let read = convert::float(&value_of(value)?, width).map_err(convert_error)?;
+        if read.is_infinite() && value.is_instance_of::<PyInt>() {
+            return Err(convert_error(RustError::OutOfRange));
+        }
+        Ok(read)
     })
 }
 

@@ -135,10 +135,10 @@ impl Classify for crate::sub::formats::format::cloud::CloudLogError {
 
 #[cfg(feature = "format-dissect")]
 impl Classify for crate::sub::formats::format::dissect::DissectError {
-    /// [`ErrorClass::Refused`] for a modifier dissect doesn't run.
+    /// [`ErrorClass::Refused`] for a modifier dissect doesn't run and text it can't write.
     fn class(&self) -> ErrorClass {
         match self {
-            Self::Modifier(_) => ErrorClass::Refused,
+            Self::Modifier(_) | Self::Literal(_) => ErrorClass::Refused,
             Self::Unclosed(_) | Self::Adjacent(_) | Self::NoKey | Self::Unpaired(_) => {
                 ErrorClass::Malformed
             }
@@ -343,6 +343,7 @@ mod tests {
             (DissectError::Unclosed(0), ErrorClass::Malformed),
             (DissectError::Adjacent(0), ErrorClass::Malformed),
             (DissectError::Modifier("->".into()), ErrorClass::Refused),
+            (DissectError::Literal(0), ErrorClass::Refused),
             (DissectError::NoKey, ErrorClass::Malformed),
             (DissectError::Unpaired("k".into()), ErrorClass::Malformed),
         ];

@@ -37,7 +37,6 @@ impl<'a> Line<'a> {
 }
 
 impl<'a> Record<'a> for Line<'a> {
-    /// The line's one field is the only value there is.
     type At = ();
 
     fn find<K: AsRef<str>>(self, path: &[K]) -> Result<(), Miss> {
@@ -65,10 +64,6 @@ impl<'a> Record<'a> for Line<'a> {
 
     fn value_exact(self, (): ()) -> Result<Value<'a>, Miss> {
         self.value(())
-    }
-
-    fn scalar(self, (): ()) -> Result<Option<Value<'a>>, Miss> {
-        self.value(()).map(Some)
     }
 
     fn text(self, (): ()) -> Result<Cow<'a, str>, Miss> {

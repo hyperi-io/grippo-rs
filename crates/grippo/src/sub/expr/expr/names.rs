@@ -9,13 +9,15 @@
 //! [`names`]: the field paths and calls in any CEL text cel's lexer reads,
 //! including forms [`super::Program`] refuses.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
+
+use indexmap::IndexSet;
 
 use crate::sub::core::ErrorClass;
 
-use super::lex::{self, Braces, Tok, Token, dotted_run};
-use super::parse::{INDEXED, RefusalError, is_name, length_refusal};
+use super::lex::{self, Braces, Tok, Token, dotted_run, tok};
+use super::parse::{RefusalError, is_name, length_refusal};
 use crate::sub::expr::path::Path;
 
 /// The method calls cel's parser expands as macros, by name, argument count
@@ -39,7 +41,13 @@ const MACROS: &[(&str, usize, usize)] = &[
     ("transformMap", 4, 2),
     ("transformMapEntry", 3, 2),
     ("transformMapEntry", 4, 2),
+    ("optMap", 2, 1),
+    ("optFlatMap", 2, 1),
 ];
+
+pub(super) fn is_macro(name: &str) -> bool {
+    MACROS.iter().any(|&(m, _, _)| m == name)
+}
 
 /// What a CEL expression reads and calls.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,17 +123,17 @@ pub fn names(text: &str) -> Result<Names<'_>, RefusalError> {
     // Text cel parses has its fields from cel's tree, so the tokens' are not kept.
     #[cfg(feature = "expr-cel")]
     let calls = match super::fallback::reads(text, true) {
-        Some(read) => from_tree(read, &tokens, &mut fields, scan(text, &tokens, None)),
-        None => scan(text, &tokens, Some(&mut fields)),
+        Some(read) => from_tree(read, &tokens, &mut fields, scan(&tokens, None)),
+        None => scan(&tokens, Some(&mut fields)),
     };
     #[cfg(not(feature = "expr-cel"))]
-    let calls = scan(text, &tokens, Some(&mut fields));
+    let calls = scan(&tokens, Some(&mut fields));
     // Each field the lowering reads is listed whatever the other reads say.
     for lowered in super::parse::paths(text) {
         fields.add(lowered.0);
     }
     Ok(Names {
-        fields: fields.paths,
+        fields: fields.paths.into_iter().collect(),
         calls,
     })
 }
@@ -133,37 +141,21 @@ pub fn names(text: &str) -> Result<Names<'_>, RefusalError> {
 /// The field paths listed so far, each once, in the order first listed.
 #[derive(Default)]
 struct Fields {
-    paths: Vec<Path>,
-    /// Each path's text, once there are more than [`INDEXED`]. A path's text
-    /// tells its keys apart: a key holding a dot, a bracket or a quote is
-    /// written in brackets and escaped.
-    index: HashSet<String, ahash::RandomState>,
+    paths: IndexSet<Path, ahash::RandomState>,
 }
 
 impl Fields {
     fn add(&mut self, keys: Vec<String>) {
-        let Ok(path) = Path::from_keys(keys) else {
-            return;
-        };
-        if self.paths.len() <= INDEXED {
-            if !self.paths.contains(&path) {
-                self.paths.push(path);
-            }
-            return;
-        }
-        if self.index.is_empty() {
-            self.index
-                .extend(self.paths.iter().map(ToString::to_string));
-        }
-        if self.index.insert(path.to_string()) {
-            self.paths.push(path);
+        if let Ok(path) = Path::from_keys(keys) {
+            self.paths.insert(path);
         }
     }
 }
 
 /// Adds the paths cel's tree reads to `fields`, and names each of `calls` by
 /// what cel resolves it to. A call the tree has and the tokens don't is added.
-/// A macro has no call in the tree and keeps the tokens' reading.
+/// A macro keeps the tokens' reading, as the tree has the calls it expands to
+/// in its place.
 #[cfg(feature = "expr-cel")]
 fn from_tree<'a>(
     read: super::fallback::Reads,
@@ -191,6 +183,9 @@ fn from_tree<'a>(
             continue;
         };
         if let Some(&at) = listed.get(&name.span.start) {
+            if is_macro(calls[at].name) {
+                continue;
+            }
             calls[at].function = call.function;
             calls[at].method = call.method;
         } else if let Tok::Ident(w) | Tok::Quoted(w) = name.tok {
@@ -212,7 +207,6 @@ fn from_tree<'a>(
 struct Bound<'a> {
     /// Each variable with the bracket depth inside its call, the deepest last.
     stack: Vec<(&'a str, usize)>,
-    /// How many of `stack` bind each name.
     count: HashMap<&'a str, usize>,
 }
 
@@ -240,9 +234,9 @@ impl<'a> Bound<'a> {
     }
 }
 
-/// The calls `text`'s tokens make, named as written, and the fields they read,
-/// added to `fields` when there is one.
-fn scan<'a>(text: &'a str, tokens: &[Token<'a>], mut fields: Option<&mut Fields>) -> Vec<Call<'a>> {
+/// The calls `tokens` make, named as written, and the fields they read, added
+/// to `fields` when there is one.
+fn scan<'a>(tokens: &[Token<'a>], mut fields: Option<&mut Fields>) -> Vec<Call<'a>> {
     let mut calls = Vec::new();
     let mut bound = Bound::default();
     let mut depth = 0;
@@ -252,11 +246,11 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>], mut fields: Option<&mut Fields>
     let mut plain_until = 0;
     let mut i = 0;
     while let Some(token) = tokens.get(i) {
-        braces.note(tokens, text, i);
+        braces.note(tokens, i);
         match &token.tok {
             // A field label of a message literal is a name cel reads as one
             // of the message's, never a field.
-            Tok::Ident(_) | Tok::Quoted(_) if braces.labels(tokens, text, i) => {}
+            Tok::Ident(_) | Tok::Quoted(_) if braces.labels(tokens, i) => {}
             Tok::LParen => depth += 1,
             Tok::RParen => {
                 bound.close(depth);
@@ -265,9 +259,9 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>], mut fields: Option<&mut Fields>
             // A backtick-quoted name before `(` is listed too, though cel
             // refuses it there, so a caller blocking a call still sees it.
             Tok::Ident(w) | Tok::Quoted(w)
-                if is_tok(tokens, i + 1, &Tok::LParen) && is_name(&token.tok) =>
+                if tok(tokens, i + 1) == Some(&Tok::LParen) && is_name(&token.tok) =>
             {
-                let method = member(tokens, text, i);
+                let method = member(tokens, i);
                 calls.push(Call {
                     name: w,
                     function: (*w).to_owned(),
@@ -275,7 +269,7 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>], mut fields: Option<&mut Fields>
                     method,
                 });
                 if method {
-                    for v in binders(tokens, text, i, w, &mut counts) {
+                    for v in binders(tokens, i, w, &mut counts) {
                         bound.bind(v, depth + 1);
                     }
                 }
@@ -283,19 +277,19 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>], mut fields: Option<&mut Fields>
             // A name after a dot on a value is read with the path before it.
             // After a dot on none, as in `.a`, it's cel's absolute name, a
             // field whatever a comprehension binds.
-            tok if is_name(tok) && !member(tokens, text, i) => {
+            name if is_name(name) && !member(tokens, i) => {
                 // A message's type name, `a.b` of `a.b{}`, is no field, a reserved
                 // word in it or not. A run found plain holds no message from
                 // any root in it, so it is looked at once.
-                if let Tok::Ident(_) = tok
+                if let Tok::Ident(_) = name
                     && i >= plain_until
                 {
-                    let run = dotted_run(tokens, i, text.as_bytes());
-                    if run.message {
-                        i = run.end;
+                    let (end, message) = dotted_run(tokens, i);
+                    if message {
+                        i = end;
                         continue;
                     }
-                    plain_until = run.end;
+                    plain_until = end;
                 }
                 let absolute = i > 0 && tokens[i - 1].tok == Tok::Dot;
                 let bound = if absolute { None } else { Some(&bound) };
@@ -309,65 +303,32 @@ fn scan<'a>(text: &'a str, tokens: &[Token<'a>], mut fields: Option<&mut Fields>
     calls
 }
 
-fn is_tok(tokens: &[Token<'_>], i: usize, tok: &Tok<'_>) -> bool {
-    tokens.get(i).is_some_and(|t| t.tok == *tok)
-}
-
-/// Whether the token at `i` ends a value a `.` can select from: a name, a
-/// literal, or a closing bracket. `in` is an operator.
-fn ends_value(tokens: &[Token<'_>], text: &str, i: usize) -> bool {
-    tokens.get(i).is_some_and(|t| match t.tok {
-        Tok::Ident(w) => w != "in",
-        Tok::Quoted(_)
-        | Tok::Str(_)
-        | Tok::Bytes
-        | Tok::Int(_)
-        | Tok::Uint(_)
-        | Tok::Double(_)
-        | Tok::RParen
-        | Tok::RBracket => true,
-        Tok::Other => text.as_bytes().get(t.span.start) == Some(&b'}'),
-        _ => false,
-    })
-}
-
 /// Whether the name at `i` is selected from a value, as `b` in `a.b`.
-fn member(tokens: &[Token<'_>], text: &str, i: usize) -> bool {
-    i.checked_sub(1).is_some_and(|d| {
-        tokens[d].tok == Tok::Dot
-            && d.checked_sub(1)
-                .is_some_and(|v| ends_value(tokens, text, v))
-    })
+fn member(tokens: &[Token<'_>], i: usize) -> bool {
+    i.checked_sub(2)
+        .is_some_and(|value| tokens[i - 1].tok == Tok::Dot && tokens[value].tok.ends_value())
 }
 
 /// The variables the method call `name` at `i` binds, when cel's parser
 /// expands it as a macro: each a name followed by a comma.
 fn binders<'a>(
     tokens: &[Token<'a>],
-    text: &str,
     i: usize,
     name: &str,
     counts: &mut Option<Vec<usize>>,
 ) -> Vec<&'a str> {
     // A call that names no macro skips the argument counts.
-    if !MACROS.iter().any(|&(m, _, _)| m == name) {
+    if !is_macro(name) {
         return Vec::new();
     }
-    let args = counts.get_or_insert_with(|| argument_counts(tokens, text))[i + 1];
+    let args = counts.get_or_insert_with(|| argument_counts(tokens))[i + 1];
     let Some(&(_, _, vars)) = MACROS.iter().find(|&&(m, n, _)| m == name && n == args) else {
         return Vec::new();
     };
     (0..vars)
         .map_while(
-            |k| match (tokens.get(i + 2 + 2 * k), tokens.get(i + 3 + 2 * k)) {
-                (
-                    Some(Token {
-                        tok: Tok::Ident(v), ..
-                    }),
-                    Some(Token {
-                        tok: Tok::Comma, ..
-                    }),
-                ) => Some(*v),
+            |k| match (tok(tokens, i + 2 + 2 * k), tok(tokens, i + 3 + 2 * k)) {
+                (Some(Tok::Ident(v)), Some(Tok::Comma)) => Some(*v),
                 _ => None,
             },
         )
@@ -377,35 +338,21 @@ fn binders<'a>(
 /// How many arguments each call passes, at the index of its `(`, in one pass.
 /// A closing bracket of any kind ends the last open one, and a comma counts
 /// for the bracket directly around it.
-fn argument_counts(tokens: &[Token<'_>], text: &str) -> Vec<usize> {
-    let byte = |t: &Token<'_>| text.as_bytes().get(t.span.start).copied();
+pub(super) fn argument_counts(tokens: &[Token<'_>]) -> Vec<usize> {
     let mut counts = vec![0; tokens.len()];
     // Each open bracket, with the commas directly inside it.
     let mut open: Vec<(usize, usize)> = Vec::new();
     let mut finish = |(at, commas): (usize, usize)| {
-        if tokens[at].tok == Tok::LParen {
-            counts[at] = if is_tok(tokens, at + 1, &Tok::RParen) {
-                0
-            } else {
-                commas + 1
-            };
+        if tokens[at].tok == Tok::LParen && tok(tokens, at + 1) != Some(&Tok::RParen) {
+            counts[at] = commas + 1;
         }
     };
     for (at, t) in tokens.iter().enumerate() {
-        match t.tok {
-            Tok::LParen | Tok::LBracket => open.push((at, 0)),
-            Tok::RParen | Tok::RBracket => open.pop().into_iter().for_each(&mut finish),
-            Tok::Comma => {
-                if let Some(top) = open.last_mut() {
-                    top.1 += 1;
-                }
-            }
-            Tok::Other => match byte(t) {
-                Some(b'{') => open.push((at, 0)),
-                Some(b'}') => open.pop().into_iter().for_each(&mut finish),
-                _ => {}
-            },
-            _ => {}
+        match t.tok.opens() {
+            Some(true) => open.push((at, 0)),
+            Some(false) => open.pop().into_iter().for_each(&mut finish),
+            None if t.tok == Tok::Comma => open.last_mut().into_iter().for_each(|top| top.1 += 1),
+            None => {}
         }
     }
     open.into_iter().for_each(finish);
@@ -421,7 +368,7 @@ fn field(
     bound: Option<&Bound>,
     fields: Option<&mut Fields>,
 ) -> usize {
-    let tok = |j: usize| tokens.get(j).map(|t| &t.tok);
+    let tok = |j: usize| tok(tokens, j);
     let Some(Tok::Ident(root) | Tok::Quoted(root)) = tok(i) else {
         return i + 1;
     };
@@ -525,6 +472,14 @@ mod tests {
                 &[("exists", true)],
             ),
             ("xs.map(v, v.n + k)", &["xs", "k"], &[("map", true)]),
+            ("a.optMap(x, x)", &["a"], &[("optMap", true)]),
+            ("a.optFlatMap(x, x)", &["a"], &[("optFlatMap", true)]),
+            ("a.optMap(x, x) +", &["a"], &[("optMap", true)]),
+            (
+                "m.transformMapEntry(k, v, {v: k})",
+                &["m"],
+                &[("transformMapEntry", true)],
+            ),
             ("f(x).y == z", &["x", "z"], &[("f", false)]),
             ("x in [1, 2] && true != null", &["x"], &[]),
             ("x ? `a.b` : c", &["x", r#"["a.b"]"#, "c"], &[]),
@@ -617,15 +572,12 @@ mod tests {
     /// commas and names, balanced or not.
     #[test]
     fn argument_counts_match_a_scan_from_each_paren() {
-        fn scanned(tokens: &[Token<'_>], text: &str, open: usize) -> usize {
-            let byte = |t: &Token<'_>| text.as_bytes().get(t.span.start).copied();
+        fn scanned(tokens: &[Token<'_>], open: usize) -> usize {
             let (mut depth, mut commas) = (0_usize, 0);
             for t in tokens.iter().skip(open) {
                 match t.tok {
-                    Tok::LParen | Tok::LBracket => depth += 1,
-                    Tok::Other if byte(t) == Some(b'{') => depth += 1,
-                    Tok::RParen | Tok::RBracket => depth = depth.saturating_sub(1),
-                    Tok::Other if byte(t) == Some(b'}') => depth = depth.saturating_sub(1),
+                    Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                    Tok::RParen | Tok::RBracket | Tok::RBrace => depth = depth.saturating_sub(1),
                     Tok::Comma if depth == 1 => commas += 1,
                     _ => {}
                 }
@@ -633,7 +585,7 @@ mod tests {
                     break;
                 }
             }
-            if is_tok(tokens, open + 1, &Tok::RParen) {
+            if tokens.get(open + 1).is_some_and(|t| t.tok == Tok::RParen) {
                 0
             } else {
                 commas + 1
@@ -648,11 +600,11 @@ mod tests {
                     .map(|d| alphabet[k / alphabet.len().pow(d) % alphabet.len()])
                     .collect();
                 let tokens = lex::tokens(&text).unwrap();
-                let counts = argument_counts(&tokens, &text);
+                let counts = argument_counts(&tokens);
                 for (at, t) in tokens.iter().enumerate() {
                     if t.tok == Tok::LParen {
                         compared += 1;
-                        assert_eq!(counts[at], scanned(&tokens, &text, at), "{text:?} at {at}");
+                        assert_eq!(counts[at], scanned(&tokens, at), "{text:?} at {at}");
                     }
                 }
             }
@@ -660,8 +612,7 @@ mod tests {
         assert!(compared > 100_000, "{compared} calls compared");
     }
 
-    /// The fallback's walk finds a field it read before whether it keeps few
-    /// variables or many, so each of 40 fields is one variable, read in order.
+    /// Each of 40 fields is one variable, in the order first read.
     #[cfg(feature = "expr-cel")]
     #[test]
     fn the_walk_keeps_each_of_many_fields_once() {
@@ -672,11 +623,10 @@ mod tests {
         assert_eq!(read.fields, want);
     }
 
-    /// A list of fields has each path once, in the order first added,
-    /// compared one by one or through the index, with keys that look alike
-    /// as a path's text and keys added again after the index is built.
+    /// Each path is held once, in the order first added, with keys that look
+    /// alike as a path's text.
     #[test]
-    fn fields_hold_each_path_once_in_either_mode() {
+    fn fields_hold_each_path_once() {
         let tricky: [&[&str]; 12] = [
             &["a"],
             &["a", "b"],
@@ -696,14 +646,8 @@ mod tests {
             .map(|k| k.iter().map(|s| (*s).to_owned()).collect())
             .collect();
         lists.extend((0..60).map(|k| vec![format!("x{k}"), "y".to_owned()]));
-        // Each again, so every one is added once before and once after the index.
         let again = lists.clone();
         lists.extend(again.into_iter().rev());
-        lists.extend(
-            tricky
-                .iter()
-                .map(|k| k.iter().map(|s| (*s).to_owned()).collect()),
-        );
 
         let mut fields = Fields::default();
         let mut naive: Vec<Path> = Vec::new();
@@ -714,8 +658,7 @@ mod tests {
             }
             fields.add(keys);
         }
-        assert!(fields.paths.len() > INDEXED, "the index was never built");
-        assert_eq!(fields.paths, naive);
+        assert_eq!(fields.paths.into_iter().collect::<Vec<_>>(), naive);
     }
 
     /// A call by a qualified name cel registers resolves to that name, and

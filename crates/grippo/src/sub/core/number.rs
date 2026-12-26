@@ -157,8 +157,8 @@ impl fmt::Write for FloatText {
 /// optional point, and an optional `e` or `E` exponent. Leading zeros are
 /// read. Spaces, `inf`, `nan`, hex and a digit separator aren't, and give
 /// `None`. The kind comes from the spelling: a `.`, `e` or `E` makes a float,
-/// and anything else is whole. They differ in one place, a whole number outside
-/// `i64` and `u64`.
+/// and anything else is whole. They differ on a whole number outside `i64` and
+/// `u64`, and on `-0`.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NumberReading {
@@ -237,7 +237,6 @@ pub fn number_from_hint(bytes: &[u8], hint: Hint) -> Option<Number> {
 pub enum Whole {
     /// A sign and digits, past `u64` or below `i64::MIN`.
     Past,
-    /// Anything else.
     Not,
 }
 
@@ -277,11 +276,81 @@ pub fn whole(text: &[u8]) -> Result<Number, Whole> {
             .map(Number::Int)
             .ok_or(Whole::Past)
     } else {
-        Ok(i64::try_from(value).map_or(Number::UInt(value), Number::Int))
+        Ok(Number::from_u64(value))
     }
 }
 
-/// Whether the text has a point or an exponent, which makes it a float.
+/// The end of the number that starts at `at` in `text` by JSON's grammar (RFC 8259, section 6),
+/// `None` when none does. What follows the number isn't read.
+#[inline]
+pub(crate) fn number_end(text: &[u8], at: usize) -> Option<usize> {
+    let digits = |from: usize| {
+        let mut end = from;
+        while text.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        (end > from).then_some(end)
+    };
+    let mut end = at + usize::from(text.get(at) == Some(&b'-'));
+    end = if text.get(end) == Some(&b'0') {
+        end + 1
+    } else {
+        digits(end)?
+    };
+    if text.get(end) == Some(&b'.') {
+        end = digits(end + 1)?;
+    }
+    if matches!(text.get(end), Some(b'e' | b'E')) {
+        end += 1 + usize::from(matches!(text.get(end + 1), Some(b'+' | b'-')));
+        end = digits(end)?;
+    }
+    Some(end)
+}
+
+#[inline]
+pub(crate) fn is_json_number(text: &[u8]) -> bool {
+    number_end(text, 0) == Some(text.len())
+}
+
+/// A number's text as `serde_json` prints it, the form a
+/// [`Compare::Number`](crate::json::Compare::Number) row compares in.
+///
+/// `1.50` is `1.5`, `1e2` is `100.0`, `-0` is `-0.0`, and a whole number that
+/// fits `i64` or `u64` is as written. A whole number past both prints as the
+/// nearest `f64`. Text that isn't a JSON number, or reads past `f64`, stays as
+/// written.
+///
+/// ```
+/// # #[cfg(feature = "json-compare-number")] {
+/// use grippo::json::number_form;
+///
+/// assert_eq!(number_form("1.50"), "1.5");
+/// assert_eq!(number_form("1e2"), "100.0");
+/// assert_eq!(number_form("-0"), "-0.0");
+/// assert_eq!(number_form("42"), "42");
+/// assert_eq!(number_form("1e400"), "1e400");
+/// # }
+/// ```
+#[cfg(any(feature = "json-compare-number", feature = "record"))]
+#[must_use]
+pub fn number_form(text: &str) -> Cow<'_, str> {
+    if is_plain_int(text.as_bytes()) {
+        return Cow::Borrowed(text);
+    }
+    text.parse::<serde_json::Number>()
+        .map_or(Cow::Borrowed(text), |number| Cow::Owned(number.to_string()))
+}
+
+/// Whether `text` is an optional `-` and up to 18 digits with no leading zero,
+/// and not `-0`: a whole number `i64` holds, written as it is spelled.
+#[inline]
+pub(crate) fn is_plain_int(text: &[u8]) -> bool {
+    let digits = text.strip_prefix(b"-").unwrap_or(text);
+    (1..=18).contains(&digits.len())
+        && digits.iter().all(u8::is_ascii_digit)
+        && (digits[0] != b'0' || text.len() == 1)
+}
+
 fn spelled_float(text: &[u8]) -> bool {
     text.iter().any(|b| matches!(b, b'.' | b'e' | b'E'))
 }
@@ -296,7 +365,6 @@ fn decimal(text: &[u8]) -> Option<f64> {
     std::str::from_utf8(text).ok()?.parse().ok()
 }
 
-/// Decimal text as a finite `f64`.
 fn float(text: &[u8]) -> Option<f64> {
     decimal(text).filter(|value| value.is_finite())
 }

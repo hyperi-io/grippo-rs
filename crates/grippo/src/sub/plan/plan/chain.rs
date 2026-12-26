@@ -23,6 +23,7 @@
 use thiserror::Error;
 
 use super::config::{FormatChoice, HopConfig};
+use crate::sub::core::path::{string_end, unescaped};
 
 pub use crate::sub::parser::parse::RESERVED;
 
@@ -99,22 +100,18 @@ impl<'t> Cursor<'t> {
         if self.peek() != Some(b'"') {
             return self.fail("expected a quoted field name");
         }
-        self.at += 1;
-        loop {
-            match self.peek() {
-                None => return self.fail("the field name has no closing quote"),
-                // A backslash that ends the text leaves the offset at its end.
-                Some(b'\\') => self.at = (self.at + 2).min(self.text.len()),
-                Some(b'"') => break,
-                Some(_) => self.at += 1,
-            }
-        }
-        self.at += 1;
-        let quoted = self.text.get(start..self.at).unwrap_or_default();
-        serde_json::from_slice(quoted).map_err(|_| ChainError {
-            offset: start,
-            reason: "the field name isn't a JSON string",
-        })
+        let Ok((quote, _)) = string_end(self.text, start + 1) else {
+            self.at = self.text.len();
+            return self.fail("the field name has no closing quote");
+        };
+        self.at = quote + 1;
+        unescaped(&self.text[start + 1..quote])
+            .ok()
+            .and_then(|name| String::from_utf8(name).ok())
+            .ok_or(ChainError {
+                offset: start,
+                reason: "the field name isn't a JSON string",
+            })
     }
 
     /// `format` or `format:instance`, with `auto` and `auto*` read as words.

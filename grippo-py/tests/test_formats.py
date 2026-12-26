@@ -20,6 +20,8 @@ import pickle
 import struct
 import threading
 from collections.abc import Callable
+from enum import Enum
+from typing import get_type_hints
 
 import grippo
 import pytest
@@ -36,6 +38,7 @@ from grippo import (
     _detached_calls,
 )
 from grippo import format as formats
+from grippo._rows import _FieldValue
 from grippo.framing import FrameError, FrameState, FramingPlan
 
 GOLDEN = json.loads((FIXTURES / "py_formats_parity.json").read_text(encoding="utf-8"))
@@ -273,6 +276,9 @@ def test_parse_many_keeps_order_and_rejects_a_bad_item() -> None:
     assert [next(iter(r.fields)) for r in results] == ["a", "b", "c"]
     with pytest.raises(TypeError):
         plan.parse_many(["a=1", 5])  # type: ignore[list-item]
+    for one in ("a=1", b"a=1"):
+        with pytest.raises(TypeError):
+            plan.parse_many(one)  # type: ignore[arg-type]
     assert plan.parse_many([]) == []
 
 
@@ -612,6 +618,31 @@ def test_a_csv_record_over_max_bytes_raises_parse_error() -> None:
     with pytest.raises(ParseError) as caught:
         reader.feed(b"a,b\n" + b"x" * 64 + b"\n")
     assert (caught.value.kind, caught.value.offset) == ("limit", None)
+    with pytest.raises(ParseError, match="before finish ended it"):
+        reader.feed(b"1,2\n")
+    # `last` ends the stream whatever it raises, so the next one reads.
+    for bad in (b"", b"x" * 64 + b"\n"):
+        with pytest.raises(ParseError):
+            reader.feed(bad, last=True)
+        assert reader.feed(b"a\n1\n", last=True) == [{"a": "1"}]
+
+
+def fed(data: bytes, split: str) -> int:
+    reader = formats.CsvReader({"header_row": True})
+    sizes = {"whole": [data], "lines": data.splitlines(keepends=True)}
+    chunks = sizes.get(split, [data[i : i + 1] for i in range(len(data))])
+    count = sum(len(reader.feed(chunk)) for chunk in chunks)
+    return count + len(reader.feed(b"", last=True))
+
+
+@pytest.mark.parametrize("split", ["whole", "lines", "bytes"])
+def test_a_csv_header_far_longer_than_its_rows_is_refused(split: str) -> None:
+    long = b"a" * 4096 + b"\n"
+    assert fed(long + b"x\n" * 100, split) == 100
+    # The header counts as input, so these names stay under 1 KiB a byte.
+    assert fed(b"a" * 3000 + b"\n" + b"x\n" * 1000, split) == 1000
+    with pytest.raises(ParseError, match="column names longer"):
+        fed(long + b"x\n" * 4096, split)
 
 
 PROMETHEUS = [
@@ -1046,6 +1077,59 @@ def test_a_python_parser_runs_in_a_chain_with_typed_fields() -> None:
     }  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ('[{"z": 1, "z": 3}]', [{"z": 1}]),
+        ('[{"b": 1, "a": [{"k": {"x": 1}, "k": 2}], "b": 3}]', [{"b": 1, "a": [{"k": {"x": 1}}]}]),
+        ('[{"k": [1, -2, 9223372036854775808]}]', [{"k": [1, -2, 2**63]}]),
+        ('[{"k": [18446744073709551616, -9223372036854775809]}]', [{"k": [2.0**64, -(2.0**63)]}]),
+        ('[{"k": [1.0, 1e2, 0.1, -0]}]', [{"k": [1.0, 100.0, 0.1, -0.0]}]),
+        ('[{"k": ["\\u00e9\\ud83d\\ude00", true, null]}]', [{"k": ["\u00e9\U0001f600", True, None]}]),
+        ('[{"k": 1e999}]', '[{"k": 1e999}]'),
+    ],
+)  # fmt: skip
+def test_a_list_reads_as_python_with_the_first_of_two_equal_keys(
+    text: str, value: object
+) -> None:
+    got = Formats.stock().parser("ndjson").parse(f'{{"a": {text}}}')
+    # `repr` tells 1 from 1.0 and -0.0 from 0.0, and shows the order of a dict's keys.
+    assert repr(got) == repr({"a": value})
+
+
+@pytest.mark.parametrize(("depth", "reads"), [(127, True), (128, False)])
+def test_a_list_past_the_depth_json_reads_stays_text(depth: int, reads: bool) -> None:
+    registry = Formats.stock()
+    registry.register(
+        "deep", lambda record: {"a": nested(depth), "nan": [float("nan")]}
+    )
+    got = ParsePlan("deep", formats=registry).parse("x").fields
+    assert got["a"] == (nested(depth) if reads else "[" * depth + "]" * depth)
+    assert got["nan"] == "[NaN]"
+
+
+def nested(depth: int) -> list[object]:
+    value: list[object] = []
+    for _ in range(depth - 1):
+        value = [value]
+    return value
+
+
+def test_a_python_parsers_number_is_its_value_whatever_its_class_prints() -> None:
+    class Loud(float):
+        def __repr__(self) -> str:
+            return "Loud"
+
+    class Code(int, Enum):
+        SEVEN = 7
+
+    registry = Formats.stock()
+    registry.register("mine", lambda record: {"f": Loud(1.5), "c": Code.SEVEN})
+    got = ParsePlan("mine", formats=registry).parse("x").fields
+    assert got == {"f": 1.5, "c": 7}
+    assert [type(value) for value in got.values()] == [float, int]
+
+
 def test_detect_literals_gate_the_python_parser_and_let_auto_pick_it() -> None:
     registry = Formats.stock()
     calls: list[bytes] = []
@@ -1091,6 +1175,8 @@ def test_registering_a_bad_parser_is_refused() -> None:
         registry.register("x", 5)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         registry.register("y", mine, detect=[1])  # type: ignore[list-item]
+    with pytest.raises(TypeError):
+        registry.register("y", mine, detect="MINE")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         registry.register("z", mine, detect=[""])
 
@@ -1162,6 +1248,7 @@ def test_a_python_parser_takes_the_gil_per_call_from_many_threads() -> None:
     ("name", "record", "field", "want"),
     [
         ("hec", '{"event":"login","host":"web-1"}', "host", "web-1"),
+        ("hec", r'{"event":"say \"hi\"","host":"web-1"}', "message", 'say "hi"'),
         (
             "beats",
             '{"@metadata":{"beat":"filebeat"},"message":"up"}',
@@ -1248,3 +1335,8 @@ def test_a_plan_releases_a_held_record_on_flush_and_finish_and_frames_alone_with
             {"chain": "kv", "framing": {"kind": "stream", "max_bytes": 4}}
         ).frame(b"abcdefgh\nok\n")
     assert caught.value.kind == "too_long"
+
+
+@pytest.mark.parametrize("call", [formats.parse, formats.syslog.parse])
+def test_a_parse_call_s_types_resolve(call: Callable[..., object]) -> None:
+    assert get_type_hints(call)["return"] == dict[str, _FieldValue] | None

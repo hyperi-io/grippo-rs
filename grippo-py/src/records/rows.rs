@@ -16,18 +16,18 @@ use grippo::path::Path as RustPath;
 use grippo::record::LiteralRowSet as RustRows;
 use pyo3::exceptions::{PyIndexError, PyTypeError, PyValueError};
 use pyo3::types::{
-    PyAnyMethods, PyBool, PyBoolMethods, PyFloat, PyInt, PyMapping, PyModule, PyModuleMethods,
-    PyString,
+    PyAnyMethods, PyBool, PyBoolMethods, PyFloat, PyFloatMethods, PyInt, PyMapping, PyModule,
+    PyModuleMethods, PyString,
 };
 use pyo3::{Bound, Py, PyAny, PyResult, Python, pyclass, pymethods};
 
-use super::Path;
 use super::layers::Line;
+use super::{Path, path_of};
+use crate::arguments::{as_kind, each, named, read_each, text};
 use crate::errors::guarded;
-use crate::expr::json_bytes;
 use crate::fields::readable;
 use crate::gil::detached_over;
-use crate::mapping::{mapping_json, read_leaf};
+use crate::mapping::{mapping_json, non_finite, read_leaf};
 use crate::paths::{Fault, Read};
 
 /// Add `LiteralRowSet` to the module.
@@ -36,34 +36,27 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// How a row compares the value at its path with its literal, by name.
-fn compare(name: &str) -> PyResult<Compare> {
-    match name {
-        "text" => Ok(Compare::Text),
-        "str" => Ok(Compare::Str),
-        "number" => Ok(Compare::Number),
-        other => Err(PyValueError::new_err(format!(
-            "compare is text, str or number, not {other:?}"
-        ))),
-    }
-}
+const COMPARES: [(&str, Compare); 3] = [
+    ("text", Compare::Text),
+    ("str", Compare::Str),
+    ("number", Compare::Number),
+];
 
-/// The path `item` is: a `Path`, or text read in grippo's grammar, or split at each `.`.
-fn path_of(item: &Bound<'_, PyAny>, dots_only: bool) -> PyResult<RustPath> {
-    if let Ok(path) = item.cast::<Path>() {
+/// The path `item` is: a `Path`, or text [`path_of`] reads.
+fn row_path(item: &Bound<'_, PyAny>, dots_only: bool) -> PyResult<RustPath> {
+    if let Some(path) = as_kind::<Path>(item) {
         return Ok(path.get().inner().clone());
     }
-    let text = readable(
-        item.cast::<PyString>()
-            .map_err(|_| PyTypeError::new_err("a row's path is a str or a grippo.path.Path"))?,
-    )?;
-    let bad = |why: String| PyValueError::new_err(format!("path {text:?}: {why}"));
-    if dots_only {
-        if text.split('.').any(str::is_empty) {
-            return Err(bad("an empty segment".to_owned()));
-        }
-        return RustPath::from_keys(text.split('.')).map_err(|e| bad(e.to_string()));
-    }
-    RustPath::parse(&text).map_err(|e| bad(e.to_string()))
+    let wanted = "a row's path is a str or a grippo.path.Path";
+    path_of(&text_of(item, wanted)?, dots_only)
+}
+
+/// `item`, a `str`, or a `TypeError` saying `wanted`.
+fn text_of<'a>(item: &'a Bound<'_, PyAny>, wanted: &'static str) -> PyResult<Cow<'a, str>> {
+    let text = item
+        .cast::<PyString>()
+        .map_err(|_| PyTypeError::new_err(wanted))?;
+    readable(text)
 }
 
 /// A value a caller read, owned.
@@ -89,11 +82,15 @@ fn value_of(value: &Bound<'_, PyAny>) -> PyResult<Option<Value>> {
         return Ok(None);
     }
     // A bool is an int, so it is read first.
-    if let Ok(flag) = value.cast::<PyBool>() {
+    if let Some(flag) = as_kind::<PyBool>(value) {
         return Ok(Some(Value::Bool(flag.is_true())));
     }
-    if let Ok(text) = value.cast::<PyString>() {
+    if let Some(text) = as_kind::<PyString>(value) {
         return Ok(Some(Value::Str(readable(text)?.into_owned())));
+    }
+    // A `Mapping`'s float that JSON has no number for is a string, so it is one here.
+    if let Some(float) = as_kind::<PyFloat>(value).filter(|float| !float.value().is_finite()) {
+        return Ok(Some(Value::Str(non_finite(float.value()).to_owned())));
     }
     if value.is_instance_of::<PyInt>() || value.is_instance_of::<PyFloat>() {
         return Ok(match read_leaf(value)? {
@@ -117,7 +114,7 @@ impl LiteralRowSet {
     fn run(&self, record: &Bound<'_, PyAny>, first: bool) -> PyResult<Vec<usize>> {
         let py = record.py();
         let mut out: Vec<usize> = Vec::new();
-        if let Ok(line) = record.cast::<Line>() {
+        if let Some(line) = as_kind::<Line>(record) {
             let line = line.get();
             if first {
                 out.extend(self.inner.first_record(line.record()));
@@ -126,10 +123,10 @@ impl LiteralRowSet {
             }
             return Ok(out);
         }
-        let bytes: Cow<'_, [u8]> = match json_bytes(record) {
-            Ok(bytes) => bytes,
-            Err(_) if record.cast::<PyMapping>().is_ok() => mapping_json(record)?,
-            Err(_) => {
+        let bytes = match text(record)? {
+            Some(bytes) => bytes,
+            None if record.cast::<PyMapping>().is_ok() => mapping_json(record)?,
+            None => {
                 return Err(PyTypeError::new_err(
                     "a record is bytes or str, a Mapping or a grippo.record.Line",
                 ));
@@ -152,11 +149,8 @@ impl LiteralRowSet {
 
     /// The values of `values`, one a path of `paths()`.
     fn values(values: &Bound<'_, PyAny>) -> PyResult<Vec<Option<Value>>> {
-        // One `str` would read as its characters.
-        if values.is_instance_of::<PyString>() {
-            return Err(PyTypeError::new_err("values is a sequence, not one str"));
-        }
-        values.try_iter()?.map(|value| value_of(&value?)).collect()
+        let values = each(values, "values is a sequence, not one str")?;
+        read_each(values, |value| value_of(&value))
     }
 }
 
@@ -184,21 +178,14 @@ impl LiteralRowSet {
         guarded(|| {
             let mut parsed: Vec<(RustPath, String, Compare)> = Vec::new();
             for row in rows.try_iter()? {
-                let items: Vec<Bound<'_, PyAny>> = row?.try_iter()?.collect::<PyResult<_>>()?;
+                let items = read_each(row?.try_iter()?, Ok)?;
                 let [path, literal, how] = items.as_slice() else {
                     return Err(PyTypeError::new_err("a row is (path, literal, compare)"));
                 };
-                let literal = readable(
-                    literal
-                        .cast::<PyString>()
-                        .map_err(|_| PyTypeError::new_err("a row's literal is a str"))?,
-                )?
-                .into_owned();
-                let how =
-                    compare(&readable(how.cast::<PyString>().map_err(|_| {
-                        PyTypeError::new_err("a row's compare is a str")
-                    })?)?)?;
-                parsed.push((path_of(path, dots_only)?, literal, how));
+                let literal = text_of(literal, "a row's literal is a str")?.into_owned();
+                let how = text_of(how, "a row's compare is a str")?;
+                let how = named(&COMPARES, "compare", &how)?;
+                parsed.push((row_path(path, dots_only)?, literal, how));
             }
             Ok(Self {
                 inner: RustRows::new(parsed),

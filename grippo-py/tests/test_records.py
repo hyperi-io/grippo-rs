@@ -1,14 +1,15 @@
 #  Project:   grippo
 #  File:      grippo-py/tests/test_records.py
-#  Purpose:   grippo.path, grippo.json and grippo.record read real JSON logs as a dict walk reads them
+#  Purpose:   grippo.path, grippo.json and grippo.record read JSON logs as a dict walk reads them
 #  Language:  Python
 #
 #  License:   Apache-2.0
 #  Copyright: (c) 2026 HYPERI PTY LIMITED
 
-"""`grippo.path`, `grippo.json` and `grippo.record` over the real corpus.
+"""`grippo.path`, `grippo.json` and `grippo.record` over the test corpus.
 
-Real data: the committed JSON and NDJSON sources of the corpus manifest.
+The data is the committed JSON and NDJSON sources of the corpus manifest, real
+apart from `logtriage`'s made-up samples.
 Each record is read as `json.loads` reads it, and the answer must agree:
 
 - `read_keys` lists the members `json.loads` builds, with spans that slice each
@@ -57,7 +58,7 @@ Sample = tuple[str, bytes, str, Any]
 
 
 def samples(per_file: int = 25) -> Iterator[Sample]:
-    """Yield `(file, bytes, text, record)` for a sample of each real JSON log.
+    """Yield `(file, bytes, text, record)` for a sample of each JSON log.
 
     A number stays as written and a record that repeats a key is left out, since
     a dict keeps the last of two and grippo the first.
@@ -231,7 +232,7 @@ def test_depth_within_refuses_a_hostile_record_quickly(hostile: str) -> None:
     assert gjson.depth_within(hostile.encode()) is False
 
 
-def test_depth_within_agrees_with_the_nesting_of_real_logs() -> None:
+def test_depth_within_agrees_with_the_nesting_of_logs() -> None:
     for key, raw, text, record in SAMPLES:
         depth = nesting(record)
         assert gjson.depth_within(text, MAX_DEPTH) is (depth <= MAX_DEPTH), key
@@ -326,13 +327,13 @@ def unwrap_oracle(value: Any, level: int, levels: int) -> Any:
 
 def test_unwrap_strings_gives_the_record_a_dict_walk_gives() -> None:
     changed = 0
-    real = [
+    logtriage = [
         (f.key, raw)
         for f in committed_files(["json"])
         if f.key.startswith("logtriage/")
         for raw in f.records()
     ]
-    for key, raw, *_ in [*SAMPLES, *real]:
+    for key, raw, *_ in [*SAMPLES, *logtriage]:
         text = raw.decode("utf-8")
         try:
             parsed = json.loads(text)
@@ -554,6 +555,9 @@ def test_literal_rows_on_hand_written_values() -> None:
     for text, want in cases:
         assert rowset.matching(text) == want, text
         assert rowset.matching(text.encode()) == want, text
+    for value, name in [(math.nan, "nan"), (math.inf, "inf"), (-math.inf, "-inf")]:
+        named = gjson.LiteralRowSet([("a", name, how) for how in ("str", "number")])
+        assert named.matching_values([value]) == named.matching({"a": value}) == [0, 1]
     assert rowset.rows_for(0, "1.50") == [0, 1]
     assert rowset.rows_for(0, True) == [3]
     assert rowset.rows_for(0, None) == []
@@ -565,7 +569,7 @@ def test_literal_rows_on_hand_written_values() -> None:
 @pytest.mark.parametrize(
     ("rows", "error", "match"),
     [
-        ([("a", "x", "equals")], ValueError, "text, str or number"),
+        ([("a", "x", "equals")], ValueError, "compare is one of"),
         ([("a", "x")], TypeError, r"\(path, literal, compare\)"),
         ([("", "x", "text")], ValueError, "path"),
         ([("a[", "x", "text")], ValueError, "path"),
@@ -678,7 +682,7 @@ def test_path_parse_refuses(text: str) -> None:
 def test_the_other_ways_to_build_a_path() -> None:
     pointer = gpath.Path.from_pointer("/data/0/a~1b~0c")
     assert pointer.steps() is None
-    assert str(pointer) == 'data.0.["a/b~c"]'.replace(".[", "[") or True
+    assert str(pointer) == "data.0.a/b~c"
     assert gpath.Path.from_pointer("/a/b").steps() == ("a", "b")
     assert gpath.Path.from_pointer("").steps() == ()
     whole = gpath.Path.whole_key_first("a.b.c")
@@ -767,6 +771,23 @@ def test_a_path_set_takes_paths_and_reads_some_of_them() -> None:
         PathSet([1])
 
 
+def test_a_set_of_paths_stops_at_the_first_bad_one() -> None:
+    paths = iter([gpath.Path.from_pointer("/a/0"), "a[", "a"])
+    with pytest.raises(ValueError, match="^path .*: no one list of steps$"):
+        PathSet(paths)
+    with pytest.raises(ValueError, match='^path "a\\[": '):
+        PathSet(paths)
+    assert list(paths) == ["a"]
+
+
+def test_a_bad_record_is_named_before_a_bad_path() -> None:
+    plan = grecord.LayerPlan("ndjson")
+    with pytest.raises(TypeError, match="record is bytes or str"):
+        plan.read_many(1, 2)
+    with pytest.raises(TypeError, match="not one str"):
+        plan.read_many(1, "id")
+
+
 def test_read_some_reads_a_repeated_key_on_wanted_paths_only() -> None:
     record = '{"a": 1, "a": 2, "b": 3}'
     reads = PathSet(["a", "b"])
@@ -777,7 +798,7 @@ def test_read_some_reads_a_repeated_key_on_wanted_paths_only() -> None:
         reads.read_some(record, [0])
 
 
-def test_real_logs_read_some_as_read_does() -> None:
+def test_logs_read_some_as_read_does() -> None:
     for key, _raw, text, record in OBJECTS:
         paths = [
             ".".join(k) for k in key_paths(record, 8) if all("." not in s for s in k)
@@ -799,7 +820,7 @@ def test_real_logs_read_some_as_read_does() -> None:
 NESTED = 'ndjson > field("doc"):ndjson'
 
 
-def test_layers_read_a_real_record_written_into_a_field() -> None:
+def test_layers_read_a_record_written_into_a_field() -> None:
     plan = grecord.LayerPlan(NESTED)
     assert len(plan) == 2
     assert plan.chain == NESTED
@@ -822,7 +843,7 @@ def test_layers_read_a_real_record_written_into_a_field() -> None:
     assert reads > 1500
 
 
-def test_layers_read_real_key_value_lines_as_the_parser_does() -> None:
+def test_layers_read_key_value_lines_as_the_parser_does() -> None:
     plain = grecord.LayerPlan("kv")
     inside = grecord.LayerPlan('ndjson > field("line"):kv')
     reads = 0
@@ -900,25 +921,23 @@ BIG = json.dumps({"k": ["x" * 40] * 400, "v": 1})
 @pytest.mark.parametrize(
     "call",
     [
-        lambda: gjson.depth_within(BIG),
-        lambda: gjson.is_valid(BIG),
-        lambda: gjson.repeated_key(BIG),
-        lambda: gjson.read_keys(BIG),
-        lambda: gjson.edit_keys(BIG, [gjson.Edit.strip("v")]),
-        lambda: gjson.LiteralRowSet([("v", "1", "text")]).matching(BIG),
-        lambda: grecord.LayerPlan("ndjson").read(BIG, ["v"]),
-        lambda: PathSet(["v"]).read_some(BIG, [0]),
+        lambda record: gjson.depth_within(record),
+        lambda record: gjson.is_valid(record),
+        lambda record: gjson.repeated_key(record),
+        lambda record: gjson.read_keys(record),
+        lambda record: gjson.edit_keys(record, [gjson.Edit.strip("v")]),
+        lambda record: gjson.LiteralRowSet([("v", "1", "text")]).matching(record),
+        lambda record: grecord.LayerPlan("ndjson").read(record, ["v"]),
+        lambda record: PathSet(["v"]).read_some(record, [0]),
     ],
     ids=["depth", "valid", "repeated", "keys", "edit", "rows", "layers", "some"],
 )
-def test_a_long_record_is_read_with_the_gil_released(call: Any) -> None:
+def test_a_long_record_alone_is_read_with_the_gil_released(call: Any) -> None:
     before = _detached_calls()
-    call()
-    assert _detached_calls() > before
-    before = _detached_calls()
-    small = json.dumps({"v": 1})
-    del small
+    call('{"v": 1}')
     assert _detached_calls() == before
+    call(BIG)
+    assert _detached_calls() > before
 
 
 def test_the_row_set_is_shared_by_threads() -> None:

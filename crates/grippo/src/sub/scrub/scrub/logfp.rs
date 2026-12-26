@@ -7,8 +7,8 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 //! `LogFP`, log false positives: values common in logs that a check would
-//! wrongly take for PII or a secret, such as a millisecond timestamp, which
-//! passes a card's Luhn check one time in ten.
+//! wrongly take for PII or a secret, such as the SSH algorithm
+//! `chacha20-poly1305@openssh.com`, which reads as an email address.
 //!
 //! A policy leaves every member but [`LogFp::DigitColumns`] alone by
 //! default, counting each as [`super::FindKind::LogFp`], and checks a member
@@ -33,6 +33,7 @@ use std::str::FromStr;
 use super::field::CredentialMatcher;
 use super::pii::{self, Pii};
 use super::written::Held;
+use crate::sub::core::hex::{self, GUID, guid};
 
 /// One kind of log value a check would wrongly take for PII or a secret.
 /// Config names it as [`LogFp::name`] does.
@@ -380,9 +381,8 @@ pub(super) fn names_credential(text: &str, credentials: &CredentialMatcher) -> b
 /// an ANSI colour sequence is `None`, neither in a name nor apart from one.
 fn name_piece(rest: &str, c: char) -> (usize, Option<bool>) {
     let unit = |at: usize| {
-        let hex = rest.get(at..)?.strip_prefix("\\u")?.get(..4)?;
-        let hex = hex.bytes().all(|b| b.is_ascii_hexdigit()).then_some(hex)?;
-        u16::from_str_radix(hex, 16).ok()
+        let hex = rest.get(at..)?.strip_prefix("\\u")?.as_bytes().get(..4)?;
+        u16::try_from(hex::value(hex)?).ok()
     };
     match c {
         '\\' => {
@@ -399,15 +399,9 @@ fn name_piece(rest: &str, c: char) -> (usize, Option<bool>) {
             }
         }
         '\x1b' => {
-            let bytes = rest.as_bytes();
-            let params = bytes
-                .get(2..)
-                .unwrap_or_default()
-                .iter()
-                .take_while(|&&b| b.is_ascii_digit() || b == b';')
-                .count();
-            if bytes.get(1) == Some(&b'[') && bytes.get(2 + params) == Some(&b'm') {
-                return (3 + params, None);
+            let len = super::field::code_len(rest.as_bytes());
+            if rest[..len].ends_with('m') {
+                return (len, None);
             }
         }
         _ => {}
@@ -547,19 +541,6 @@ pub(super) fn counted_after(before: &str) -> bool {
     counts(&super::field::joined_words(&name[start..]))
 }
 
-/// The run around `m` in `b` of the bytes `part` accepts.
-fn token(b: &[u8], m: &Range<usize>, part: impl Fn(u8) -> bool) -> Range<usize> {
-    let start = b[..m.start]
-        .iter()
-        .rposition(|&c| !part(c))
-        .map_or(0, |i| i + 1);
-    let end = b[m.end..]
-        .iter()
-        .position(|&c| !part(c))
-        .map_or(b.len(), |i| m.end + i);
-    start..end
-}
-
 /// The run around `m` in `b` of the bytes `part` accepts, when it is at most
 /// `max` long, read no further than that.
 fn token_within(
@@ -581,6 +562,9 @@ fn token_within(
     (back + ahead <= room).then(|| m.start - back..m.end + ahead)
 }
 
+/// The most bytes a Windows SID takes, as [`is_sid`] reads one.
+const SID: usize = 183;
+
 /// Whether `token` parses whole as a Windows SID, as MS-DTYP section 2.4.2.1
 /// writes one: `S-1-`, an identifier authority in decimal below 2^32 or `0x`
 /// and 12 hex digits at or above it, then 1 to 15 decimal sub-authorities
@@ -597,11 +581,7 @@ fn is_sid(token: &[u8]) -> bool {
     let hex = |a: &[u8]| {
         a.len() == 14
             && a[..2].eq_ignore_ascii_case(b"0x")
-            && a[2..].iter().all(u8::is_ascii_hexdigit)
-            && std::str::from_utf8(&a[2..])
-                .ok()
-                .and_then(|h| u64::from_str_radix(h, 16).ok())
-                .is_some_and(|v| v >= 1 << 32)
+            && hex::value(&a[2..]).is_some_and(|v| v >= 1 << 32)
     };
     let authority = parts.next().is_some_and(|a| decimal_u32(a) || hex(a));
     let mut subs = 0;
@@ -621,19 +601,9 @@ fn decimal_u32(p: &[u8]) -> bool {
         && std::str::from_utf8(p).is_ok_and(|s| s.parse::<u32>().is_ok())
 }
 
-/// A GUID's length, hex in five groups set apart by `-`.
-const GUID_LEN: usize = 36;
-
-/// Whether `token` is a GUID: 8, 4, 4, 4 and 12 hex digits joined by `-`.
+/// Whether `token` is a GUID and nothing more.
 fn is_guid(token: &[u8]) -> bool {
-    token.len() == GUID_LEN
-        && token.iter().enumerate().all(|(i, &c)| {
-            if matches!(i, 8 | 13 | 18 | 23) {
-                c == b'-'
-            } else {
-                c.is_ascii_hexdigit()
-            }
-        })
+    token.len() == GUID && guid(token) == GUID
 }
 
 /// The member `text[m]`, a number a check took, sits in: a GUID, a SID or a
@@ -642,7 +612,7 @@ fn is_guid(token: &[u8]) -> bool {
 /// costs linear time.
 pub(super) fn around(text: &str, m: &Range<usize>, rows: &mut Rows) -> Option<LogFp> {
     let b = text.as_bytes();
-    let guid = token_within(b, m, |c| c.is_ascii_hexdigit() || c == b'-', GUID_LEN);
+    let guid = token_within(b, m, |c| c.is_ascii_hexdigit() || c == b'-', GUID);
     if guid.is_some_and(|g| is_guid(&b[g.clone()]) && alone(text, &g)) {
         return Some(LogFp::UuidTail);
     }
@@ -661,19 +631,19 @@ const fn is_gap(c: u8) -> bool {
     matches!(c, b' ' | b'\t' | b'-')
 }
 
-/// The rows of digit columns one text's candidates sit in, each row read
-/// once however many candidates it holds. Candidates come in order, each
-/// starting and ending at a digit group's edge.
+/// The digit columns, the SIDs and the words before them that one text's
+/// candidates sit in, each read once however many candidates it holds.
+/// Candidates come in order, each starting at a digit group's edge.
 #[derive(Debug, Default)]
 pub(super) struct Rows {
-    /// A run whose every group end reads forward to the run's end.
-    ahead: Option<Range<usize>>,
-    /// A run whose every group start reads back to the run's start.
-    behind: Option<Range<usize>>,
-    /// The last row's bounds and whether it was one.
-    last: Option<(Range<usize>, bool)>,
+    /// The last run of digit groups read, and whether it is a row.
+    run: (Range<usize>, bool),
     /// The last run of letters, digits and `-` read, and whether it is a SID.
     sid: Option<(Range<usize>, bool)>,
+    /// The words before the candidates.
+    pub near: pii::Near,
+    /// The words before the rows they sit in.
+    pub near_row: pii::Near,
 }
 
 impl Rows {
@@ -688,7 +658,10 @@ impl Rows {
             return *sid;
         }
         let bytes = text.as_bytes();
-        let run = token(bytes, span, |c| c.is_ascii_alphanumeric() || c == b'-');
+        let part = |c: u8| c.is_ascii_alphanumeric() || c == b'-';
+        let Some(run) = token_within(bytes, span, part, SID) else {
+            return false;
+        };
         let sid = is_sid(&bytes[run.clone()]) && alone(text, &run);
         self.sid = Some((run, sid));
         sid
@@ -698,67 +671,30 @@ impl Rows {
     /// by one space, tab or dash, the same one throughout, at least
     /// [`ROW_GROUPS`] of them, all one width, the row a token of its own.
     pub(super) fn row(&mut self, text: &str, span: &Range<usize>) -> Option<Range<usize>> {
-        let bytes = text.as_bytes();
-        let end = match &self.ahead {
-            Some(run) if (run.start..=run.end).contains(&span.end) => run.end,
-            _ => {
-                let mut end = span.end;
-                while end + 1 < bytes.len() && is_gap(bytes[end]) && bytes[end + 1].is_ascii_digit()
-                {
-                    end += 1;
-                    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
-                        end += 1;
-                    }
-                }
-                self.ahead = Some(span.end..end);
-                end
+        let b = text.as_bytes();
+        if !self.run.0.contains(&span.start) {
+            let digit = |i: usize| b.get(i).is_some_and(u8::is_ascii_digit);
+            let gap = |i: usize| b.get(i).copied().is_some_and(is_gap);
+            let (mut start, mut end) = (span.start, span.start);
+            while start > 0
+                && (digit(start - 1) || (gap(start - 1) && start > 1 && digit(start - 2)))
+            {
+                start -= 1;
             }
-        };
-        let start = match &self.behind {
-            Some(run) if (run.start..=run.end).contains(&span.start) => run.start,
-            _ => {
-                let mut start = span.start;
-                while start >= 2 && is_gap(bytes[start - 1]) && bytes[start - 2].is_ascii_digit() {
-                    start -= 1;
-                    while start > 0 && bytes[start - 1].is_ascii_digit() {
-                        start -= 1;
-                    }
-                }
-                self.behind = Some(start..span.start);
-                start
+            while digit(end) || (gap(end) && digit(end + 1)) {
+                end += 1;
             }
-        };
-        // A span of digit groups alone joins the runs on either side, so the
-        // later candidates in it read neither way again.
-        let inner = &bytes[span.clone()];
-        let joined = inner.first().is_some_and(u8::is_ascii_digit)
-            && inner.last().is_some_and(u8::is_ascii_digit)
-            && inner
-                .windows(2)
-                .all(|w| w[0].is_ascii_digit() || (is_gap(w[0]) && w[1].is_ascii_digit()));
-        if joined {
-            self.ahead = Some(start..end);
-            self.behind = Some(start..end);
+            let run = &b[start..end];
+            let row = run.iter().position(|&c| is_gap(c)).is_some_and(|width| {
+                let even = |g: &[u8]| g.len() == width && g.iter().all(u8::is_ascii_digit);
+                (run.len() + 1) / (width + 1) >= ROW_GROUPS
+                    && run.split(|&c| c == run[width]).all(even)
+                    && alone(text, &(start..end))
+            });
+            self.run = (start..end, row);
         }
-        let row = match &self.last {
-            Some((at, row)) if *at == (start..end) => *row,
-            _ => {
-                let run = &bytes[start..end];
-                let gap = run.iter().find(|&&c| is_gap(c));
-                let mut widths = run.split(|&c| is_gap(c)).map(<[u8]>::len);
-                let first = widths.next().unwrap_or(0);
-                let (count, even) =
-                    widths.fold((1, true), |(n, even), w| (n + 1, even && w == first));
-                let row = count >= ROW_GROUPS
-                    && even
-                    && first > 0
-                    && run.iter().all(|c| !is_gap(*c) || Some(c) == gap)
-                    && alone(text, &(start..end));
-                self.last = Some((start..end, row));
-                row
-            }
-        };
-        row.then_some(start..end)
+        let (run, row) = &self.run;
+        (*row && span.end <= run.end).then(|| run.clone())
     }
 }
 
@@ -888,6 +824,13 @@ thread_local! {
     /// The bytes [`digest`] has read on this thread for keys and for the
     /// character after a value.
     pub(super) static KEY_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `value` alone, under the field name `key`, is a [`digest`].
+pub(super) fn names_digest(key: &str, value: &[u8]) -> bool {
+    let at = value.iter().rposition(|&b| b == b':').map_or(0, |i| i + 1);
+    let text = [key.as_bytes(), b"=", value].concat();
+    digest(&text, &(0..text.len()), &(key.len() + 1 + at..text.len()))
 }
 
 /// Whether the secret `text[secret]`, the value of the rule's match at

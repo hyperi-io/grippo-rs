@@ -19,6 +19,7 @@
 //! own `scrub_value`, which reads the key paths this walk writes.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use grippo::scrub::field::{CredentialMatcher, Spellings};
 use grippo::scrub::{Report, ScrubScratch, Scrubber};
@@ -31,9 +32,14 @@ use pyo3::types::{
 use pyo3::{Bound, IntoPyObject, PyAny, PyErr, PyResult, Python};
 use serde_json::{Map, Number, Value};
 
+use crate::arguments::{as_kind, entries};
 use crate::fields::readable;
+use crate::mapping::{int_digits, own_text};
 
 const ELIDED: &str = "<elided>";
+
+/// Items a list is given room for before any is read.
+const LIST_ROOM: usize = 1024;
 
 /// A placeholder the walk writes in a value's place, by why.
 #[derive(Clone, Copy)]
@@ -239,6 +245,27 @@ fn copy_path(edges: &mut Vec<Edge>, path: &mut [PathStep<'_>]) -> Option<usize> 
     up
 }
 
+/// Each key that is a number and prints as something else, by the address of the string the
+/// record holds it as: what it prints, which names it to the scrub, and the number it is.
+#[derive(Default)]
+pub struct Numbered(HashMap<usize, (String, String)>);
+
+impl Numbered {
+    /// `key` as the scrubbed value has it.
+    fn written<'a>(&'a self, key: &'a str) -> &'a str {
+        match self.0.get(&key.as_ptr().addr()) {
+            Some((shown, number)) if shown == key => number,
+            _ => key,
+        }
+    }
+
+    /// Whether two keys of `map` are written alike.
+    fn alike(&self, map: &Map<String, Value>) -> bool {
+        let keys = || map.keys().map(|key| self.written(key));
+        !self.0.is_empty() && keys().collect::<HashSet<_>>().len() < map.len()
+    }
+}
+
 /// Where a container's reading starts, so a container elided whole drops
 /// the tokens and placeholders read inside it.
 #[derive(Clone, Copy)]
@@ -301,6 +328,7 @@ struct Walk<'a, 'py> {
     report: &'a mut Report,
     /// The values [`Walk::token`] scrubs once the record is whole.
     tokens: Vec<Token>,
+    numbered: Numbered,
     /// An error no value stands in for, which ends the walk: one that isn't
     /// an `Exception`, such as `KeyboardInterrupt`, or a `MemoryError`.
     fatal: Option<PyErr>,
@@ -332,7 +360,7 @@ pub fn to_json<'py>(
     scrubber: &Scrubber,
     scratch: &mut ScrubScratch,
     report: &mut Report,
-) -> PyResult<(Value, StandIns, Settled)> {
+) -> PyResult<(Value, StandIns, Settled, Numbered)> {
     let mut walk = Walk {
         default: limits.default,
         max_depth: limits.max_depth,
@@ -349,6 +377,7 @@ pub fn to_json<'py>(
         scratch,
         report,
         tokens: Vec::new(),
+        numbered: Numbered::default(),
         fatal: None,
     };
     let mut json = match value.cast::<PyDict>() {
@@ -362,20 +391,27 @@ pub fn to_json<'py>(
         return Err(fatal);
     }
     let settled = walk.settle(&mut json);
-    Ok((json, walk.stand_ins, settled))
+    Ok((json, walk.stand_ins, settled, walk.numbered))
 }
 
 impl<'py> Walk<'_, 'py> {
     fn record(&mut self, dict: &Bound<'py, PyDict>) -> PyResult<Value> {
         let mut out = Map::new();
         let mut alike = false;
-        for (key, item) in dict.copy()?.iter() {
+        // `PyDict_Copy` reads a subclass with an order of its own by it, an `OrderedDict` among them.
+        let held = if dict.is_exact_instance_of::<PyDict>() {
+            dict.clone()
+        } else {
+            dict.copy()?
+        };
+        for (key, item) in entries(&held, usize::MAX).0 {
             let key = self.key(&key, &item, "");
             let value = self.under(&key, &item, 0);
             // A record's own members are all read, so a cut ends at its value.
             self.cut = None;
             alike |= put(&mut out, key.name, value);
         }
+        alike |= self.numbered.alike(&out);
         let read = closed_if(alike, out);
         if alike {
             // The record fails closed, so the tokens and placeholders its members read go too.
@@ -449,11 +485,27 @@ impl<'py> Walk<'_, 'py> {
                 credential: false,
             };
         };
+        let (mut name, mut credential) = (raw.clone(), self.names_credential(&raw, parent, value));
+        let number = (!key.is_instance_of::<PyBool>()).then(|| own_text(key));
+        let number = number.unwrap_or(Ok(None)).unwrap_or_else(|err| {
+            self.stand_in(err);
+            None
+        });
+        if let Some(number) = number.filter(|number| *number != raw) {
+            // The scrub reads one name: the number where only that names a credential.
+            let named = !credential && self.names_credential(&number, parent, value);
+            if named || raw.is_empty() {
+                (credential, name) = (credential || named, number);
+            } else {
+                let shown = (raw.clone(), number);
+                self.numbered.0.insert(name.as_ptr().addr(), shown);
+            }
+        }
         Key {
-            credential: self.names_credential(&raw, parent, value),
-            name: raw.clone(),
             raw,
+            name,
             printable: true,
+            credential,
         }
     }
 
@@ -529,13 +581,13 @@ impl<'py> Walk<'_, 'py> {
         if value.is_none() {
             return Ok(Value::Null);
         }
-        if let Ok(b) = value.cast::<PyBool>() {
+        if let Some(b) = as_kind::<PyBool>(value) {
             return Ok(Value::Bool(b.is_true()));
         }
         if value.is_instance_of::<PyInt>() {
             return int(value);
         }
-        if let Ok(f) = value.cast::<PyFloat>() {
+        if let Some(f) = as_kind::<PyFloat>(value) {
             return Ok(finite(f.value()));
         }
         if let Ok(s) = value.cast::<PyString>() {
@@ -576,10 +628,15 @@ impl<'py> Walk<'_, 'py> {
         }
     }
 
+    /// Whether no more strings are read inside a container.
+    const fn strings_spent(&self) -> bool {
+        self.held == 0 && matches!(self.budget, Some(0))
+    }
+
     /// The budget that stops the next value inside a container, taking one
     /// from the node budget when none does.
     const fn exhausted(&mut self) -> Option<StandIn> {
-        if self.held == 0 && matches!(self.budget, Some(0)) {
+        if self.strings_spent() {
             Some(StandIn::Strings)
         } else if self.node() {
             None
@@ -631,19 +688,15 @@ impl<'py> Walk<'_, 'py> {
         parent: &str,
     ) -> PyResult<Value> {
         // The node budget bounds the entries read, so only that many are copied, plus one
-        // so a budget that stops the loop shows as a cut. With no node budget the dict is
-        // copied, so the loop reads a snapshot that no Python code can change.
-        let entries: Box<dyn Iterator<Item = (Bound<'py, PyAny>, Bound<'py, PyAny>)>> =
-            match self.nodes {
-                Some(left) => Box::new(
-                    dict.iter()
-                        .take(left.saturating_add(1))
-                        .collect::<Vec<_>>()
-                        .into_iter(),
-                ),
-                None => Box::new(dict.copy()?.iter()),
-            };
-        let len = dict.len();
+        // so a budget that stops the loop shows as a cut. A spent string budget stops at the
+        // first entry.
+        let room = if self.strings_spent() {
+            Some(0)
+        } else {
+            self.nodes
+        };
+        let most = room.map_or(usize::MAX, |left| left.saturating_add(1));
+        let (entries, len) = entries(dict, most);
         let mark = self.mark();
         let mut out = Map::new();
         let mut alike = false;
@@ -663,6 +716,7 @@ impl<'py> Walk<'_, 'py> {
             }
             alike |= put(&mut out, key.name, value);
         }
+        alike |= self.numbered.alike(&out);
         let elided = || {
             let more = Value::String(format!("{len} more entries"));
             Value::Object(Map::from_iter([(ELIDED.to_owned(), more)]))
@@ -689,11 +743,9 @@ impl<'py> Walk<'_, 'py> {
             }
         }
         // Items are read one at a time, so a list far past the budget is
-        // neither copied nor given room in the output.
-        let room = self
-            .nodes
-            .map_or(len, |left| len.min(left.saturating_add(1)));
-        let mut out = Vec::with_capacity(room);
+        // neither copied nor given room in the output. A list subclass can
+        // give any length.
+        let mut out = Vec::with_capacity(len.min(LIST_ROOM));
         for item in value.try_iter()? {
             self.cut = self.exhausted();
             if self.cut.is_some() {
@@ -755,6 +807,10 @@ impl<'py> Walk<'_, 'py> {
         };
         if !self.names_credential(&spelt, parent, held) {
             return None;
+        }
+        if !(self.node() && self.node()) {
+            self.cut = Some(StandIn::Nodes);
+            return Some(Value::Null);
         }
         let first = self.value(name, depth, "", false);
         let seen = entry
@@ -940,8 +996,12 @@ fn closed_if(alike: bool, out: Map<String, Value>) -> Value {
     }
 }
 
-/// `value` back as Python, its keys as `scrub_value_with` wrote them.
-pub fn to_python(py: Python<'_>, value: Value) -> PyResult<Bound<'_, PyAny>> {
+/// `value` back as Python, its keys as `scrub_value_with` wrote them, or the number each is.
+pub fn to_python<'py>(
+    py: Python<'py>,
+    value: Value,
+    numbered: &Numbered,
+) -> PyResult<Bound<'py, PyAny>> {
     Ok(match value {
         Value::Null => py.None().into_bound(py),
         Value::Bool(b) => PyBool::new(py, b).to_owned().into_any(),
@@ -950,14 +1010,14 @@ pub fn to_python(py: Python<'_>, value: Value) -> PyResult<Bound<'_, PyAny>> {
         Value::Array(items) => {
             let list = PyList::empty(py);
             for item in items {
-                list.append(to_python(py, item)?)?;
+                list.append(to_python(py, item, numbered)?)?;
             }
             list.into_any()
         }
         Value::Object(map) => {
             let dict = PyDict::new(py);
             for (key, item) in map {
-                dict.set_item(key, to_python(py, item)?)?;
+                dict.set_item(numbered.written(&key), to_python(py, item, numbered)?)?;
             }
             dict.into_any()
         }
@@ -982,7 +1042,7 @@ fn int(value: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(u) = value.extract::<u64>() {
         return Ok(Value::from(u));
     }
-    Ok(Value::String(lossy(&value.str()?)))
+    int_digits(value).map(Value::String)
 }
 
 /// Strict JSON has no NaN or infinity, so those are written by name.
@@ -1002,9 +1062,8 @@ fn finite(f: f64) -> Value {
     )
 }
 
-/// The text the number rule reads: an int or float as `str()` writes it,
-/// a string as it is, nothing for anything else. A `str()` that raises
-/// passes its error on, so an interrupt is not read as a missing number.
+/// The text the number rule reads: the value of an int or float, a string as
+/// it is, nothing for anything else.
 fn number_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     if value.is_instance_of::<PyBool>() {
         return Ok(String::new());
@@ -1012,10 +1071,7 @@ fn number_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     if let Ok(s) = value.cast::<PyString>() {
         return Ok(lossy(s));
     }
-    if value.is_instance_of::<PyInt>() || value.is_instance_of::<PyFloat>() {
-        return Ok(lossy(&value.str()?));
-    }
-    Ok(String::new())
+    Ok(own_text(value)?.unwrap_or_default())
 }
 
 fn is_container(value: &Bound<'_, PyAny>) -> bool {

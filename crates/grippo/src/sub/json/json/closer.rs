@@ -10,7 +10,8 @@
 //! classes and resumable from where an earlier scan stopped, for a value cut
 //! across inputs.
 
-use super::{BLOCK, Classes, eq_mask, escapes, prefix_xor};
+use super::{Classes, escapes, prefix_xor};
+use crate::sub::kernel::kernel::block::{BLOCK, eq_mask};
 
 /// The most containers a scan counts open. A framer counts in a `u32` that
 /// saturates, and this scan stops at the same bound.
@@ -21,7 +22,7 @@ const CEILING: usize = u32::MAX as usize;
 pub enum Closed {
     /// The bracket that closes the container is at this offset.
     At(usize),
-    /// The cut byte is at this offset, outside an escape.
+    /// The cut byte is at this offset.
     Cut(usize),
     /// This many bytes, all whole blocks, were read and the container is still
     /// open. The scan's state is past them.
@@ -41,13 +42,17 @@ pub struct Closer {
 }
 
 impl Closer {
-    /// A scan `depth` containers deep, at least 1 and at most `u32::MAX`,
-    /// inside a string or not, with the next byte escaped or not. The depth
-    /// saturates at `u32::MAX`, as a byte scan's does.
+    /// A scan `depth` containers deep, inside a string or not, with the next
+    /// byte escaped or not. A depth of 0 is read as 1, and one past
+    /// `u32::MAX` as it, where a byte scan's saturates.
     #[must_use]
     pub const fn new(depth: usize, in_string: bool, escaped: bool) -> Self {
         Self {
-            depth: if depth > CEILING { CEILING } else { depth },
+            depth: match depth {
+                0 => 1,
+                1..=CEILING => depth,
+                _ => CEILING,
+            },
             in_string,
             escaped,
         }
@@ -72,7 +77,7 @@ impl Closer {
     }
 
     /// Read the whole 64-byte blocks of `bytes` until the container closes, or
-    /// `cut` appears outside an escape. A bracket pair isn't matched by type.
+    /// `cut` appears, escaped or not. A bracket pair isn't matched by type.
     /// The bytes past the last whole block are left to the caller.
     #[must_use]
     pub fn blocks(&mut self, bytes: &[u8], cut: Option<u8>) -> Closed {
@@ -89,7 +94,7 @@ impl Closer {
     }
 
     /// Read the whole 64-byte blocks of `bytes`, inside a string, until its
-    /// closing quote or `cut` outside an escape. The depth is left alone, and
+    /// closing quote or `cut`, escaped or not. The depth is left alone, and
     /// the bytes past the last whole block are left to the caller.
     #[must_use]
     pub fn string_end(&mut self, bytes: &[u8], cut: Option<u8>) -> Closed {
@@ -102,7 +107,7 @@ impl Closer {
             } = Classes::of(block);
             let (escaped, next_escaped) = escapes(backslashes, u64::from(self.escaped));
             let shut = quotes & !escaped;
-            let cut_at = cut.map_or(0, |byte| eq_mask(block, byte) & !escaped);
+            let cut_at = cut.map_or(0, |byte| eq_mask(block, byte));
             if shut | cut_at != 0 {
                 let bit = (shut | cut_at).trailing_zeros() as usize;
                 return if shut >> bit & 1 != 0 {
@@ -131,7 +136,7 @@ impl Closer {
         let strings = prefix_xor(quotes & !escaped) ^ before;
         let mut depth = self.depth;
         let shut = walk(&mut depth, opens & !strings, closes & !strings);
-        let cut_at = cut.map_or(0, |byte| eq_mask(block, byte) & !escaped);
+        let cut_at = cut.map_or(0, |byte| eq_mask(block, byte));
         let cut_bit = (cut_at != 0).then(|| cut_at.trailing_zeros() as usize);
         let stop = match (shut, cut_bit) {
             (Some(shut), Some(cut)) if cut < shut => Some(Stop::Cut(cut)),
@@ -222,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cut_byte_stops_a_scan_in_a_string_and_out_of_one_but_not_after_a_backslash() {
+    fn the_cut_byte_stops_a_scan_in_a_string_out_of_one_and_after_a_backslash() {
         let mut outside = document(br#""a":1,"#);
         outside[20] = 0x1e;
         let mut inside = br#""a":""#.to_vec();
@@ -235,10 +240,9 @@ mod tests {
         }
         inside[19] = b'\\';
         let mut closer = Closer::new(1, false, false);
-        assert_eq!(
-            closer.blocks(&inside, Some(0x1e)),
-            Closed::At(inside.len() - 1)
-        );
+        assert_eq!(closer.blocks(&inside, Some(0x1e)), Closed::Cut(20));
+        let mut closer = Closer::new(1, true, false);
+        assert_eq!(closer.string_end(&inside[6..], Some(0x1e)), Closed::Cut(14));
     }
 
     #[test]
@@ -264,6 +268,8 @@ mod tests {
         let mut closer = Closer::new(1, false, false);
         assert_eq!(closer.blocks(&block, None), Closed::At(0));
         assert_eq!(Closer::new(usize::MAX, false, false).depth(), CEILING);
+        // A depth of 0 is the container the scan is in.
+        assert_eq!(Closer::new(0, false, false), Closer::new(1, false, false));
     }
 
     /// A string ends at its first unescaped quote, whichever block a run of

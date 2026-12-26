@@ -32,30 +32,27 @@ use grippo::strmatch::{ReplaceSyntax, Replacement, StrMatcher};
 use grippo::time::{
     Fraction, RenderFormat, StrptimeDialect, TimeDefaults, TimeFormat, parse, render_into,
 };
-use grippo_testkit::corpus;
 use jiff::tz::TimeZone;
 
 use crate::sizes;
-use bench_harness::{Arm, select};
+use bench_harness::Arm;
 
 const PATTERN: &str = "^%{COMMONAPACHELOG}$";
 
 /// The corpus's access log lines the pattern reads.
-fn lines(grok: &Grok) -> &'static [Vec<u8>] {
-    let mut out = Vec::new();
-    corpus::for_each_record("access", |r| {
-        let mut fields = Fields::new();
-        if matches!(grok.parse(r.bytes, &mut fields), Ok(Parsed::Done)) {
-            select(r.bytes);
-            out.push(r.bytes.to_vec());
-        }
-    });
-    assert!(!out.is_empty(), "the corpus has no common log line");
-    Vec::leak(out)
+fn lines(grok: &Grok) -> Vec<Vec<u8>> {
+    sizes::pick(&["access"], |line| {
+        let parsed = grok.parse(line, &mut Fields::new());
+        matches!(parsed, Ok(Parsed::Done)).then(|| line.to_vec())
+    })
 }
 
-/// Everything the transform steps hold.
+/// Everything the transform steps hold, and what they made of the last line.
 struct Steps {
+    grok: Grok,
+    fields: Fields<'static>,
+    /// The request the substitutions left, then the date written.
+    text: String,
     digits: StrMatcher,
     to_n: Replacement,
     query: StrMatcher,
@@ -69,10 +66,13 @@ struct Steps {
 }
 
 impl Steps {
-    fn new() -> Self {
+    fn new(grok: Grok) -> Self {
         let digits = StrMatcher::new("[0-9]+").unwrap();
         let query = StrMatcher::new(r"\?.*$").unwrap();
         Self {
+            grok,
+            fields: Fields::new(),
+            text: String::with_capacity(64),
             to_n: digits.replacement("N", ReplaceSyntax::Rust),
             nothing: query.replacement("", ReplaceSyntax::Rust),
             digits,
@@ -86,83 +86,78 @@ impl Steps {
         }
     }
 
-    fn gsubs(&self, fields: &Fields<'_>, buf: &mut String) -> u64 {
-        let Some(request) = fields.get("request") else {
+    fn gsubs(&mut self) -> u64 {
+        let Some(request) = self.fields.get("request") else {
             return 0;
         };
         let text = std::str::from_utf8(&request.bytes).unwrap_or_default();
         let shaped = self.digits.replace_all_str(text, &self.to_n);
         let bare = self.query.replace_all_str(&shaped, &self.nothing);
-        buf.clear();
-        buf.push_str(&bare);
-        buf.len() as u64
+        self.text.clear();
+        self.text.push_str(&bare);
+        self.text.len() as u64
     }
 
-    fn converts(fields: &Fields<'_>) -> u64 {
+    /// The response, the bytes and the bits of the version.
+    fn converts(&self) -> [u64; 3] {
         let int = |name: &str| {
-            fields
+            self.fields
                 .get(name)
                 .and_then(|v| {
                     let t = std::str::from_utf8(&v.bytes).ok()?;
                     convert::parse_int(t).ok()
                 })
                 .unwrap_or(0)
+                .cast_unsigned()
         };
-        let version = fields
+        let version = self
+            .fields
             .get("httpversion")
             .and_then(|v| {
                 let t = std::str::from_utf8(&v.bytes).ok()?;
                 convert::parse_float(t, Width::Double).ok()
             })
             .unwrap_or(0.0);
-        int("response").cast_unsigned() ^ int("bytes").cast_unsigned() ^ version.to_bits()
+        [int("response"), int("bytes"), version.to_bits()]
     }
 
-    fn date(&self, fields: &Fields<'_>, buf: &mut String) -> u64 {
-        let Some(stamp) = fields.get("timestamp") else {
+    fn date(&mut self) -> u64 {
+        let Some(stamp) = self.fields.get("timestamp") else {
             return 0;
         };
         let Ok(ts) = parse(&self.time, &stamp.bytes, &self.defaults).map(|s| s.timestamp) else {
             return 0;
         };
-        buf.clear();
-        render_into(ts, &self.out, &self.zone, buf).unwrap();
-        buf.len() as u64
+        self.text.clear();
+        render_into(ts, &self.out, &self.zone, &mut self.text).unwrap();
+        self.text.len() as u64
     }
 
-    fn conditions(&self, fields: &Fields<'static>) -> u64 {
-        u64::from(self.failed.eval_record(fields) == Outcome::True)
-            + u64::from(self.get.eval_record(fields) == Outcome::True)
+    fn conditions(&self) -> [bool; 2] {
+        [&self.failed, &self.get].map(|rule| rule.eval_record(&self.fields) == Outcome::True)
     }
-}
 
-fn arm(name: &'static str) -> Arm {
-    sizes::batch("W2", name, move || {
-        let grok = Grok::builder("w2").pattern(PATTERN).build().unwrap();
-        let recs = lines(&grok);
-        let steps = Steps::new();
-        let mut fields: Fields<'static> = Fields::new();
-        let mut buf = String::with_capacity(64);
-        sizes::pass(recs.len(), move |i| {
-            fields.clear();
-            let parsed = grok.parse(&recs[i], &mut fields);
-            let mut sum = u64::from(matches!(parsed, Ok(Parsed::Done)));
-            if matches!(name, "gsub" | "all") {
-                sum += steps.gsubs(&fields, &mut buf);
-            }
-            if matches!(name, "convert" | "all") {
-                sum ^= Steps::converts(&fields);
-            }
-            if matches!(name, "date" | "all") {
-                sum += steps.date(&fields, &mut buf);
-            }
-            if matches!(name, "conditions" | "all") {
-                sum += steps.conditions(&fields);
-            }
-            sum
-        })
-    })
-    .interference_sensitive(false)
+    /// `line` through the steps the arm `name` runs.
+    fn run(&mut self, name: &str, line: &'static [u8]) -> u64 {
+        self.fields.clear();
+        let parsed = self.grok.parse(line, &mut self.fields);
+        let mut sum = u64::from(matches!(parsed, Ok(Parsed::Done)));
+        if matches!(name, "gsub" | "all") {
+            sum += self.gsubs();
+        }
+        if matches!(name, "convert" | "all") {
+            let [response, bytes, version] = self.converts();
+            sum ^= response ^ bytes ^ version;
+        }
+        if matches!(name, "date" | "all") {
+            sum += self.date();
+        }
+        if matches!(name, "conditions" | "all") {
+            let [failed, get] = self.conditions();
+            sum += u64::from(failed) + u64::from(get);
+        }
+        sum
+    }
 }
 
 /// Each step on its own after the grok, and all of them.
@@ -170,6 +165,18 @@ fn arm(name: &'static str) -> Arm {
 pub fn arms() -> Vec<Arm> {
     ["grok", "gsub", "convert", "date", "conditions", "all"]
         .into_iter()
-        .map(arm)
+        .map(|name| {
+            sizes::batch("W2", name, move || {
+                let grok = Grok::builder("w2").pattern(PATTERN).build().unwrap();
+                let recs = sizes::inputs(lines(&grok));
+                let run = move |steps: &mut Steps, i: usize| steps.run(name, &recs[i]);
+                sizes::pass(recs.len(), Steps::new(grok), run, |steps, _, shown| {
+                    shown.fields(&steps.fields);
+                    shown.text(&steps.text);
+                    steps.text.clear();
+                    shown.text(format!("{:?} {:?}", steps.converts(), steps.conditions()));
+                })
+            })
+        })
         .collect()
 }

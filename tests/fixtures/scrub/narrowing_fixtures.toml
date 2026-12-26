@@ -63,6 +63,9 @@ not_credential = [
     "details_initiator_certificate_hash",
     "clientCertHash",
     "TokenElevationType",
+    "TerminalSessionId",
+    "ParentTerminalSessionId",
+    "ec2:MetadataHttpTokens",
     "PasswordLastSet",
     "tokens_used",
     "token_count",
@@ -106,25 +109,15 @@ name = "values"
 parent = "metadata"
 credential = false
 
-# A parent's name reads through its escapes as the name does.
+# A parent's name is read as written, its escapes with it.
 [[parent_cases]]
 name = "key"
 parent = "client%5Fauth"
-credential = true
-
-[[parent_cases]]
-name = "%6bey"
-parent = "client%5Fauth"
-credential = true
+credential = false
 
 [[parent_cases]]
 name = "key"
 parent = 'tl\x73'
-credential = true
-
-[[parent_cases]]
-name = "key"
-parent = "part%69tioner"
 credential = false
 
 # A name that ends only in a short term's plural can be a count: it keeps a

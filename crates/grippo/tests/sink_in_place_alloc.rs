@@ -169,3 +169,37 @@ fn a_second_rewritten_value_costs_no_more_calls() {
     }
     assert!(worse.is_empty(), "built outside the sink: {worse:?}");
 }
+
+/// Records of one source written through one set of buffers, and one record written many times,
+/// allocate nothing once the buffers have grown.
+#[cfg(feature = "record")]
+#[test]
+fn a_write_from_warm_buffers_makes_no_calls() {
+    use grippo::number::NumberReading::Exact;
+    let docs = [
+        "<r><a>1</a><a>2</a><b k=\"v\">text</b></r>",
+        "<r><a>1</a><a>2</a><c>3</c></r>",
+        "<r><d>1</d></r>",
+    ];
+    let (parser, mut out) = (Xml::new(), String::new());
+    let mut buffers = FieldBuffers::new();
+    for round in 0..5 {
+        for doc in docs {
+            let mut fields = buffers.open(doc.as_bytes());
+            parser.parse(doc.as_bytes(), &mut fields).unwrap();
+            out.clear();
+            let calls = alloc::calls_by(|| fields.write_json(Exact, &mut out).unwrap()).1;
+            assert!(calls == 0 || round < 4, "{calls} calls to write {doc}");
+            buffers = fields.close();
+        }
+    }
+    let mut fields = FieldBuffers::new().open(docs[0].as_bytes());
+    parser.parse(docs[0].as_bytes(), &mut fields).unwrap();
+    let calls = alloc::calls_by(|| {
+        for _ in 0..4 {
+            out.clear();
+            fields.write_json(Exact, &mut out).unwrap();
+        }
+    });
+    assert_eq!(calls.1, 0, "one record written again");
+}

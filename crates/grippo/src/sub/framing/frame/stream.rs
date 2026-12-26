@@ -43,11 +43,13 @@ pub enum StreamSplit {
     /// Each record then a NUL byte, as GELF goes over TCP. An empty frame is
     /// no record.
     Nul,
-    /// JSON values back to back, with or without whitespace between them.
+    /// JSON values back to back, with or without whitespace between them. A
+    /// number needs some before a literal: `1true` reads as one record.
     JsonConcat,
     /// RFC 7464 JSON text sequences: an RS byte (0x1E) before each value
-    /// and an LF after it. A text an RS cuts short, and a top-level number
-    /// or literal with no whitespace after it, is dropped as RFC 7464 says.
+    /// and an LF after it. A text an RS cuts short, one with no RS before it,
+    /// and a top-level number or literal with no whitespace after it, is
+    /// dropped as RFC 7464 says.
     JsonSeq,
     /// One top-level JSON array, each element a record the moment it is
     /// complete. The `[`, the `]`, whitespace and the commas between elements
@@ -284,15 +286,15 @@ struct Records<'o, F> {
     max: usize,
 }
 
-impl<'a, F: FnMut(Frame<'a>)> Emit<'a> for Records<'_, F> {
+impl<'a, F: FnMut(Cow<'a, [u8]>)> Emit<'a> for Records<'_, F> {
     #[inline]
     fn borrowed(&mut self, record: &'a [u8]) {
-        (self.each)(Frame::new(record));
+        (self.each)(Cow::Borrowed(record));
     }
 
     fn frame(&mut self, frame: io::StreamFrame<Cow<'a, [u8]>>) {
         match frame {
-            io::StreamFrame::Record(bytes) => (self.each)(Frame::new(bytes)),
+            io::StreamFrame::Record(bytes) => (self.each)(bytes),
             other => {
                 self.truncated = self.truncated.or_else(|| ended_inside(&other));
                 if self.first.is_none() {
@@ -303,8 +305,8 @@ impl<'a, F: FnMut(Frame<'a>)> Emit<'a> for Records<'_, F> {
     }
 }
 
-/// Split `input`, the next bytes of the stream, giving `each` every finished
-/// record, and return the input's first error. A call that starts and ends at
+/// Split `input`, the next bytes of the stream, giving `each` the bytes of every
+/// finished record, and return the input's first error. A call that starts and ends at
 /// rest runs the split's kernel over `input` and nothing else.
 #[inline]
 pub(super) fn frame<'a>(
@@ -312,7 +314,7 @@ pub(super) fn frame<'a>(
     fast: Fast,
     input: &'a [u8],
     held: &mut Held,
-    mut each: impl FnMut(Frame<'a>),
+    mut each: impl FnMut(Cow<'a, [u8]>),
 ) -> Result<(), FrameError> {
     if fast.kernel == Kernel::Scanner {
         return scanned(c, input, held, &mut each);
@@ -335,8 +337,8 @@ pub(super) fn frame<'a>(
 
 /// The bytes of the whole records `kernel` ends at the front of `input`.
 #[inline]
-fn kernel<'a>(fast: Fast, input: &'a [u8], each: &mut impl FnMut(Frame<'a>)) -> usize {
-    let each = |record| each(Frame::new(record));
+fn kernel<'a>(fast: Fast, input: &'a [u8], each: &mut impl FnMut(Cow<'a, [u8]>)) -> usize {
+    let each = |record| each(Cow::Borrowed(record));
     match fast.kernel {
         Kernel::Delimited => {
             io::split::delimited(input, fast.delimiter, fast.strip, fast.max, each).0
@@ -354,7 +356,7 @@ fn slow<'a>(
     input: &'a [u8],
     at: usize,
     held: &mut Held,
-    each: &mut impl FnMut(Frame<'a>),
+    each: &mut impl FnMut(Cow<'a, [u8]>),
 ) -> Result<(), FrameError> {
     let feed = feed(c, held, at > 0);
     let mut records = Records {
@@ -374,16 +376,20 @@ fn scanned<'a>(
     c: &StreamConfig,
     input: &'a [u8],
     held: &mut Held,
-    each: &mut impl FnMut(Frame<'a>),
+    each: &mut impl FnMut(Cow<'a, [u8]>),
 ) -> Result<(), FrameError> {
     let feed = feed(c, held, false);
+    let at = feed.whole(input, |record| each(Cow::Borrowed(record)));
+    if at == input.len() {
+        return Ok(());
+    }
     let mut records = Records {
         each,
         first: None,
         truncated: None,
         max: c.max_bytes,
     };
-    feed.push(input, false, &mut records);
+    feed.push(&input[at..], false, &mut records);
     records.first.map_or(Ok(()), Err)
 }
 
@@ -417,7 +423,7 @@ pub(super) fn finish(
     let Held::Stream(feed) = held else {
         return Ok(());
     };
-    let mut each = |frame| out.push(frame);
+    let mut each = |bytes| Frame::append(bytes, out);
     let mut records = Records {
         each: &mut each,
         first: None,

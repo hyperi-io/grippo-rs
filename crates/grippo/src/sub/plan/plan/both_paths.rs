@@ -36,7 +36,7 @@ pub enum DisagreementError {
         /// The regex's named groups that took part, `None` when it didn't match.
         regex: Option<Written>,
     },
-    /// The parser accepted an input its own signature rules out.
+    /// A parser gated by its signature accepted an input that rules out.
     Signature {
         /// The input.
         input: Vec<u8>,
@@ -96,7 +96,8 @@ where
             // NoMatch, an error, and a result the parser crate adds later.
             _ => None,
         };
-        if native.is_some() && !parser.signature().may_match(input) {
+        let ruled_out = parser.gated_by_signature() && !parser.signature().may_match(input);
+        if native.is_some() && ruled_out {
             return Ok(Err(DisagreementError::Signature {
                 input: input.to_vec(),
             }));
@@ -140,6 +141,7 @@ mod tests {
     struct Pair {
         sig: Signature,
         loose: bool,
+        gated: bool,
     }
 
     impl Parser for Pair {
@@ -151,6 +153,9 @@ mod tests {
         }
         fn signature(&self) -> &Signature {
             &self.sig
+        }
+        fn gated_by_signature(&self) -> bool {
+            self.gated
         }
         fn parse<'a>(
             &self,
@@ -178,6 +183,7 @@ mod tests {
         Pair {
             sig: Signature::builder().all_of([sig]).build().unwrap(),
             loose,
+            gated: true,
         }
     }
 
@@ -196,8 +202,12 @@ mod tests {
 
     #[test]
     fn a_signature_that_rules_out_an_accepted_input_is_caught() {
-        let got = check(&pair(false, "::"), RE, INPUTS).unwrap().unwrap_err();
+        let mut narrow = pair(false, "::");
+        let got = check(&narrow, RE, INPUTS).unwrap().unwrap_err();
         assert!(matches!(got, DisagreementError::Signature { .. }));
+        // A signature that is a prefilter for `auto` alone may rule it out.
+        narrow.gated = false;
+        assert_eq!(check(&narrow, RE, INPUTS).unwrap(), Ok(6));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // Project:   grippo
 // File:      crates/grippo/src/corpus_tests.rs
-// Purpose:   Every parser and reader over the real-world corpus
+// Purpose:   Every parser and reader over the test corpus
 // Language:  Rust
 //
 // License:   Apache-2.0
@@ -11,6 +11,9 @@
 //! where the format writes back, agreement with an oracle where one exists, a
 //! hit count no lower than its floor, and a cost that grows in proportion to
 //! the input (`Tally::scales`).
+//!
+//! The corpus is real-world data but `logtriage`, whose samples are made up. It
+//! alone holds the AWS load balancer, S3, VPC flow and W3C logs.
 
 #![allow(
     unused_imports,
@@ -143,6 +146,21 @@ mod parsers {
             }
         });
         assert!(n > 0, "{check}: no records tagged {tags:?}");
+        // The corpus holds no record these readers take, so their floors are
+        // zero and a record written to the format stands in.
+        let made: &[u8] = match check {
+            "leef" => b"LEEF:1.0|Acme|Box|1.0|100|src=192.0.2.1",
+            "gelf" => br#"{"version":"1.1","host":"h","short_message":"x"}"#,
+            "dotenv" => b"KEY=value",
+            "http-headers" => b"Host: example.com\r\n\r\n",
+            _ => b"",
+        };
+        if !made.is_empty() {
+            assert!(read(parser, made).parsed, "{check}: refused its own format");
+            if seed.is_empty() {
+                seed = made.to_vec();
+            }
+        }
         // With no record parsed there is no valid input to grow, and the hit floors catch that.
         if seed.is_empty() {
             eprintln!(
@@ -212,10 +230,14 @@ mod parsers {
     #[cfg(feature = "format-leef")]
     #[test]
     fn leef_reads_real_lines() {
-        check(
+        // Joined copies would be one long value.
+        let grow =
+            |seed: &[u8], copies: usize| [seed, &b"\tk=v".repeat(seed.len() * copies / 4)].concat();
+        check_grown(
             "leef",
             &crate::format::leef::Leef::new(),
             &["leef", "mixed"],
+            Some(&grow),
         );
     }
 
@@ -517,11 +539,82 @@ mod parsers {
 
     #[cfg(feature = "format-cloud")]
     #[test]
-    fn cloud_logs_read_real_lines() {
+    fn cloud_logs_read_made_up_lines() {
         use crate::format::cloud::CloudLog;
         check("aws-alb", &CloudLog::aws_alb(), &["cloud-alb"]);
-        check("aws-s3", &CloudLog::aws_s3(), &["cloud-s3"]);
+        // Copies joined on one line read as a user agent that forges fields, so
+        // the agent grows instead, by quotes a client sent.
+        let grow = |seed: &[u8], copies: usize| {
+            let close = memchr::memrchr(b'"', seed).unwrap_or(seed.len());
+            let sent = b"\" x".repeat(seed.len() * copies / 3);
+            [&seed[..close], &sent, &seed[close..]].concat()
+        };
+        check_grown("aws-s3", &CloudLog::aws_s3(), &["cloud-s3"], Some(&grow));
         check("aws-vpc-flow", &CloudLog::aws_vpc_flow(), &["cloud-vpc"]);
+    }
+
+    /// Real cloud and IIS lines against a plain regex of each layout, a letter a column: a
+    /// `w`ord, or one in `b`rackets or `q`uotes.
+    #[cfg(all(feature = "format-cloud", feature = "format-w3c"))]
+    #[test]
+    fn cloud_and_iis_lines_read_as_a_regex_reads_them() {
+        use crate::format::{cloud::CloudLog, w3c::W3c};
+        use crate::shared_tests::corpus::for_each_record;
+        let mut iis = W3c::new();
+        let names = "date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip \
+            cs(User-Agent) cs(Referer) sc-status sc-substatus sc-win32-status time-taken";
+        let fields = format!("#Fields: {names}");
+        for header in [
+            "#Software: Microsoft Internet Information Services 8.5",
+            &fields,
+        ] {
+            iis.line(header.as_bytes(), &mut Fields::new()).unwrap();
+        }
+        let (alb, s3, vpc) = (
+            CloudLog::aws_alb(),
+            CloudLog::aws_s3(),
+            CloudLog::aws_vpc_flow(),
+        );
+        for (tag, layout, cloud) in [
+            ("cloud-alb", "wwwwwwwwwwwwqqwwwqqqwwqqqqqqq", Some(&alb)),
+            ("cloud-s3", "wwbwwwwwqwwwwwwqqwwwwwwwww", Some(&s3)),
+            ("cloud-vpc", "wwwwwwwwwwwwww", Some(&vpc)),
+            ("real-alb", "wwwwwwwwwwwwqqwwwqqqwwqq", Some(&alb)),
+            ("real-s3", "wwbwwwwwqwwwwwwqqw", Some(&s3)),
+            ("real-vpc-flow", "wwwwwwwwwwwwww", Some(&vpc)),
+            ("real-w3c", "wwwwwwwwwwwwwww", None),
+        ] {
+            let columns: Vec<&str> = (layout.bytes())
+                .map(|kind| match kind {
+                    b'b' => r"\[([^\]]*)\]",
+                    b'q' => r#""([^"]*)""#,
+                    _ => r"(\S+)",
+                })
+                .collect();
+            let columns = regex::bytes::Regex::new(&format!("^{}$", columns.join(" "))).unwrap();
+            let n = for_each_record(tag, |r| {
+                let mut out = Fields::new();
+                let read = match cloud {
+                    Some(cloud) => cloud.parse(r.bytes, &mut out).is_ok(),
+                    None => iis.line(r.bytes, &mut out).is_ok(),
+                };
+                let found = columns.captures(r.bytes);
+                let found = found.unwrap_or_else(|| panic!("{}: not {tag}", r.at()));
+                let want: Vec<&[u8]> = (found.iter().skip(1))
+                    .map(|c| c.unwrap().as_bytes())
+                    // W3C reads a `-` as empty.
+                    .map(|v| match v {
+                        b"-" if tag == "real-w3c" => b"",
+                        v => v,
+                    })
+                    .collect();
+                let got: Vec<_> = out.iter().map(|(_, value)| value.bytes).collect();
+                let same = got.iter().map(|value| &value[..]).eq(want);
+                assert!(read && same, "{}", r.at());
+            });
+            // A `real-` tag's files are here only where they have been fetched.
+            assert!(n > 0 || tag.starts_with("real-"), "{tag}: no records");
+        }
     }
 
     #[cfg(feature = "format-access")]
@@ -666,7 +759,13 @@ mod parsers {
     #[test]
     fn http_reads_real_headers() {
         use crate::format::http::{Http, HttpKind};
-        check("http-headers", &Http::new(HttpKind::Headers), &["http"]);
+        // Copies after the blank line would be a body, which no header reader looks at.
+        let grow = |seed: &[u8], copies: usize| {
+            let head = seed.strip_suffix(b"\r\n\r\n").unwrap_or(seed);
+            [head, &b" x".repeat(seed.len() * copies / 2), b"\r\n\r\n"].concat()
+        };
+        let headers = Http::new(HttpKind::Headers);
+        check_grown("http-headers", &headers, &["http"], Some(&grow));
         check("http-message", &Http::new(HttpKind::Message), &["http"]);
     }
 
@@ -725,7 +824,7 @@ mod parsers {
     /// lines in order.
     #[cfg(feature = "format-w3c")]
     #[test]
-    fn w3c_reads_real_logs() {
+    fn w3c_reads_made_up_logs() {
         use crate::format::w3c::{W3c, W3cLine};
         let mut tally = Tally::default();
         let mut file = String::new();
@@ -1599,7 +1698,9 @@ fn convert_reads_real_tokens_as_std_does() {
                     ..*r
                 };
                 let Some((int, float, ip)) = tally.caught("convert", &at, || {
-                    let _ = parse_bool(token);
+                    if let Ok(std) = token.parse::<bool>() {
+                        assert_eq!(parse_bool(token).ok(), Some(std), "{token:?}");
+                    }
                     (
                         parse_int(token),
                         parse_float(token, Width::Double),
@@ -1608,19 +1709,21 @@ fn convert_reads_real_tokens_as_std_does() {
                 }) else {
                     continue;
                 };
-                if let (Ok(ours), Ok(std)) = (&int, token.parse::<i64>())
-                    && *ours != std
+                if let Ok(std) = token.parse::<i64>()
+                    && int.as_ref().ok() != Some(&std)
                 {
-                    tally.problem("convert", &at, &format!("int {ours}, std {std}"));
+                    tally.problem("convert", &at, &format!("int {int:?}, std {std}"));
                 }
                 if token.parse::<std::net::IpAddr>().is_ok() && ip.is_err() {
                     tally.problem("convert", &at, "an IP std reads was refused");
                 }
-                if let (Ok(ours), Ok(std)) = (float, token.parse::<f64>())
-                    && ours.to_bits() != std.to_bits()
-                    && !(ours.is_nan() && std.is_nan())
+                let same = |ours: f64, std: f64| {
+                    ours.to_bits() == std.to_bits() || ours.is_nan() && std.is_nan()
+                };
+                if let Ok(std) = token.parse::<f64>()
+                    && !float.as_ref().is_ok_and(|&ours| same(ours, std))
                 {
-                    tally.problem("convert", &at, &format!("float {ours}, std {std}"));
+                    tally.problem("convert", &at, &format!("float {float:?}, std {std}"));
                 }
             }
             tally.count("convert", r, true);
@@ -1683,10 +1786,10 @@ fn decoders_give_back_real_lines() {
                 Ok(Parsed::Decoded(out)) => Some(out.bytes().to_vec()),
                 _ => None,
             });
-            if let Some(Some(bytes)) = got {
+            if let Some(bytes) = got {
                 tally.count(d.name(), r, true);
-                if bytes != r.bytes {
-                    tally.problem(d.name(), r, "decoded to other bytes");
+                if bytes.as_deref() != Some(r.bytes) {
+                    tally.problem(d.name(), r, "didn't decode to its bytes");
                 }
             }
         }
@@ -2040,6 +2143,13 @@ fn xml_trim_text_off_adds_only_white_space_on_real_documents() {
             return;
         };
         let trimmed = to_json(r.bytes, &trim);
+        if kept.is_ok() != trimmed.is_ok() {
+            tally.problem(
+                "xml::trim_text",
+                r,
+                "one setting reads it and the other refuses",
+            );
+        }
         let (Ok(kept), Ok(trimmed)) = (kept, trimmed) else {
             return;
         };

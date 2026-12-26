@@ -9,6 +9,7 @@
 use std::borrow::Cow;
 
 use crate::sub::core::ErrorClass;
+use crate::sub::expr::record::Reads;
 
 use super::lex::{self, Tok};
 use super::parse::{Ast, Cmp, Func, Lit, Method, Path, parse};
@@ -100,7 +101,7 @@ fn the_subset_parses_to_its_tree() {
         ),
         (
             r#"host.matches("^prod-.*$")"#,
-            Ast::Method(path("host"), Method::Matches, "^prod-.*$".to_owned()),
+            Ast::Method(path("host"), Method::Matches, "^prod-.*$".to_owned(), 5..12),
         ),
         (
             r#"a["b-c"].contains('x')"#,
@@ -108,6 +109,7 @@ fn the_subset_parses_to_its_tree() {
                 Path(vec!["a".to_owned(), "b-c".to_owned()], 1),
                 Method::Contains,
                 "x".to_owned(),
+                9..17,
             ),
         ),
         (
@@ -127,11 +129,11 @@ fn the_subset_parses_to_its_tree() {
         ),
         (
             r#"m.startsWith(r"\d")"#,
-            Ast::Method(path("m"), Method::StartsWith, r"\d".to_owned()),
+            Ast::Method(path("m"), Method::StartsWith, r"\d".to_owned(), 2..12),
         ),
         (
             r#"m.endsWith("a\x41é\101\n")"#,
-            Ast::Method(path("m"), Method::EndsWith, "aA\u{e9}A\n".to_owned()),
+            Ast::Method(path("m"), Method::EndsWith, "aA\u{e9}A\n".to_owned(), 2..10),
         ),
         (
             "m == '''two\nlines'''",
@@ -179,6 +181,8 @@ fn text_cel_rejects_is_a_lexing_refusal() {
         "a == 'open",
         "a == 'line\nbreak'",
         r"a == '\q'",
+        r"a == b'\q'",
+        r"a == b'\u0041'",
         "a == `",
         "a == 99999999999999999999",
         // A character cel's grammar has no token for.
@@ -209,14 +213,14 @@ fn text_cel_rejects_is_a_lexing_refusal() {
         kinds("a * b / c % d {}"),
         [
             Tok::Ident("a"),
-            Tok::Other,
+            Tok::Mul,
             Tok::Ident("b"),
-            Tok::Other,
+            Tok::Mul,
             Tok::Ident("c"),
-            Tok::Other,
+            Tok::Mul,
             Tok::Ident("d"),
-            Tok::Other,
-            Tok::Other
+            Tok::LBrace,
+            Tok::RBrace
         ]
     );
     assert_eq!(
@@ -248,9 +252,7 @@ fn text_cel_rejects_is_a_lexing_refusal() {
 }
 
 /// Every escape, a line break in a triple-quoted literal, and a raw or bytes
-/// prefix read to the value cel's parser gives, or fail where it fails. Only
-/// grippo takes a bytes literal with an escape cel rejects, a literal no
-/// lowered form reads.
+/// prefix read to the value cel's parser gives, or fail where it fails.
 #[cfg(feature = "expr-cel")]
 #[test]
 fn string_literals_read_as_cel_reads_them() {
@@ -289,24 +291,53 @@ fn string_literals_read_as_cel_reads_them() {
         "\r",
         "\u{e9}\r\n\u{1f600}",
         "a\r\n\\tb",
+        "a\\\nb",
     ] {
         for prefix in ["", "r", "R", "b", "rb"] {
+            texts.push(format!("{prefix}\"{body}\""));
             texts.push(format!("{prefix}\"\"\"{body}\"\"\""));
             texts.push(format!("{prefix}'''{body}'''"));
         }
     }
-    let (mut differ, mut bytes) = (Vec::new(), Vec::new());
-    for text in &texts {
-        match (ours(text), cel(text)) {
-            (ours, cel) if ours == cel => {}
-            (Some(None), None) => bytes.push(text.as_str()),
-            _ => differ.push(text.as_str()),
-        }
+    texts.retain(|text| ours(text) != cel(text));
+    assert!(texts.is_empty(), "{texts:#?}");
+}
+
+#[test]
+fn a_set_lists_each_path_its_filters_read_once() {
+    use super::{Options, ProgramSet};
+    let read = |texts: &[&str], options: &Options| -> Vec<String> {
+        let set = ProgramSet::compile(texts, options).expect("compiles");
+        set.reads().map(|path| path.join("/")).collect()
+    };
+    let mut options = Options::default();
+    let texts = [
+        r#"user.name == "ann" && status > 1"#,
+        "status > 2 && has(b.c)",
+        // Refused for its last call, after two paths are read.
+        "refused == 1 && later == 2 && a.map(x, x) == [1]",
+        "user.id == 5",
+    ];
+    let lowered = ["user/name", "status", "b/c", "user/id"];
+    assert_eq!(read(&texts, &options), lowered);
+    options.dotted_root_keys = true;
+    assert_eq!(read(&["a.b == 1"], &options), ["a.b", "a/b"]);
+    assert_eq!(read(&[], &options), [""; 0]);
+    #[cfg(feature = "expr-cel")]
+    {
+        options.dotted_root_keys = false;
+        options.fallback = super::Fallback::Cel;
+        let all = [
+            "user/name",
+            "status",
+            "b/c",
+            "refused",
+            "later",
+            "a",
+            "user/id",
+        ];
+        assert_eq!(read(&texts, &options), all);
     }
-    assert!(differ.is_empty(), "{differ:#?}");
-    let prefix = |t: &str| t.split(['"', '\'']).next().unwrap_or_default().to_owned();
-    assert!(bytes.iter().all(|t| prefix(t).contains('b')), "{bytes:#?}");
-    assert!(bytes.contains(&r#"b"\q""#), "{bytes:#?}");
 }
 
 #[test]
@@ -735,6 +766,8 @@ fn a_full_set_fails_only_for_a_new_field_path() {
         .map(|i| format!(r#"f{i} == "v""#))
         .collect();
     let deep = format!("f0{} == 1", ".y".repeat(MAX_SET_FIELDS + 5));
+    let wide: Vec<String> = (0..=MAX_SET_FIELDS).map(|i| format!("w{i} == 1")).collect();
+    let wide = wide.join(" && ");
     // Each row: the text, and the class it's listed under, `None` when it lowers.
     let rows = [
         (r#"f0 == "w" || f1 == "v""#, None),
@@ -742,6 +775,7 @@ fn a_full_set_fails_only_for_a_new_field_path() {
         ("f0 ==", Some(ErrorClass::Malformed)),
         (r#"f0 == "\q""#, Some(ErrorClass::Malformed)),
         (deep.as_str(), Some(ErrorClass::Limit)),
+        (wide.as_str(), Some(ErrorClass::Limit)),
         (r#"g == 1 && msg.matches("err")"#, Some(ErrorClass::Refused)),
         (r#"msg.matches("err") && g == 1"#, Some(ErrorClass::Refused)),
     ];
@@ -902,6 +936,7 @@ fn a_record_a_parser_rejects_is_an_error_not_a_pass() {
         (br#"{"a":"x"}"#, yes, yes),
         (b" {\"a\":\"x\"}\r\n", yes, yes),
         (b"\xEF\xBB\xBF{\"a\":\"x\"}", yes, yes),
+        (b"\xEF\xBB\xBF\xEF\xBB\xBF{\"a\":\"x\"}", missing, torn),
         (br#"{"a":"x",}"#, yes, torn),
         (br#"{"a":"x" "b":1}"#, torn, torn),
         (br#"{"a":"x""#, torn, torn),
@@ -1000,6 +1035,30 @@ fn a_sets_outcomes_are_each_filters_outcome_alone() {
     }
 }
 
+/// Each filter of `set` on `json` as `each` gives it alone: its outcomes, and the
+/// ones true as `matching`, `matching_in` and `first` list them.
+fn holds_each_alone(
+    set: &super::ProgramSet,
+    reads: &Reads,
+    json: &[u8],
+    each: &[Option<super::Outcome>],
+) {
+    let on = String::from_utf8_lossy(json);
+    let mut outcomes = Vec::new();
+    set.outcomes(json, &mut outcomes);
+    assert_eq!(outcomes, each, "{on}");
+    let is_true = |i: &usize| each[*i] == Some(super::Outcome::True);
+    let want: Vec<usize> = (0..each.len()).filter(is_true).collect();
+    let mut out = Vec::new();
+    set.matching(json, &mut out);
+    assert_eq!(out, want, "matching on {on}");
+    assert_eq!(set.first(json), want.first().copied(), "first on {on}");
+    let mut frame = vec![None; reads.len()];
+    let mut stage = reads.stage(crate::sub::expr::record::Json::new(json), &mut frame);
+    set.matching_in(&mut stage, &mut out);
+    assert_eq!(out, want, "matching_in on {on}");
+}
+
 /// A set gives a record that is closed with a fault inside it each filter's
 /// outcome alone, though the set reads its paths together and a text reads its
 /// own. The first case is one a byte change found: behind 64 `has()` probes
@@ -1010,17 +1069,28 @@ fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
     use super::{EvalError, Options, Outcome, Program, ProgramSet};
 
     let probes: Vec<String> = (0..64).map(|i| format!("has(p{i})")).collect();
-    let rows = [r#"b == "q""#, r#"b.x == "q""#];
+    let rows = [
+        r#"b == "q""#,
+        r#"b.x == "q""#,
+        r#"b.x == """#,
+        r#"b.x == "" || c == 1"#,
+    ];
     let both = Options::default()
         .with_root_presence(true)
         .with_dotted_root_keys(true);
     let present = Options::default().with_root_presence(true);
-    let record: &[u8] = br#"{"b":{"x":"","y":""}}"#;
+    let records: [&[u8]; 3] = [
+        br#"{"a":{},"z":"y"}"#,
+        br#"{"b":{"x":"","y":""}}"#,
+        br#"{"d":["1",2],"b":{"y":{"x":"q"},"x":""},"c":"q","e":-1.5}"#,
+    ];
     let faulty: &[u8] = br#"{"b":{"x":"",#y":""}}"#;
-    // The two rows after the probes, on the minimal case.
+    // The rows after the probes, on the minimal case.
     let want = [
         Some(Outcome::Error(EvalError::Malformed)),
         Some(Outcome::False),
+        Some(Outcome::True),
+        Some(Outcome::True),
     ];
     let texts: Vec<&str> = probes.iter().map(String::as_str).chain(rows).collect();
     let set = ProgramSet::compile(&texts, &both).expect("the set compiles");
@@ -1028,36 +1098,188 @@ fn a_set_gives_a_record_with_a_fault_inside_each_outcome_alone() {
     set.outcomes(faulty, &mut out);
     assert_eq!(out[64..], want, "{}", String::from_utf8_lossy(faulty));
 
-    // Every record one byte changed from `record`, under the mixes of options
+    // Every record one byte changed from `records`, under the mixes of options
     // a `has()` probe is read with, with and without the probes.
-    for (options, lead) in [
-        (&Options::default(), 0),
-        (&present, 0),
-        (&present, 64),
-        (&both, 0),
-        (&both, 64),
+    // Two rows on two fields are read with no frame.
+    let plain = [r#"b.x == """#, r#"c == "q""#];
+    // Past the probes it's read step by step, which never sees a fault further on.
+    let deep = [r#"b.x.y == "q""#];
+    // `has()` reads a malformed field again on its own.
+    let again = [r#"c < "" || !has(b.x)"#, r#"b.x == "q""#];
+    // A change of `y` isn't UTF-8, and the 65th path leaves the set no plan.
+    let below = [r#"a.c == "z""#, "!has(a.b)"];
+    // `matches` stops at the first field that settles one of these.
+    let stops = [
+        r#"b.x == "" && c == "q""#,
+        r#"b.x == "" && c == "q" && e < 0 && (has(b.y) || e == 1)"#,
+        r#"b.x == "q" || c == "q" || e > 0"#,
+        r#"c != "q" || has(b.y) || b.x != """#,
+    ];
+    for (options, lead, rows) in [
+        (&Options::default(), 0, &rows[..]),
+        (&Options::default(), 0, &plain),
+        (&Options::default(), 0, &again),
+        (&Options::default(), 0, &stops),
+        (&both, 0, &stops),
+        (&present, 0, &rows),
+        (&present, 64, &rows),
+        (&both, 0, &rows),
+        (&both, 64, &rows),
+        (&both, 64, &deep),
+        (&both, 64, &below),
     ] {
         let texts: Vec<&str> = probes[..lead]
             .iter()
             .map(String::as_str)
-            .chain(rows)
+            .chain(rows.iter().copied())
             .collect();
-        let set = ProgramSet::compile(&texts, options).expect("the set compiles");
+        let mut builder = Reads::builder();
+        let set = ProgramSet::compile_in(&texts, options, &mut builder).expect("the set compiles");
+        let reads = builder.build();
         let alone: Vec<Program> = texts
             .iter()
             .map(|t| Program::compile_with(t, options).expect(t))
             .collect();
-        for at in 0..record.len() {
-            for change in [0x01_u8, 0x20, 0x7f, 0xff] {
-                let mut json = record.to_vec();
-                json[at] ^= change;
-                set.outcomes(&json, &mut out);
-                let each: Vec<Option<Outcome>> =
-                    alone.iter().map(|p| Some(p.eval(&json))).collect();
-                let on = String::from_utf8_lossy(&json);
-                assert_eq!(out, each, "{lead} probes on {on}");
+        for record in records {
+            for at in 0..record.len() {
+                for change in [0x01_u8, 0x20, 0x7f, 0xff] {
+                    let mut json = record.to_vec();
+                    json[at] ^= change;
+                    let each: Vec<Option<Outcome>> =
+                        alone.iter().map(|p| Some(p.eval(&json))).collect();
+                    holds_each_alone(&set, &reads, &json, &each);
+                    for (p, outcome) in alone.iter().zip(&each) {
+                        let on = String::from_utf8_lossy(&json);
+                        assert_eq!(
+                            p.matches(&json),
+                            *outcome == Some(Outcome::True),
+                            "{p} on {on}"
+                        );
+                    }
+                }
             }
         }
+    }
+}
+
+/// Records read through layers give a set each filter's outcome alone, though
+/// they read a path at a time. A layer that isn't UTF-8 may not.
+#[cfg(feature = "parse")]
+#[test]
+fn a_set_gives_a_layered_record_each_outcome_alone() {
+    use super::{Options, Outcome, Program, ProgramSet};
+    use crate::parse::Parsers;
+    use crate::record::{LayerCache, LayerPlan};
+
+    let chain = r#"ndjson > field("doc"):ndjson"#;
+    let layers = LayerPlan::from_chain(chain, &Parsers::new()).unwrap();
+    let texts = [
+        r#"doc.b == "q""#,
+        "doc.b.x == ''",
+        r#"doc.b.x == "q" || doc.c == "q""#,
+        "has(doc.b.y)",
+    ];
+    let alone: Vec<Program> = texts.iter().map(|t| Program::compile(t).unwrap()).collect();
+    let mut builder = Reads::builder();
+    let options = Options::default();
+    let set = ProgramSet::compile_in(&texts, &options, &mut builder).unwrap();
+    let reads = builder.build();
+    let whole: &[u8] = br#"{"doc":"{\"b\":{\"x\":\"\",\"y\":\"\"},\"c\":\"q\"}"}"#;
+    let faulty: &[u8] = br#"{"doc":"{\"b\":{\"x\":\"\",#y\":\"\"}}"}"#;
+    let mut records = vec![faulty.to_vec()];
+    for at in 0..whole.len() {
+        for change in [0x01_u8, 0x20, 0x7f, 0xff] {
+            let mut record = whole.to_vec();
+            record[at] ^= change;
+            records.push(record);
+        }
+    }
+    let (mut outcomes, mut out, mut opened) = (Vec::new(), Vec::new(), 0);
+    for record in &records {
+        let cache = LayerCache::new();
+        let Ok(layered) = layers.open(record, &cache) else {
+            continue;
+        };
+        opened += 1;
+        let on = String::from_utf8_lossy(record);
+        let each: Vec<Option<Outcome>> =
+            alone.iter().map(|p| Some(p.eval_record(layered))).collect();
+        set.outcomes_record(layered, &mut outcomes);
+        assert_eq!(outcomes, each, "{on}");
+        let want: Vec<usize> = (0..each.len())
+            .filter(|&i| each[i] == Some(Outcome::True))
+            .collect();
+        set.matching_record(layered, &mut out);
+        assert_eq!(out, want, "matching on {on}");
+        let first = set.first_record(layered);
+        assert_eq!(first, want.first().copied(), "first on {on}");
+        let mut frame = vec![None; reads.len()];
+        set.matching_in(&mut reads.stage(layered, &mut frame), &mut out);
+        assert_eq!(out, want, "matching_in on {on}");
+    }
+    assert!(opened > 100, "{opened}");
+}
+
+/// A value that fails to read runs alone only the filters that used it, one
+/// read for the rows of an index, each program built when first needed.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn a_bad_value_runs_alone_only_the_filters_that_used_it() {
+    use super::{Fallback, Options, Outcome, Program, ProgramSet};
+
+    let mut texts = vec![
+        "n == 5".to_owned(),
+        r#"status == "x""#.to_owned(),
+        r#"status == "y""#.to_owned(),
+        "1 + n == 6".to_owned(),
+    ];
+    texts.extend((0..50).map(|i| format!("n > {i}")));
+    let options = Options::default().with_fallback(Fallback::Cel);
+    let set = ProgramSet::compile(&texts, &options).unwrap();
+    let record: &[u8] = br#"{"n":5,"status":#}"#;
+    assert_eq!(set.first(record), Some(0));
+    assert_eq!(set.built(), [0_usize; 0]);
+    let each: Vec<Option<Outcome>> = texts
+        .iter()
+        .map(|t| Some(Program::compile_with(t, &options).unwrap().eval(record)))
+        .collect();
+    let mut outcomes = Vec::new();
+    set.outcomes(record, &mut outcomes);
+    assert_eq!(outcomes, each);
+    let want: Vec<usize> = (0..each.len())
+        .filter(|&i| each[i] == Some(Outcome::True))
+        .collect();
+    let mut out = Vec::new();
+    set.matching(record, &mut out);
+    assert_eq!(out, want);
+    assert_eq!(set.built(), [1]);
+
+    // The first true filter is found past one the bad value fails.
+    let set = ProgramSet::compile(&[r#"status == "x""#, "n > 0"], &options).unwrap();
+    assert_eq!(set.first(record), Some(1));
+}
+
+/// `matches` reads every term of a filter with more of them than it keeps bits
+/// for, and more `has()` probes than the plan reads at once.
+#[test]
+fn matches_holds_where_eval_is_true_past_64_terms() {
+    use super::{Options, Outcome, Program};
+
+    let present = Options::default().with_root_presence(true);
+    let record = |without: usize| {
+        let keys = (0..70).filter(|&i| i != without);
+        let members: Vec<String> = keys.map(|i| format!(r#""p{i}":1"#)).collect();
+        format!("{{{}}}", members.join(","))
+    };
+    for (op, whole, one_short) in [(" && ", true, false), (" || ", true, true)] {
+        let terms: Vec<String> = (0..70).map(|i| format!("has(p{i})")).collect();
+        let p = Program::compile_with(&terms.join(op), &present).expect("lowers");
+        for (without, want) in (0..70).map(|i| (i, one_short)).chain([(70, whole)]) {
+            let json = record(without);
+            assert_eq!(p.matches(json.as_bytes()), want, "{op} without {without}");
+            assert_eq!(p.eval(json.as_bytes()) == Outcome::True, want);
+        }
+        assert!(!p.matches(b"{}"), "{op}");
     }
 }
 
@@ -1096,14 +1318,16 @@ fn a_set_runs_a_filter_past_the_public_cap_alone() {
     ];
     let pads: Vec<String> = (0..MAX_SET_FIELDS).map(|i| format!("has(p{i})")).collect();
     // Without the pads a record's fault sends the set to each filter alone,
-    // and with them `b.x` has no probe, so every record does.
+    // and with them `b.x` has no probe, so any record that isn't whole does.
     for lead in [0, MAX_SET_FIELDS] {
         let texts: Vec<&str> = pads[..lead]
             .iter()
             .map(String::as_str)
             .chain([small.as_str(), past.as_str(), whole_b])
             .collect();
-        let set = ProgramSet::compile(&texts, &options).expect("the set compiles");
+        let mut builder = Reads::builder();
+        let set = ProgramSet::compile_in(&texts, &options, &mut builder).expect("the set compiles");
+        let reads = builder.build();
         assert_eq!(set.refused().len(), 0);
         let alone: Vec<Program> = texts
             .iter()
@@ -1126,12 +1350,10 @@ fn a_set_runs_a_filter_past_the_public_cap_alone() {
                 for change in [0x01_u8, 0x20, 0x7f, 0xff] {
                     let mut json = whole.clone();
                     json[at] ^= change;
-                    set.outcomes(&json, &mut out);
                     let each: Vec<Option<Outcome>> =
                         alone.iter().map(|p| Some(p.eval(&json))).collect();
-                    let on = String::from_utf8_lossy(&json);
-                    assert_eq!(out, each, "{lead} probes on {on}");
-                    assert_eq!(out[lead], Some(public.eval(&json)), "{lead} probes on {on}");
+                    holds_each_alone(&set, &reads, &json, &each);
+                    assert_eq!(each[lead], Some(public.eval(&json)), "{lead} probes");
                 }
             }
         }

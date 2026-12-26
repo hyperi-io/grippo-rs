@@ -12,9 +12,11 @@ import ipaddress
 import random
 import re
 import time
+from collections.abc import Callable
+from typing import Any
 
 import pytest
-from grippo import FIELD_NAMES, Field, LiteralSet
+from grippo import FIELD_NAMES, Field, LiteralSet, PathSet, read_path
 
 # Fields whose regex Python's re reads with the same meaning.
 ORACLE_FIELDS = [
@@ -294,6 +296,19 @@ def test_fields_are_named_as_grok_names_them() -> None:
         Field("MAC").find_all(b"00:1a:2b:3c:4d:5e")
 
 
+@pytest.mark.parametrize(
+    ("text", "spans"),
+    [
+        ("v1.2.3 to 1.3.0-rc.1", [(1, 6), (10, 20)]),
+        ("\u00e9 8.15.0+b", [(2, 10)]),
+        ("10.0.0.1 1.2 3.15.0rc1 app-1.2.3.jar", []),
+    ],
+)
+def test_semver_finds_a_whole_version(text: str, spans: list[tuple[int, int]]) -> None:
+    assert Field("SEMVER").find_all(text) == spans
+    assert "SEMVER" in FIELD_NAMES
+
+
 def test_a_field_lists_the_lookarounds_its_regex_writes_in_order() -> None:
     assert Field("IPV4").edges == ["(?<![0-9])", "(?![0-9])"]
     assert Field("IPV4", validate=True).edges == Field("IPV4").edges
@@ -387,21 +402,53 @@ def test_a_rejected_port_consumes_its_digits() -> None:
     assert port.find_all("port 8080") == [(5, 9)]
 
 
-def _best_of(field: Field, text: str, runs: int = 5) -> float:
+def _best_of(call: Callable[[Any], object], given: Any, runs: int = 5) -> float:
     timings = []
     for _ in range(runs):
         start = time.perf_counter()
-        field.find_all(text)
+        call(given)
         timings.append(time.perf_counter() - start)
     return min(timings)
 
 
-def test_find_all_scans_a_long_miss_in_linear_time() -> None:
-    field = Field("WINPATH")
-    field.find_all("a" * 1000)  # the first call builds the regex
+# A call, what to give one `n` long, and an `n` to start from.
+GROWTH: dict[str, tuple[Callable[[Any], object], Callable[[int], Any], int]] = {
+    "find_all of a long miss": (Field("WINPATH").find_all, lambda n: "a" * n, 8_000),
+    "find_all of matches a scan reads": (
+        Field("NUMBER").find_all,
+        lambda n: "1.5 " * n,
+        8_000,
+    ),
+    "find_all of matches a lookaround reads": (
+        Field("IPV4").find_all,
+        lambda n: "1.2.3.4 " * n,
+        8_000,
+    ),
+    "a path set of one long path": (
+        PathSet,
+        lambda n: [".".join(["a"] * n)],
+        1_000,
+    ),
+    "a path set of one wide level": (
+        PathSet,
+        lambda n: [f"a.b.c{at}" for at in range(n)],
+        1_000,
+    ),
+    "a path whose keys are absent": (
+        lambda path: read_path('{"body": "' + "a" * 8 * len(path) + '"}', path),
+        lambda n: ["absent"] * n,
+        1_000,
+    ),
+}
+
+
+@pytest.mark.parametrize("case", GROWTH)
+def test_a_call_costs_what_its_input_is_long(case: str) -> None:
+    call, make, n = GROWTH[case]
+    call(make(8))  # the first call builds what the rest share
     # 16x the input: linear time costs about 16x and quadratic about 256x, so the
     # bound sits at their geometric midpoint with 4x of host noise either side.
-    ratio = _best_of(field, "a" * 128_000) / _best_of(field, "a" * 8_000)
+    ratio = _best_of(call, make(16 * n)) / _best_of(call, make(n))
     assert ratio < 64, ratio
 
 

@@ -28,6 +28,10 @@ class GrippoError(Exception):
     __module__ = "grippo"
     error_class: str | None = None
 
+    def __str__(self) -> str:
+        """Return the message, which an error with more to say holds first."""
+        return str(self.args[0]) if self.args else ""
+
 
 class PanicError(GrippoError):
     """grippo panicked, which is a bug in grippo whatever the input."""
@@ -103,10 +107,6 @@ class TimeError(GrippoError, ValueError):
         self.kind = kind
         self.detail = detail
 
-    def __str__(self) -> str:
-        """Return the reason."""
-        return str(self.args[0])
-
 
 class RangeError(TimeError):
     """The parts of a timestamp don't make a real instant."""
@@ -133,7 +133,3 @@ class FormatError(GrippoError, ValueError):
     def __init__(self, message: str, kind: str) -> None:
         super().__init__(message, kind)
         self.kind = kind
-
-    def __str__(self) -> str:
-        """Return the reason."""
-        return str(self.args[0])

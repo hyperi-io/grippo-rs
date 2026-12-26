@@ -24,10 +24,11 @@
 
 use std::ops::Range;
 
-use memchr::{memchr, memchr3, memmem};
+use memchr::{memchr, memmem};
 
-use super::coloured::{self, Coloured, Copied, Header, Lend, Look, Stop};
-use crate::sub::core::path::key_part_flagged;
+use super::coloured::{self, Coloured, Copied, Lend, Look, Scan, Stop};
+use crate::sub::core::hex;
+use crate::sub::core::path::{KeyRun, key_part_flagged};
 use crate::sub::core::terminal::ESC;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, ParseError, Parsed, Parser, trim_end_by};
@@ -105,15 +106,14 @@ fn separator(field: &[u8]) -> Option<Separator> {
     if field.is_empty() {
         return Some(TAB);
     }
-    let hex = field
+    let code = field
         .strip_prefix(b"0x")
         .or_else(|| field.strip_prefix(b"x"))
-        .filter(|h| (1..=4).contains(&h.len()) && h.iter().all(u8::is_ascii_hexdigit));
-    if let Some(digits) = hex {
-        let code = digits.iter().fold(0, |code, &digit| {
-            code << 4 | char::from(digit).to_digit(16).unwrap_or_default()
-        });
-        return char::from_u32(code).map(Separator::of);
+        .filter(|digits| (1..=4).contains(&digits.len()))
+        .and_then(hex::value);
+    if let Some(code) = code {
+        let one = u32::try_from(code).ok().and_then(char::from_u32);
+        return one.map(Separator::of);
     }
     let mut chars = std::str::from_utf8(field).ok()?.chars();
     let one = chars.next()?;
@@ -132,9 +132,6 @@ struct Head {
     sep: Separator,
     /// Where the attributes start.
     attrs_at: usize,
-    /// The first byte the look didn't read: the attributes' start, or for a
-    /// header with the separator left out the `=` that says so.
-    end: usize,
 }
 
 const BAD_SEPARATOR: &str =
@@ -190,10 +187,7 @@ impl Parser for Leef {
             let sep = if input.is_empty() {
                 TAB
             } else {
-                match coloured::header::<Record>(input) {
-                    Header::Clean(head) | Header::Coded(head) => head.sep,
-                    Header::Refuse | Header::Malformed { .. } => return None,
-                }
+                coloured::header::<Record>(input).ok()?.head.sep
             };
             if sep.find(value).is_some() || matches!(value.last(), Some(b'\n' | b'\r')) {
                 return None;
@@ -216,101 +210,6 @@ impl Parser for Leef {
     }
 }
 
-/// The header of `bytes`, which start with `LEEF:`: the five pipes, and for a
-/// 2.0 header what follows the fifth. Its sixth field names the separator,
-/// unless an `=` comes first, when that field is the first attribute and a tab
-/// separates them. [`sixth`] finds which in one pass, so a complete header costs
-/// no more of the record than its own bytes.
-/// With `CHECKED` the sixth field is read as a separator, and a malformed one
-/// stops the look.
-#[allow(
-    clippy::inline_always,
-    reason = "a look that isn't inlined returns its header through memory, which the read and the signature then copy"
-)]
-#[inline(always)]
-fn head<const CODED: bool, const CHECKED: bool>(bytes: &[u8]) -> Look<Head> {
-    let ends = coloured::pipes::<CODED, 5>(bytes, 5, coloured::HEADER_MAX)?;
-    let from = ends[4] + 1;
-    if !bytes[5..ends[0]].starts_with(b"2") {
-        return Ok(Head {
-            ends,
-            sep: TAB,
-            attrs_at: from,
-            end: from,
-        });
-    }
-    match sixth::<CODED>(bytes, from)? {
-        Sixth::Pipe(sixth) => {
-            let sep = if CHECKED {
-                separator(&bytes[from..sixth]).ok_or(Stop::Malformed {
-                    offset: from,
-                    reason: BAD_SEPARATOR,
-                })?
-            } else {
-                TAB
-            };
-            Ok(Head {
-                ends,
-                sep,
-                attrs_at: sixth + 1,
-                end: sixth + 1,
-            })
-        }
-        Sixth::Eq(eq) => Ok(Head {
-            ends,
-            sep: TAB,
-            attrs_at: from,
-            end: eq,
-        }),
-    }
-}
-
-/// What ends a 2.0 header's sixth field first.
-enum Sixth {
-    /// An unescaped `|`: the field names the separator.
-    Pipe(usize),
-    /// An `=`, escaped or not: the field is the first attribute.
-    Eq(usize),
-}
-
-/// The first unescaped `|` or `=` at or after `from` in the first
-/// [`coloured::HEADER_MAX`] bytes. A backslash escapes the byte after it, except
-/// that an `=` there still ends the field. One search for `|`, `=` or `\` crosses
-/// it. A control sequence is no byte, so with `CODED` an `ESC` before the byte
-/// that ends the field, or after a backslash, stops the look with [`Stop::Coded`].
-#[allow(
-    clippy::inline_always,
-    reason = "the look is on the signature's and the read's path, and a call returns its result through memory"
-)]
-#[inline(always)]
-fn sixth<const CODED: bool>(bytes: &[u8], from: usize) -> Look<Sixth> {
-    let span = &bytes[..bytes.len().min(coloured::HEADER_MAX)];
-    let mut i = from;
-    loop {
-        let rest = span.get(i..).ok_or(Stop::Short)?;
-        let Some(hit) = memchr3(b'|', b'=', b'\\', rest) else {
-            return Err(if CODED && memchr(ESC, rest).is_some() {
-                Stop::Coded
-            } else {
-                Stop::Short
-            });
-        };
-        if CODED && memchr(ESC, &rest[..hit]).is_some() {
-            return Err(Stop::Coded);
-        }
-        let at = i + hit;
-        match span[at] {
-            b'|' => return Ok(Sixth::Pipe(at)),
-            b'=' => return Ok(Sixth::Eq(at)),
-            _ => match span.get(at + 1) {
-                Some(b'=') => return Ok(Sixth::Eq(at + 1)),
-                Some(&ESC) if CODED => return Err(Stop::Coded),
-                _ => i = at + 2,
-            },
-        }
-    }
-}
-
 /// The LEEF reader [`coloured::parse`] runs.
 struct Record;
 
@@ -319,37 +218,67 @@ impl Coloured for Record {
 
     type Head = Head;
 
+    /// The five pipes, and for a 2.0 header what follows the fifth. Its sixth
+    /// field names the separator, unless an `=` comes first, escaped or not,
+    /// when that field is the first attribute and a tab separates them.
     #[allow(
         clippy::inline_always,
         reason = "a look that isn't inlined returns its header through memory, which the read and the signature then copy"
     )]
     #[inline(always)]
-    fn look<const CODED: bool>(bytes: &[u8]) -> Look<Head> {
-        head::<CODED, true>(bytes)
-    }
-
-    /// As [`Self::look`], without reading the separator field a 2.0 header
-    /// names, which a malformed one is counted a header for.
-    #[allow(
-        clippy::inline_always,
-        reason = "the signature's check of a header runs on every record the format's marker opens"
-    )]
-    #[inline(always)]
-    fn probe<const CODED: bool>(bytes: &[u8]) -> Look<()> {
-        match head::<CODED, false>(bytes) {
-            Ok(_) | Err(Stop::Malformed { .. }) => Ok(()),
-            Err(stop) => Err(stop),
+    fn look<const CODED: bool, const CHECKED: bool>(scan: &mut Scan<'_, CODED>) -> Look<Head> {
+        let v2 = scan.peek()? == b'2';
+        let ends = scan.pipes()?;
+        let first = Head {
+            ends,
+            sep: TAB,
+            attrs_at: scan.offset(),
+        };
+        if !v2 {
+            return Ok(first);
         }
-    }
-
-    fn head_end(head: Head) -> usize {
-        head.end
+        scan.peek()?;
+        let from = scan.at;
+        loop {
+            scan.pass_text();
+            match scan.peek()? {
+                b'|' => break,
+                b'=' => return Ok(first),
+                b'\\' => {
+                    let alone = scan.at == from;
+                    scan.at += 1;
+                    match scan.peek()? {
+                        b'=' => return Ok(first),
+                        // A `\` with nothing before it is the separator and escapes no pipe.
+                        b'|' if alone => break,
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            scan.at += 1;
+        }
+        let sep = if CHECKED {
+            separator(&scan.since(from)).ok_or(Stop::Malformed {
+                offset: from,
+                reason: BAD_SEPARATOR,
+            })?
+        } else {
+            TAB
+        };
+        scan.at += 1;
+        let attrs_at = scan.offset();
+        Ok(Head {
+            sep,
+            attrs_at,
+            ..first
+        })
     }
 
     /// The attributes of a header that names `ESC` as their separator hold no
     /// control sequences.
-    fn verbatim_from(head: Head) -> Option<usize> {
-        (head.sep.as_bytes() == [ESC]).then_some(head.attrs_at)
+    fn verbatim(head: Head) -> bool {
+        head.sep.as_bytes() == [ESC]
     }
 
     fn locate(plain: &[u8], head: Head) -> Vec<Range<usize>> {
@@ -389,8 +318,7 @@ fn attributes<'a, 'b, L: Lend<'a, 'b>>(
     find: impl Fn(&[u8]) -> Option<usize>,
     out: &mut dyn FieldSink<'a>,
 ) {
-    // A valid whole holds a valid key, so only a record that isn't checks each.
-    let text = std::str::from_utf8(attrs).ok();
+    let keys = KeyRun::new(attrs);
     let mut from = 0;
     loop {
         let rest = &attrs[from..];
@@ -402,10 +330,7 @@ fn attributes<'a, 'b, L: Lend<'a, 'b>>(
             b == b'='
         });
         if let Some(eq) = eq.filter(|&eq| eq > 0)
-            && let Some(key) = text.map_or_else(
-                || std::str::from_utf8(&pair[..eq]).ok(),
-                |text| text.get(from..from + eq),
-            )
+            && let Some(key) = keys.key(from..from + eq)
         {
             L::put(out, &key_part_flagged(key, quoted), &pair[eq + 1..]);
         }
@@ -418,6 +343,7 @@ fn attributes<'a, 'b, L: Lend<'a, 'b>>(
 mod tests {
     use super::*;
     use crate::sub::core::path::key_part;
+    use crate::sub::core::terminal::stripped;
     use crate::sub::parser::parse::{FieldValue, Fields, Hint};
 
     fn parse(line: &str) -> (Result<Parsed, ParseError>, Vec<(String, String)>) {
@@ -473,18 +399,21 @@ mod tests {
                 ends,
                 sep: TAB,
                 attrs_at: from,
-                end: from,
             });
         }
-        let sixth = next_pipe(input, from);
+        // A `\` alone is the separator, where in a field it would escape the pipe.
+        let sixth = if input[from..].starts_with(b"\\|") {
+            Some(from + 1)
+        } else {
+            next_pipe(input, from)
+        };
         let cap = input.len().min(coloured::HEADER_MAX);
         let field = &input[from..sixth.unwrap_or(cap)];
-        if let Some(eq) = field.iter().position(|&b| b == b'=') {
+        if field.contains(&b'=') {
             return Ok(Head {
                 ends,
                 sep: TAB,
                 attrs_at: from,
-                end: from + eq,
             });
         }
         let sixth = sixth.ok_or(Stop::Short)?;
@@ -496,7 +425,6 @@ mod tests {
             ends,
             sep,
             attrs_at: sixth + 1,
-            end: sixth + 1,
         })
     }
 
@@ -617,6 +545,8 @@ mod tests {
             ("LEEF:2.0|V|P|1|E|x5|a=1\u{5}b=2", "b"),
             ("LEEF:2.0|V|P|1|E|xe9|a=1\u{e9}b=2", "b"),
             ("LEEF:2.0|V|P|1|E|a=1\tb=2", "b"),
+            ("LEEF:2.0|V|P|1|E|\\|a=1\\b=2", "b"),
+            ("LEEF:2.0|V|P|1|E|\x1b[1m\\\x1b[0m|a=1\\b=2", "b"),
             ("LEEF:2.0|V|P|1|E|a=1\tb=x|y", "b"),
         ];
         for (line, key) in cases {
@@ -713,9 +643,8 @@ mod tests {
                 let rec = &line[at..];
                 let plain = read(rec);
                 assert!(plain.0.contains("Done"), "{plain:?}");
-                let attrs_at = Record::look::<false>(rec)
-                    .expect("a corpus record has a header")
-                    .attrs_at;
+                let found = coloured::header::<Record>(rec);
+                let attrs_at = found.expect("a corpus record has a header").head.attrs_at;
                 for (place, line) in coloured::colourings(rec, attrs_at) {
                     assert_eq!(
                         read(&line),
@@ -796,11 +725,10 @@ mod tests {
         }
     }
 
-    /// A header read as written is the header of its window, with a code at
-    /// any byte, for headers that end before and at the cap, for 1.0 and 2.0,
+    /// A header with a code at any byte is the header without it, for headers that end before and at the cap, for 1.0 and 2.0,
     /// and for the separator an edit reads from it.
     #[test]
-    fn a_header_is_the_header_of_its_window() {
+    fn a_coded_header_is_the_plain_one() {
         let last = coloured::HEADER_MAX - 17;
         for vendor in [0, 1, 200, last - 1, last, last + 1] {
             for (head, tail) in [
@@ -810,14 +738,14 @@ mod tests {
                 (b"LEEF:2.0|", b"|P|1|E|ab|a=1"),
             ] {
                 let line = [head, &vec![b'v'; vendor], tail].concat();
-                coloured::assert_header_is_the_window::<Record>(&line, 5);
+                coloured::assert_header_is_the_plain_one::<Record>(&line, 5);
             }
         }
         let longest = coloured::HEADER_MAX - 18;
         for len in [longest - 1, longest, longest + 1] {
             for tail in [&b"|a=1"[..], b"=1", b""] {
                 let line = [&b"LEEF:2.0|V|P|1|E|"[..], &vec![b'k'; len], tail].concat();
-                coloured::assert_header_is_the_window::<Record>(&line, 5);
+                coloured::assert_header_is_the_plain_one::<Record>(&line, 5);
             }
         }
         for line in [
@@ -832,7 +760,7 @@ mod tests {
             b"LEEF:2.0|V|P|1|E|^|\\=1^b",
             b"LEEF:2.0|V|P|1|E|ab\\",
         ] {
-            coloured::assert_header_is_the_window::<Record>(line, 5);
+            coloured::assert_header_is_the_plain_one::<Record>(line, 5);
         }
     }
 
@@ -857,7 +785,6 @@ mod tests {
     /// a code inside a value is inside its range, and the ranges don't overlap.
     #[test]
     fn a_coloured_records_fields_are_located_in_the_line() {
-        use crate::sub::core::terminal::stripped;
         use grippo_testkit::corpus;
 
         let parser = Leef::new();
@@ -868,9 +795,8 @@ mod tests {
                     continue;
                 };
                 let rec = &line[at..];
-                let attrs_at = Record::look::<false>(rec)
-                    .expect("a corpus record has a header")
-                    .attrs_at;
+                let found = coloured::header::<Record>(rec);
+                let attrs_at = found.expect("a corpus record has a header").head.attrs_at;
                 for (place, line) in coloured::colourings(rec, attrs_at) {
                     let spans = parser
                         .locate_all(&line)
@@ -923,13 +849,13 @@ mod tests {
         use grippo_testkit::corpus;
 
         let want = |line: &[u8]| {
-            Record::look::<false>(&coloured::plain(line))
+            head_by_search(&stripped(line).unwrap_or_else(|| line.to_vec()))
                 .ok()
                 .map(|head| head.sep.as_bytes().to_vec())
         };
-        let got = |line: &[u8]| match coloured::header::<Record>(line) {
-            Header::Clean(head) | Header::Coded(head) => Some(head.sep.as_bytes().to_vec()),
-            Header::Refuse | Header::Malformed { .. } => None,
+        let got = |line: &[u8]| {
+            let found = coloured::header::<Record>(line).ok()?;
+            Some(found.head.sep.as_bytes().to_vec())
         };
         let mut lines: Vec<Vec<u8>> = [
             &b"LEEF:1.0|V|P|1|E|a=1\tb=2"[..],
@@ -1098,6 +1024,7 @@ mod tests {
                 "LEEF:2.0|V|P|1|E|x2022|",
                 "LEEF:2.0|V|P|1|E|\u{2022}|",
                 "LEEF:2.0|V|P|1|E|x5E|",
+                "LEEF:2.0|V|P|1|E|\\|",
                 "LEEF:2.0|V|P|1|E|ab|",
                 "LEEF:2.0|V|P|1|E|",
                 "LEEF:2.0|V|P|1|E|a=1|",
@@ -1124,8 +1051,8 @@ mod tests {
             let mut line = head.as_bytes().to_vec();
             line.extend(parts.concat());
             proptest::prop_assert_eq!(read(&line), by_search(&line));
-            proptest::prop_assert_eq!(Record::look::<false>(&line), head_by_search(&line));
-            proptest::prop_assert_eq!(Record::look::<true>(&line), head_by_search(&line));
+            let found = coloured::header::<Record>(&line).map(|found| found.head);
+            proptest::prop_assert_eq!(found, head_by_search(&line));
         }
     }
 }

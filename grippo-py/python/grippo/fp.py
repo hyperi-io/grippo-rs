@@ -12,7 +12,7 @@ An estimate is one number from 0 to 100: of 100 things the check accepts on
 grippo's reference mix, about that many aren't the thing it names. It belongs
 to the check, so it isn't a confidence in one match, and your data will differ.
 A check is named by its kind and name: `field.IPV4`, `parser.syslog` or
-`scrub.credit-card`.
+`auto.syslog`.
 """
 
 from grippo._grippo import (

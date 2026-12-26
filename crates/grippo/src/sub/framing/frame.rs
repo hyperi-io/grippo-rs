@@ -19,6 +19,8 @@ mod json;
 mod msgpack;
 #[cfg(feature = "format-otlp")]
 mod otlp_protobuf;
+#[cfg(all(test, feature = "format-otlp", feature = "format-ndjson"))]
+pub(crate) use otlp_protobuf::scan;
 #[cfg(feature = "format-otlp")]
 #[doc(hidden)]
 pub use otlp_protobuf::{OTLP_LOGS, otlp_pool};
@@ -32,6 +34,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::sub::core::escape::push_quoted_lossy;
 use crate::sub::framing::strmatch::{BuildError, StrMatcher};
 pub use crate::sub::parser::parse::FrameError;
 
@@ -140,6 +143,13 @@ impl<'a> Frame<'a> {
             context: FrameContext::default(),
         }
     }
+
+    /// Appends a record of `bytes` to `out`, making the room first so the frame is written
+    /// in place. One made before it is stored, then read back wider than it was stored.
+    #[inline]
+    pub(crate) fn append(bytes: impl Into<Cow<'a, [u8]>>, out: &mut Vec<Self>) {
+        out.extend(std::iter::once_with(|| Self::new(bytes)));
+    }
 }
 
 /// What a framer keeps between inputs from one source.
@@ -169,8 +179,8 @@ enum Held {
     Stream(crate::sub::framing::io::Feed),
     /// A multi-line record being joined.
     MultiLine(Joining),
-    /// The W3C `#Fields:` names in force.
-    W3c(Vec<String>),
+    /// What the W3C directives have said.
+    W3c(crate::sub::parser::parse::w3c::Header),
     /// A container line's pieces, one run per stream.
     #[cfg(feature = "framing")]
     Container(container::Joins),
@@ -370,6 +380,20 @@ pub enum FramingConfigError {
     MsgpackEncoding,
 }
 
+#[cfg(feature = "framing")]
+impl StreamConfig {
+    /// Refuses a split over bytes that decoding the stream would change.
+    pub(crate) fn check(&self) -> Result<(), FramingConfigError> {
+        match self.split {
+            _ if self.encoding == StreamEncoding::Utf8 => Ok(()),
+            StreamSplit::OctetCounted => Err(FramingConfigError::OctetCountedEncoding),
+            #[cfg(feature = "format-msgpack")]
+            StreamSplit::Msgpack => Err(FramingConfigError::MsgpackEncoding),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// A [`FramingConfig`] built once and shared: it splits or joins each
 /// source's inputs into records, with a [`FrameState`] per source.
 ///
@@ -451,18 +475,8 @@ impl FramingPlan {
             return Err(FramingConfigError::ZeroLimit { key });
         }
         #[cfg(feature = "framing")]
-        if let FramingConfig::Stream(c) = &config
-            && c.split == StreamSplit::OctetCounted
-            && c.encoding != StreamEncoding::Utf8
-        {
-            return Err(FramingConfigError::OctetCountedEncoding);
-        }
-        #[cfg(all(feature = "framing", feature = "format-msgpack"))]
-        if let FramingConfig::Stream(c) = &config
-            && c.split == StreamSplit::Msgpack
-            && c.encoding != StreamEncoding::Utf8
-        {
-            return Err(FramingConfigError::MsgpackEncoding);
+        if let FramingConfig::Stream(c) = &config {
+            c.check()?;
         }
         let start = match &config {
             FramingConfig::MultiLine(MultiLineConfig {
@@ -560,7 +574,9 @@ impl FramingPlan {
     ) -> Result<(), FrameError> {
         #[cfg(feature = "framing")]
         if let (Some(fast), FramingConfig::Stream(c)) = (self.fast, &self.config) {
-            return stream::frame(c, fast, input, &mut state.0, |frame| out.push(frame));
+            return stream::frame(c, fast, input, &mut state.0, |bytes| {
+                Frame::append(bytes, out);
+            });
         }
         self.frame_whole(input, state, now, out)
     }
@@ -601,7 +617,9 @@ impl FramingPlan {
     ) -> Result<(), FrameError> {
         #[cfg(feature = "framing")]
         if let (Some(fast), FramingConfig::Stream(c)) = (self.fast, &self.config) {
-            return stream::frame(c, fast, input, &mut state.0, each);
+            return stream::frame(c, fast, input, &mut state.0, move |bytes| {
+                each(Frame::new(bytes));
+            });
         }
         if let Some(frame) = self.as_it_came(input) {
             each(frame);
@@ -788,7 +806,7 @@ fn release(state: &mut FrameState) -> Frame<'static> {
 /// A data line of a W3C extended log as a JSON object of its `#Fields:`
 /// names, in column order, read as the `w3c` parser reads it.
 fn w3c(line: &[u8], state: &mut FrameState, out: &mut Vec<Frame<'_>>) -> Result<(), FrameError> {
-    use crate::sub::parser::parse::w3c::{Row, names};
+    use crate::sub::parser::parse::w3c::{Header, Row};
     let malformed = |reason| FrameError::Malformed { offset: 0, reason };
     let mut end = line.len();
     while end > 0 && matches!(line[end - 1], b'\r' | b'\n') {
@@ -796,29 +814,40 @@ fn w3c(line: &[u8], state: &mut FrameState, out: &mut Vec<Frame<'_>>) -> Result<
     }
     let line = &line[..end];
     if let Some(directive) = line.strip_prefix(b"#") {
-        if let Some(fields) = directive.strip_prefix(b"Fields:") {
-            state.0 = Held::W3c(names(fields));
-        }
+        let mut header = match std::mem::take(&mut state.0) {
+            Held::W3c(header) => header,
+            _ => Header::default(),
+        };
+        header.directive(directive);
+        state.0 = Held::W3c(header);
         return Ok(());
     }
     if line.trim_ascii().is_empty() {
         return Ok(());
     }
-    let Held::W3c(columns) = &state.0 else {
+    let Held::W3c(Header {
+        names: Some(columns),
+        iis,
+        ..
+    }) = &state.0
+    else {
         return Err(malformed("a W3C record before any #Fields line"));
     };
     let wrong = || malformed("a W3C record with another number of values than #Fields has names");
     let mut json = Vec::with_capacity(line.len() + 8 * columns.len());
     json.push(b'{');
     let mut got = 0;
-    for value in Row::new(line) {
+    for value in (Row {
+        rest: line,
+        quotes: !iis,
+    }) {
         let name = columns.get(got).ok_or_else(wrong)?;
         if got > 0 {
             json.push(b',');
         }
-        json_string(&mut json, name);
+        push_quoted_lossy(&mut json, name.as_bytes());
         json.push(b':');
-        json_string(&mut json, &String::from_utf8_lossy(&value));
+        push_quoted_lossy(&mut json, &value);
         got += 1;
     }
     if got != columns.len() {
@@ -827,13 +856,6 @@ fn w3c(line: &[u8], state: &mut FrameState, out: &mut Vec<Frame<'_>>) -> Result<
     json.push(b'}');
     out.push(Frame::new(json));
     Ok(())
-}
-
-/// `text` as a JSON string, appended to `out`.
-fn json_string(out: &mut Vec<u8>, text: &str) {
-    let quoted = serde_json::to_string(text)
-        .unwrap_or_else(|_| unreachable!("invariant: a str is always JSON"));
-    out.extend_from_slice(quoted.as_bytes());
 }
 
 fn multi_line(
@@ -1058,7 +1080,7 @@ mod otlp {
     use std::mem::DropGuard;
 
     use serde::Deserialize;
-    use serde::de::{Deserializer, Error as _, SeqAccess, Visitor};
+    use serde::de::{DeserializeSeed, Deserializer, Error as _, SeqAccess, Visitor};
 
     use super::read::Raw;
 
@@ -1122,6 +1144,25 @@ mod otlp {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             struct Items<T, const R: bool>(PhantomData<T>);
 
+            /// Counts an item against its budget before reading it.
+            impl<'de, T: Deserialize<'de>, const R: bool> DeserializeSeed<'de> for Items<T, R> {
+                type Value = T;
+
+                fn deserialize<D: Deserializer<'de>>(self, item: D) -> Result<T, D::Error> {
+                    let (budget, over) = if R {
+                        (&RECORDS, Over::Records)
+                    } else {
+                        (&GROUPS, Over::Groups)
+                    };
+                    let Some(left) = budget.get().checked_sub(1) else {
+                        OVER.set(Some(over));
+                        return Err(D::Error::custom("more items than the export's budget"));
+                    };
+                    budget.set(left);
+                    T::deserialize(item)
+                }
+            }
+
             impl<'de, T: Deserialize<'de>, const R: bool> Visitor<'de> for Items<T, R> {
                 type Value = Capped<T, R>;
 
@@ -1130,19 +1171,8 @@ mod otlp {
                 }
 
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                    let (budget, over) = if R {
-                        (&RECORDS, Over::Records)
-                    } else {
-                        (&GROUPS, Over::Groups)
-                    };
                     let mut items = Vec::new();
-                    while let Some(item) = seq.next_element::<T>()? {
-                        let left = budget.get();
-                        if left == 0 {
-                            OVER.set(Some(over));
-                            return Err(A::Error::custom("more items than the export's budget"));
-                        }
-                        budget.set(left - 1);
+                    while let Some(item) = seq.next_element_seed(Self(PhantomData))? {
                         items.push(item);
                     }
                     Ok(Capped(items))
@@ -1231,10 +1261,7 @@ fn otlp_json<'a>(
             let context: FrameContext<'a> = resource.iter().chain(&scope).cloned().collect();
             for record in &s.log_records {
                 out.push(Frame {
-                    bytes: match lowercase_ids(read::text(record)) {
-                        Cow::Borrowed(text) => Cow::Borrowed(text.as_bytes()),
-                        Cow::Owned(text) => Cow::Owned(text.into_bytes()),
-                    },
+                    bytes: bytes_of(lowercase_ids(read::text(record))),
                     context: context.clone(),
                 });
             }
@@ -1252,47 +1279,38 @@ fn otlp_json<'a>(
 /// as written. The record is borrowed unless an id changes.
 #[cfg(feature = "format-ndjson")]
 fn lowercase_ids(record: Cow<'_, str>) -> Cow<'_, str> {
-    use crate::sub::json::json::{Kind, read_keys};
+    use crate::sub::json::json::read_keys;
 
-    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let text = &*record;
+    let (mut out, mut done) = (String::new(), 0);
     // A record that doesn't index as an object keeps its ids as written.
-    let _ = read_keys(record.as_bytes(), |members| {
+    let _ = read_keys(text.as_bytes(), |members| {
         for member in members.iter() {
             if !matches!(&*member.name(), "traceId" | "spanId") {
                 continue;
             }
-            let Some(value) = member.value().filter(|v| v.kind() == Kind::Str) else {
+            let Some((at, id)) = member.value().and_then(|v| Some((v.span(), v.to_str()?))) else {
                 continue;
             };
-            let (span, text) = (value.span(), value.text());
-            let Some(id) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) else {
+            // `to_str` copies an id written with escapes.
+            let changes = matches!(id, Cow::Owned(_)) || id.bytes().any(|b| b.is_ascii_uppercase());
+            if !changes || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                 continue;
-            };
-            if id.contains('\\') {
-                // Written with escapes: the id is the decoded text.
-                if let Some(decoded) = value
-                    .to_str()
-                    .filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
-                {
-                    edits.push((span, format!("\"{}\"", decoded.to_ascii_lowercase())));
-                }
-            } else if id.bytes().all(|b| b.is_ascii_hexdigit())
-                && id.bytes().any(|b| b.is_ascii_uppercase())
-            {
-                edits.push((span.start + 1..span.end - 1, id.to_ascii_lowercase()));
             }
+            // An id is never longer than it was written, so one allocation holds the record.
+            out.reserve(text.len() - done);
+            out.push_str(&text[done..=at.start]);
+            let from = out.len();
+            out.push_str(&id);
+            out[from..].make_ascii_lowercase();
+            done = at.end - 1;
         }
     });
-    if edits.is_empty() {
+    if done == 0 {
         return record;
     }
-    let mut owned = record.into_owned();
-    // Back to front, so an edit that changes a length leaves the others in place.
-    edits.sort_by_key(|(at, _)| std::cmp::Reverse(at.start));
-    for (at, text) in edits {
-        owned.replace_range(at, &text);
-    }
-    Cow::Owned(owned)
+    out.push_str(&text[done..]);
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -1581,6 +1599,9 @@ mod tests {
         let lf = stream(StreamSplit::Lf, 1 << 20);
         let nul = stream(StreamSplit::Nul, 1 << 20);
         let lf_short = stream(StreamSplit::Lf, short);
+        // Each byte of a syslog line is a whole value to a MessagePack split.
+        #[cfg(feature = "format-msgpack")]
+        let pack = stream(StreamSplit::Msgpack, 1 << 20);
         let run = |c: &FramingPlan, state: &mut FrameState| {
             let (mut out, mut ended) = (Vec::new(), Vec::new());
             let framed = c.frame(&input, state, Instant::now(), &mut out);
@@ -1589,7 +1610,14 @@ mod tests {
                 out.iter().chain(&ended).map(|f| f.bytes.to_vec()).collect();
             (records, framed, finished)
         };
-        for (first, next) in [(&lf, &nul), (&nul, &lf), (&lf, &lf_short), (&lf_short, &lf)] {
+        let pairs = [(&lf, &nul), (&nul, &lf), (&lf, &lf_short), (&lf_short, &lf)];
+        #[cfg(feature = "format-msgpack")]
+        let pairs = [
+            &pairs[..],
+            &[(&lf, &pack), (&pack, &lf), (&pack, &pack)][..],
+        ]
+        .concat();
+        for (first, next) in pairs {
             let mut state = FrameState::default();
             let _ended_with = run(first, &mut state);
             assert_eq!(run(next, &mut state), run(next, &mut FrameState::default()));
@@ -1605,6 +1633,8 @@ mod tests {
         let fresh = |c| run(c, &mut FrameState::default());
         assert_ne!(fresh(&lf), fresh(&nul));
         assert_ne!(fresh(&lf), fresh(&lf_short));
+        #[cfg(feature = "format-msgpack")]
+        assert_ne!(fresh(&lf), fresh(&pack));
     }
 
     #[cfg(feature = "format-ndjson")]

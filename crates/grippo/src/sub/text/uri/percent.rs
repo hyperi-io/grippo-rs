@@ -192,19 +192,17 @@ fn unescape(text: &str, mode: Mode, out: &mut Vec<u8>) -> Result<bool, PercentEr
             at = i + 1;
             continue;
         }
-        let high = bytes.get(i + 1).copied().and_then(hex::digit);
-        let low = bytes.get(i + 2).copied().and_then(hex::digit);
-        match (high, low) {
-            (Some(high), Some(low)) => {
+        match hex::pair(&bytes[i + 1..]) {
+            Some(byte) => {
                 if out.len() == start {
                     out.reserve(bytes.len());
                 }
                 out.extend_from_slice(&bytes[copied..i]);
-                out.push(high << 4 | low);
+                out.push(byte);
                 copied = i + 3;
                 at = i + 3;
             }
-            _ => match mode.bad_escape {
+            None => match mode.bad_escape {
                 BadEscape::Error => {
                     out.truncate(start);
                     return Err(PercentError::BadEscape { offset: i });

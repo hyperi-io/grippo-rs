@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::sub::parser::parse::{
-    Parser, Resolve, ResolveError, detects, format_of, valid_parser_name,
+    Parser, Resolve, ResolveError, detects, format_of, opt_in, valid_parser_name,
 };
 
 /// Builds a format's parser from its name and settings.
@@ -84,20 +84,18 @@ impl Formats {
     #[must_use]
     pub fn stock() -> Self {
         let mut formats = Self::empty();
-        for parser in crate::sub::formats::format::stock() {
-            let name = parser.name().to_owned();
-            if !crate::sub::formats::format::OPT_IN.contains(&name.as_str()) {
-                formats.order.push(name.clone());
+        let stock = crate::sub::formats::format::stock();
+        for parser in &stock {
+            if !opt_in(parser.name()) {
+                formats.order.push(parser.name().to_owned());
             }
-            formats.entries.insert(
-                name,
-                Entry {
-                    parser: Some(parser),
-                    factory: None,
-                },
-            );
+            formats.hold(Arc::clone(parser));
         }
-        for (format, factory) in stock_factories() {
+        #[cfg(feature = "format-uri")]
+        formats.hold(Arc::new(crate::sub::formats::format::uri::Uri::new()));
+        #[cfg(feature = "format-query")]
+        formats.hold(Arc::new(crate::sub::formats::format::query::Query::new()));
+        for (format, factory) in stock_factories(&stock) {
             formats
                 .entries
                 .entry(format.to_owned())
@@ -119,9 +117,20 @@ impl Formats {
         names
     }
 
+    /// Hold `parser` ready under its own name, with no factory.
+    fn hold(&mut self, parser: Arc<dyn Parser>) {
+        let name = parser.name().to_owned();
+        let entry = Entry {
+            parser: Some(parser),
+            factory: None,
+        };
+        self.entries.insert(name, entry);
+    }
+
     /// Add `parser` under its own name, replacing whatever the name held. A
     /// new name joins the end of the candidates `auto` chooses from, and a
-    /// replaced one keeps its place.
+    /// replaced one keeps its place, or stays out as the stock `hec` and
+    /// `beats` do.
     ///
     /// # Errors
     ///
@@ -136,22 +145,18 @@ impl Formats {
         }
         if self.order.contains(&name) {
             self.keeps_detection(&name, parser.as_ref())?;
-        } else {
-            self.order.push(name.clone());
+        } else if !opt_in(&name) || !self.entries.contains_key(&name) {
+            self.order.push(name);
         }
-        self.entries.insert(
-            name,
-            Entry {
-                parser: Some(parser),
-                factory: None,
-            },
-        );
+        self.hold(parser);
         Ok(())
     }
 
-    /// Build every parser of `format` with `factory`, replacing whatever the
+    /// Build the parsers of `format` with `factory`, replacing whatever the
     /// format held. A format among the candidates is built once here with no
-    /// settings, and that parser is what `auto` and a bare name get.
+    /// settings, and that parser is what `auto` and a bare name get. An
+    /// instance held ready, such as `charset:windows-1252`, still serves its
+    /// own name with no settings.
     ///
     /// # Errors
     ///
@@ -254,27 +259,16 @@ fn built(
     }
 }
 
-/// The settings of a format that takes none: an object with no key.
-#[cfg(any(feature = "format-uri", feature = "format-query"))]
-type Empty = serde_json::Map<String, serde_json::Value>;
-
-#[cfg(any(feature = "format-uri", feature = "format-query"))]
-fn no_settings(settings: &Empty) -> Result<(), &'static str> {
-    if settings.is_empty() {
-        Ok(())
-    } else {
-        Err("this parser takes no settings")
-    }
-}
-
-/// The stock factories this build has, by format.
+/// The stock factories this build has, by format, one for each decoder in
+/// `stock`.
 #[allow(
     unused_mut,
+    unused_variables,
     clippy::vec_init_then_push,
     reason = "each push sits behind its own feature"
 )]
-fn stock_factories() -> Vec<(&'static str, Factory)> {
-    let mut all: Vec<(&'static str, Factory)> = Vec::new();
+fn stock_factories(stock: &[Arc<dyn Parser>]) -> Vec<(&str, Factory)> {
+    let mut all: Vec<(&str, Factory)> = Vec::new();
     #[cfg(feature = "format-syslog")]
     {
         use crate::sub::formats::format::syslog::{Syslog, SyslogConfig};
@@ -341,18 +335,6 @@ fn stock_factories() -> Vec<(&'static str, Factory)> {
             all.push((format, Arc::clone(&cloud)));
         }
     }
-    #[cfg(feature = "format-uri")]
-    {
-        use crate::sub::formats::format::uri::Uri;
-        let uri = |_: &str, c: &Empty| no_settings(c).map(|()| Uri::new());
-        all.push(("uri", configured(Some(Default::default), uri)));
-    }
-    #[cfg(feature = "format-query")]
-    {
-        use crate::sub::formats::format::query::Query;
-        let query = |_: &str, c: &Empty| no_settings(c).map(|()| Query::new());
-        all.push(("query", configured(Some(Default::default), query)));
-    }
     #[cfg(feature = "format-protobuf")]
     {
         let protobuf = configured(
@@ -378,8 +360,8 @@ fn stock_factories() -> Vec<(&'static str, Factory)> {
             Some(Default::default),
             crate::sub::formats::decode::Decoder::from_config,
         );
-        for stock in crate::sub::formats::decode::stock() {
-            all.push((stock.codec().name(), Arc::clone(&decoder)));
+        for parser in stock.iter().filter(|p| p.decodes()) {
+            all.push((format_of(parser.name()), Arc::clone(&decoder)));
         }
     }
     #[cfg(feature = "format-kv")]
@@ -436,8 +418,6 @@ fn stock_factories() -> Vec<(&'static str, Factory)> {
     feature = "format-xml",
     feature = "format-csv",
     feature = "format-dissect",
-    feature = "format-uri",
-    feature = "format-query",
     feature = "grok",
     feature = "decode-base64",
     feature = "decode-hex",

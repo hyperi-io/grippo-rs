@@ -384,6 +384,13 @@ fn a_time_of_day_takes_the_date_of_its_record_or_batch() {
         (jiff_format("%H:%M:%S"), b"10:20:30", None, None, None),
         // A text with a date keeps it.
         (
+            jiff_format("%G-W%V-%u %H:%M"),
+            b"2020-W01-1 12:00",
+            Some("2026-01-05"),
+            None,
+            Some("2019-12-30T12:00:00Z"),
+        ),
+        (
             java("MM-dd HH:mm:ss"),
             b"07-08 10:20:30",
             Some("2026-03-04"),

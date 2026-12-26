@@ -70,9 +70,11 @@ impl Store {
         bytes
     }
 
+    /// The record put in last.
     #[must_use]
-    pub const fn len(&self) -> usize {
-        self.records.len()
+    pub fn last(&self) -> Option<&Fields<'static>> {
+        let len = self.records.len();
+        self.records.get((self.next + len).checked_sub(1)? % len)
     }
 }
 
@@ -209,10 +211,15 @@ mod typed {
             cells
         }
 
-        /// The rows held, so a run's work can't be dropped.
+        /// Drop the rows held, and keep their buffer.
+        pub fn flush(&mut self) {
+            self.rows.clear();
+        }
+
+        /// The row ended last, until a flush drops it.
         #[must_use]
-        pub const fn held(&self) -> usize {
-            self.rows.len()
+        pub fn last(&self) -> Option<&Map<String, Value>> {
+            self.rows.last()
         }
     }
 

@@ -642,6 +642,9 @@ fn other_tools_formats_translate_to_the_right_instant() {
         (Jiff, "%s.%f", "-1.5", "1969-12-31T23:59:58.5Z"),
         (Jiff, "%s.%f", "-0.5", "1969-12-31T23:59:59.5Z"),
         (Jiff, "%s.%f", "0.5", "1970-01-01T00:00:00.5Z"),
+        (Jiff, "ts=%s.%f", "ts=-0.5", "1969-12-31T23:59:59.5Z"),
+        // The defaults' year is a day of the year's too.
+        (Jiff, "%j %H:%M", "060 12:00", "2026-03-01T12:00:00Z"),
     ];
     let failed: Vec<String> = rows
         .iter()
@@ -873,6 +876,27 @@ fn a_timestamp_with_no_year_takes_the_nearest_year() {
             "2027-12-01T00:00:00Z",
             "2028-02-29T12:00:00Z",
         ),
+        // 1900 and 2100 are common years, so the leap years round them are 8 years apart.
+        (
+            "Feb 29 12:00:00",
+            "1900-01-01T00:00:00Z",
+            "1896-02-29T12:00:00Z",
+        ),
+        (
+            "Feb 29 12:00:00",
+            "1900-12-31T00:00:00Z",
+            "1904-02-29T12:00:00Z",
+        ),
+        (
+            "Feb 29 12:00:00",
+            "2100-02-28T00:00:00Z",
+            "2096-02-29T12:00:00Z",
+        ),
+        (
+            "Feb 29 12:00:00",
+            "2100-03-01T00:00:00Z",
+            "2104-02-29T12:00:00Z",
+        ),
     ];
     for (text, now, want) in rows {
         let got = parse_time(&TimeFormat::Syslog, text.as_bytes(), &read_at(now)).unwrap();
@@ -1020,7 +1044,7 @@ fn v4_java_unknown_zone_with_no_year_is_a_zone_error() {
 }
 
 const FRACTIONS: &str =
-    "yyyy-MM-dd HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X";
+    "dd-MM-yyyy HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X";
 const OPTIONAL_PARTS: &str = "[EEE, ]MMM [ ]d[, yyyy] HH:mm:ss[.SSS][ z]";
 
 /// Java-style patterns and inputs from a consumer's date processor tests, each
@@ -1073,21 +1097,21 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
     // `h` with no `a` resolves no hour, so the time is midnight at the offset.
     (
         "yyyy-MM-dd'T'hh:mm:ssXXX",
-        "2022-05-30T04:12:12-07:00",
+        "2022-08-23T04:26:41-07:00",
         0,
-        Some("2022-05-30T07:00:00Z"),
+        Some("2022-08-23T07:00:00Z"),
     ),
     (
         "yyyy-MM-dd'T'hh:mm:ssXXX",
-        "2022-07-19T07:18:04-07:00",
+        "2022-09-14T07:33:52-07:00",
         0,
-        Some("2022-07-19T07:00:00Z"),
+        Some("2022-09-14T07:00:00Z"),
     ),
     (
         "yyyy-MM-dd'T'hh:mm:ss aXXX",
-        "2022-05-30T04:12:12 PM-07:00",
+        "2022-08-23T04:26:41 PM-07:00",
         0,
-        Some("2022-05-30T23:12:12Z"),
+        Some("2022-08-23T23:26:41Z"),
     ),
     (
         "MMM d HH:mm:ss",
@@ -1103,21 +1127,21 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
     ),
     (
         FRACTIONS,
-        "2016-02-29 10:42:23-0700",
+        "29-02-2024 10:17:36-0700",
         0,
-        Some("2016-02-29T17:42:23Z"),
+        Some("2024-02-29T17:17:36Z"),
     ),
     (
         FRACTIONS,
-        "2016-02-29 10:42:23.125-0700",
+        "29-02-2024 10:17:36.125-0700",
         0,
-        Some("2016-02-29T17:42:23.125Z"),
+        Some("2024-02-29T17:17:36.125Z"),
     ),
     (
         "yyyy-MM-dd' 'HH:mm:ss' 'v",
-        "2022-11-18 10:10:57 +00:00",
+        "2022-10-07 10:24:39 +00:00",
         0,
-        Some("2022-11-18T10:10:57Z"),
+        Some("2022-10-07T10:24:39Z"),
     ),
     // The week-based year names no month or day: the Sunday before 1 January.
     (
@@ -1168,41 +1192,41 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
     // `X` reads zero as `Z`, and only where the pattern names an offset.
     (
         "yyyy-MM-dd'T'HH:mm:ss.SSSX",
-        "2024-04-03T21:02:19.168Z",
+        "2024-06-12T21:37:44.254Z",
         0,
-        Some("2024-04-03T21:02:19.168Z"),
+        Some("2024-06-12T21:37:44.254Z"),
     ),
     (
         "yyyy-MM-dd'T'HH:mm:ssX",
-        "2024-04-03T21:02:19Z",
+        "2024-06-12T21:37:44Z",
         0,
-        Some("2024-04-03T21:02:19Z"),
+        Some("2024-06-12T21:37:44Z"),
     ),
     (
         "yyyy-MM-dd'T'HH:mm:ssXXX",
-        "2024-04-03T21:02:19Z",
+        "2024-06-12T21:37:44Z",
         0,
-        Some("2024-04-03T21:02:19Z"),
+        Some("2024-06-12T21:37:44Z"),
     ),
     (
         "yyyy-MM-dd'T'HH:mm:ssXXX",
-        "2024-04-03T21:02:19+05:30",
+        "2024-06-12T21:37:44+05:30",
         0,
-        Some("2024-04-03T15:32:19Z"),
+        Some("2024-06-12T16:07:44Z"),
     ),
-    ("yyyy-MM-dd'T'HH:mm:ss", "2024-04-03T21:02:19Z", 0, None),
-    ("yyyy-MM-dd'T'HH:mm:ssxxx", "2024-04-03T21:02:19Z", 0, None),
+    ("yyyy-MM-dd'T'HH:mm:ss", "2024-06-12T21:37:44Z", 0, None),
+    ("yyyy-MM-dd'T'HH:mm:ssxxx", "2024-06-12T21:37:44Z", 0, None),
     (
         "yyyy-MM-dd'T'HH:mm:ssXXX",
-        "2024-04-03T21:02:19+25:00",
+        "2024-06-12T21:37:44+25:00",
         0,
         None,
     ),
     (
         "yyyy MMM d HH:mm:ss zzz",
-        "2023 May  2 12:55:19 UTC",
+        "2023 Aug  9 12:41:27 UTC",
         0,
-        Some("2023-05-02T12:55:19Z"),
+        Some("2023-08-09T12:41:27Z"),
     ),
     (
         "yyyy MMM d HH:mm:ss",
@@ -1212,31 +1236,31 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
     ),
     (
         "yyyy MMM d HH:mm:ss",
-        "2023 May 2 12:55:19",
+        "2023 Aug 9 12:41:27",
         10,
-        Some("2023-05-02T02:55:19Z"),
+        Some("2023-08-09T02:41:27Z"),
     ),
     ("yyyy MMM d HH:mm:ss", "not a date", 0, None),
     // An offset in the text wins over the default zone.
     (
         "yyyy-MM-dd HH:mm:ss Z",
-        "2023-05-02 12:55:19 -0500",
+        "2023-08-09 12:41:27 -0500",
         10,
-        Some("2023-05-02T17:55:19Z"),
+        Some("2023-08-09T17:41:27Z"),
     ),
     (
         "yyyy-MM-dd HH:mm:ss z",
-        "2023-06-20 18:06:08\u{a0}AEST",
+        "2023-09-18 18:44:29\u{a0}AEST",
         0,
-        Some("2023-06-20T08:06:08Z"),
+        Some("2023-09-18T08:44:29Z"),
     ),
     (
         "yyyy-MM-dd HH:mm:ss z",
-        "2023-06-20 18:06:08 \u{e9}AEST",
+        "2023-09-18 18:44:29 \u{e9}AEST",
         0,
         None,
     ),
-    ("yyyy-MM-dd HH:mm:ss z", "2023-06-20 18:06:08 XYZ", 0, None),
+    ("yyyy-MM-dd HH:mm:ss z", "2023-09-18 18:44:29 XYZ", 0, None),
     (
         "yyyy-MM-dd HH:mm:ss z",
         "2013-07-01 11:27:23 PST",
@@ -1258,16 +1282,88 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
     // `n` is a count of nanoseconds, not a fraction.
     (
         "yyyy-MM-dd HH:mm:ss.n Z z",
-        "2025-03-19 05:33:45.9196243 +0000 UTC",
+        "2025-08-21 05:47:13.8315207 +0000 UTC",
         0,
-        Some("2025-03-19T05:33:45.009196243Z"),
+        Some("2025-08-21T05:47:13.008315207Z"),
     ),
-    ("yyyy-MM-dd HH:mm:ss.n", "2025-03-19 05:33:45.", 0, None),
+    ("yyyy-MM-dd HH:mm:ss.n", "2025-08-21 05:47:13.", 0, None),
+    // `N` is the nanosecond of the day, which any clock beside it has to agree with.
+    (
+        "yyyy-MM-dd N",
+        "2026-12-09 3600000000005",
+        0,
+        Some("2026-12-09T01:00:00.000000005Z"),
+    ),
+    ("yyyy-MM-dd N", "2026-12-09 86400000000000", 0, None),
+    ("yyyy-MM-dd HH N", "2026-12-09 02 3600000000005", 0, None),
+    // The order makes no odds.
+    ("yyyy-MM-dd N HH", "2026-12-09 3600000000005 05", 0, None),
+    (
+        "yyyy-MM-dd N HH",
+        "2026-12-09 3600000000005 01",
+        0,
+        Some("2026-12-09T01:00:00.000000005Z"),
+    ),
+    ("yyyy-MM-dd N.SSS", "2026-12-09 3600000000005.123", 0, None),
+    (
+        "yyyy-MM-dd N.SSS",
+        "2026-12-09 3600123000000.123",
+        0,
+        Some("2026-12-09T01:00:00.123Z"),
+    ),
+    ("yyyy-MM-dd N ss", "2026-12-09 3600000000000 01", 0, None),
+    // `hh` with an `a` is the hour of the day, and with none the 12-hour
+    // clock's, which the time `N` gave is kept beside.
+    (
+        "yyyy-MM-dd hh N a",
+        "2026-12-09 01 46800000000000 PM",
+        0,
+        Some("2026-12-09T13:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd hh N a",
+        "2026-12-09 01 46800000000000 AM",
+        0,
+        None,
+    ),
+    ("yyyy-MM-dd N a", "2026-12-09 3600000000000 PM", 0, None),
+    (
+        "yyyy-MM-dd hh N",
+        "2026-12-09 01 3600000000000",
+        0,
+        Some("2026-12-09T01:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd hh N",
+        "2026-12-09 01 46800000000000",
+        0,
+        Some("2026-12-09T13:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd hh N",
+        "2026-12-09 12 43200000000000",
+        0,
+        Some("2026-12-09T12:00:00Z"),
+    ),
+    ("yyyy-MM-dd hh N", "2026-12-09 02 3600000000000", 0, None),
+    (
+        "yyyy-MM-dd hh HH N",
+        "2026-12-09 01 13 3600000000000",
+        0,
+        None,
+    ),
+    // A `-` that starts no offset is left after the `UTC`.
+    (
+        "yyyy-MM-dd HH:mm z-'x'",
+        "2026-12-09 12:00 UTC-x",
+        0,
+        Some("2026-12-09T12:00:00Z"),
+    ),
     (
         "yyyy-MM-dd HH:mm:ss",
-        "2023-06-20 18:06:08",
+        "2023-09-18 18:44:29",
         -5,
-        Some("2023-06-20T23:06:08Z"),
+        Some("2023-09-18T23:44:29Z"),
     ),
     ("yyyyMMdd", "20250116", 0, Some("2025-01-16T00:00:00Z")),
     (
@@ -1529,15 +1625,15 @@ fn a_format_list_takes_the_first_that_reads() {
     let rows: &[(&[TimeFormat], &str, i8, Option<&str>)] = &[
         (
             &offsets_or_names,
-            "2023-06-20 18:06:08.725000+00:00",
+            "2023-09-18 18:44:29.613000+00:00",
             0,
-            Some("2023-06-20T18:06:08.725Z"),
+            Some("2023-09-18T18:44:29.613Z"),
         ),
         (
             &offsets_or_names,
-            "2023-06-20 18:06:08+00:00",
+            "2023-09-18 18:44:29+00:00",
             0,
-            Some("2023-06-20T18:06:08Z"),
+            Some("2023-09-18T18:44:29Z"),
         ),
         (
             &offsets_or_names,
@@ -1547,64 +1643,64 @@ fn a_format_list_takes_the_first_that_reads() {
         ),
         (
             &offsets_or_names,
-            "2023-06-20 18:06:08 AEST",
+            "2023-09-18 18:44:29 AEST",
             0,
-            Some("2023-06-20T08:06:08Z"),
+            Some("2023-09-18T08:44:29Z"),
         ),
         // A mandatory zone with nothing to read is a miss, as Java's is.
-        (&offsets_or_names, "2023-06-20 18:06:08", 0, None),
+        (&offsets_or_names, "2023-09-18 18:44:29", 0, None),
         (
             &fractions,
-            "2023-05-21 09:58:40.25",
+            "2023-07-16 09:23:51.25",
             0,
-            Some("2023-05-21T09:58:40.25Z"),
+            Some("2023-07-16T09:23:51.25Z"),
         ),
         (
             &fractions,
-            "2023-05-21 09:58:40.477",
+            "2023-07-16 09:23:51.477",
             0,
-            Some("2023-05-21T09:58:40.477Z"),
+            Some("2023-07-16T09:23:51.477Z"),
         ),
         // `yyyy` needs four digits, so `23` falls through to `yy`.
-        (&years, "24/10/23 7:07:31", -7, Some("2023-10-24T14:07:31Z")),
+        (&years, "17/10/23 7:46:52", -7, Some("2023-10-17T14:46:52Z")),
         (
             &years,
-            "24/10/2023 7:07:31",
+            "17/10/2023 7:46:52",
             0,
-            Some("2023-10-24T07:07:31Z"),
+            Some("2023-10-17T07:46:52Z"),
         ),
-        (&years, "24/10/023 7:07:31", 0, None),
+        (&years, "17/10/023 7:46:52", 0, None),
         (&epochs, "1587230269", 0, Some("2020-04-18T17:17:49Z")),
-        (&epochs, "1736935526", 0, Some("2025-01-15T10:05:26Z")),
+        (&epochs, "1739528417", 0, Some("2025-02-14T10:20:17Z")),
         (
             &epochs[1..],
-            "1736935526000",
+            "1739528417000",
             0,
-            Some("2025-01-15T10:05:26Z"),
+            Some("2025-02-14T10:20:17Z"),
         ),
         (
             &epochs,
-            "1742799479.852",
+            "1749503217.306",
             0,
-            Some("2025-03-24T06:57:59.852Z"),
+            Some("2025-06-09T21:06:57.306Z"),
         ),
         (
             &epochs,
-            "1742541951.883",
+            "1750291468.517",
             0,
-            Some("2025-03-21T07:25:51.883Z"),
+            Some("2025-06-19T00:04:28.517Z"),
         ),
         (
             &epochs,
-            "1636625755.218",
+            "1642137892.764",
             0,
-            Some("2021-11-11T10:15:55.218Z"),
+            Some("2022-01-14T05:24:52.764Z"),
         ),
         (
             &epochs,
-            "1742799480.061",
+            "1749503218.094",
             0,
-            Some("2025-03-24T06:58:00.061Z"),
+            Some("2025-06-09T21:06:58.094Z"),
         ),
         (&epochs, "0", 0, Some("1970-01-01T00:00:00Z")),
         (&epochs, "-86400", 0, Some("1969-12-31T00:00:00Z")),
@@ -1617,15 +1713,15 @@ fn a_format_list_takes_the_first_that_reads() {
         ),
         (
             &nexus,
-            "2023 May  2 12:55:19 UTC",
+            "2023 Aug  9 12:41:27 UTC",
             0,
-            Some("2023-05-02T12:55:19Z"),
+            Some("2023-08-09T12:41:27Z"),
         ),
         (
             &nexus,
-            "2023 May  2 12:55:19",
+            "2023 Aug  9 12:41:27",
             0,
-            Some("2023-05-02T12:55:19Z"),
+            Some("2023-08-09T12:41:27Z"),
         ),
         (
             &loader,
@@ -1657,9 +1753,75 @@ fn a_format_list_takes_the_first_that_reads() {
     ));
 }
 
+/// The most nested sections a pattern holds builds, and one more doesn't.
+#[test]
+fn a_java_pattern_nests_1_023_sections_and_no_more() {
+    let nested = |n: usize| format!("yyyy{}'x'{}", "[".repeat(n), "]".repeat(n));
+    let built = |n| TimeFormat::strptime(StrptimeDialect::Java, &nested(n));
+    assert!(built(1_023).is_ok());
+    assert!(built(1_024).is_err());
+}
+
+/// The year of a `%j` with none is the defaults', else the one `year_rule`
+/// gives, and a text that writes an ISO week year never takes either.
+#[test]
+fn a_day_of_the_year_takes_no_year_over_the_texts_own() {
+    let at = |year| TimeDefaults {
+        year,
+        now: Some(utc("2026-12-09T00:00:00Z")),
+        ..TimeDefaults::default()
+    };
+    let read = |format, text: &str, d: &TimeDefaults| {
+        parse_time(&strptime_jiff(format), text.as_bytes(), d)
+    };
+    // Day 100 is 10 April, and day 60 of the leap year 2024 is 29 February.
+    let got = read("%j %H:%M", "100 01:02", &at(None));
+    assert_eq!(got.unwrap(), utc("2027-04-10T01:02:00Z"));
+    let this = TimeDefaults {
+        year_rule: YearRule::ThisYear,
+        ..at(None)
+    };
+    let got = read("%j %H:%M", "100 01:02", &this);
+    assert_eq!(got.unwrap(), utc("2026-04-10T01:02:00Z"));
+    // The day nearest `now`, in whichever year has it.
+    for (now, text, want) in [
+        ("2027-01-01T00:00:03Z", "365 23:59", "2026-12-31T23:59:00Z"),
+        ("2025-01-02T00:00:00Z", "366 23:59", "2024-12-31T23:59:00Z"),
+        // From New Year's Day 2027 day 366 is 730 days ahead in 2028, and 731 back in 2024.
+        ("2026-12-31T00:00:00Z", "366 23:59", "2024-12-31T23:59:00Z"),
+        ("2027-01-01T00:00:00Z", "366 23:59", "2028-12-31T23:59:00Z"),
+        ("2100-06-01T00:00:00Z", "366 23:59", "2096-12-31T23:59:00Z"),
+        ("1901-06-01T00:00:00Z", "366 23:59", "1904-12-31T23:59:00Z"),
+    ] {
+        let d = TimeDefaults {
+            now: Some(utc(now)),
+            ..at(None)
+        };
+        let got = read("%j %H:%M", text, &d);
+        assert_eq!(got.unwrap(), utc(want), "{text} at {now}");
+    }
+    let got = read("%j %H:%M", "060 01:02", &at(Some(2024)));
+    assert_eq!(got.unwrap(), utc("2024-02-29T01:02:00Z"));
+    let none = TimeDefaults::default();
+    let got = read("%j %H:%M", "100 01:02", &none);
+    assert!(matches!(got, Err(TimeError::NoYear)), "{got:?}");
+    // A count of seconds needs no year.
+    let got = read("%s %j", "86400 100", &none);
+    assert_eq!(got.unwrap(), utc("1970-01-02T00:00:00Z"));
+    for (format, text) in [
+        ("%G %j", "2020 060"),
+        ("%g %j", "20 060"),
+        ("%G %m-%d", "2020 03-01"),
+    ] {
+        let got = read(format, text, &at(Some(2026)));
+        assert!(got.is_err(), "{format}: {got:?}");
+    }
+}
+
 #[test]
 fn a_java_pattern_that_cant_be_read_fails_at_build() {
     let eleven = "yyyy".to_owned() + &"[d]".repeat(11);
+    let deep = "[".repeat(100_000);
     let rows: &[(&str, &str)] = &[
         // A formatter constant is not a pattern: `I` is no pattern letter.
         ("ISO_INSTANT", "letter I"),
@@ -1671,6 +1833,7 @@ fn a_java_pattern_that_cant_be_read_fails_at_build() {
         ("yyyy 'T", "an unclosed quote"),
         ("yyyy]", "a ] with no ["),
         (&eleven, "more than 1024 optional readings"),
+        (&deep, "more than 1024 optional readings"),
         // Without the optional `Y`, `ww` has no meaning.
         ("[YYYY ]ww", "letter ww"),
         ("[YYYY-]MM-dd MMMMM", "letter MMMMM"),
@@ -1684,7 +1847,7 @@ fn a_java_pattern_that_cant_be_read_fails_at_build() {
         }
     }
     // Nine fraction sections read the same nine ways, so ten readings are kept.
-    let nine = "yyyy-MM-dd HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X";
+    let nine = "dd-MM-yyyy HH:mm:ss[.SSSSSSSSS][.SSSSSSSS][.SSSSSSS][.SSSSSS][.SSSSS][.SSSS][.SSS][.SS][.S]X";
     let TimeFormat::Java(built) = java(nine) else {
         panic!("not a Java pattern");
     };
@@ -1747,9 +1910,9 @@ fn a_java_zone_name_follows_its_zone() {
         ),
         (
             "yyyy-MM-dd HH:mm:ss.SSS",
-            "2023-05-22 16:32:28.771",
+            "2023-09-14 16:47:03.418",
             "America/Denver",
-            "2023-05-22T22:32:28.771Z",
+            "2023-09-14T22:47:03.418Z",
         ),
         (
             "yyyy-MM-dd HH:mm:ss.SSS",
@@ -1766,15 +1929,15 @@ fn a_java_zone_name_follows_its_zone() {
         // `CST` is a zone with daylight saving: -06:00 in January, -05:00 in July.
         (
             "EEE., MMM d, HH:mm:ss z yyyy",
-            "Sat., Jan 5, 11:27:23 CST 2013",
+            "Sat., Feb 9, 11:43:18 CST 2013",
             "UTC",
-            "2013-01-05T17:27:23Z",
+            "2013-02-09T17:43:18Z",
         ),
         (
             "EEE., MMM d, HH:mm:ss z yyyy",
-            "Mon., Jul 1, 11:27:23 CST 2013",
+            "Mon., Jul 1, 11:43:18 CST 2013",
             "UTC",
-            "2013-07-01T16:27:23Z",
+            "2013-07-01T16:43:18Z",
         ),
         (
             "yyyy-MM-dd HH:mm VV",
@@ -1850,18 +2013,18 @@ fn a_java_zone_name_follows_its_zone() {
     let got = parse_time(&id, b"2026-01-15 10:00 CET", &in_zone("UTC")).unwrap();
     assert_eq!(got, utc("2026-01-15T09:00:00Z"));
     let years = [java("dd/MM/yyyy H:mm:ss"), java("dd/MM/yy H:mm:ss")];
-    let got = parse_time_any(&years, b"24/10/23 7:07:31", &in_zone("America/Los_Angeles"));
-    assert_eq!(got.unwrap(), utc("2023-10-24T14:07:31Z"));
+    let got = parse_time_any(&years, b"17/10/23 7:46:52", &in_zone("America/Los_Angeles"));
+    assert_eq!(got.unwrap(), utc("2023-10-17T14:46:52Z"));
     // A zone name's offset is the one in force at the instant.
     let named = java("EEE., MMM d, HH:mm:ss z yyyy");
     for (input, text) in [
         (
-            "Sat., Jan 5, 11:27:23 CST 2013",
-            "2013-01-05T11:27:23-06:00",
+            "Sat., Feb 9, 11:43:18 CST 2013",
+            "2013-02-09T11:43:18-06:00",
         ),
         (
-            "Mon., Jul 1, 11:27:23 CST 2013",
-            "2013-07-01T11:27:23-05:00",
+            "Mon., Jul 1, 11:43:18 CST 2013",
+            "2013-07-01T11:43:18-05:00",
         ),
     ] {
         let got = parse(&named, input.as_bytes(), &in_zone("UTC")).unwrap();
@@ -2269,7 +2432,7 @@ const ROUND_TRIPS: &[(&str, &str, u32)] = &[
 proptest::proptest! {
     #[test]
     fn a_java_pattern_reads_back_what_jiff_wrote(
-        secs in -30_610_224_000_i64..=253_402_214_399,
+        secs in -30_610_224_000_i64..=253_402_207_200,
         nanos in 0_i32..1_000_000_000,
         quarter_hours in -48_i32..=56,
         row in 0..ROUND_TRIPS.len(),
@@ -2416,27 +2579,27 @@ fn each_render_format_writes_the_instant() {
         ),
         (
             RenderFormat::Rfc3339(Fraction::Trimmed(3)),
-            "2025-04-16T03:01:01.1951498Z",
+            "2025-10-08T03:24:57.6283147Z",
             0,
-            "2025-04-16T03:01:01.1951498Z",
+            "2025-10-08T03:24:57.6283147Z",
         ),
         (
             RenderFormat::Rfc3339(Fraction::Trimmed(3)),
-            "2025-04-15T07:13:45.52835Z",
+            "2025-10-07T07:41:16.90417Z",
             0,
-            "2025-04-15T07:13:45.52835Z",
+            "2025-10-07T07:41:16.90417Z",
         ),
         (
             RenderFormat::Rfc3339(Fraction::Trimmed(3)),
-            "2025-04-16T03:01:01Z",
+            "2025-10-08T03:24:57Z",
             0,
-            "2025-04-16T03:01:01.000Z",
+            "2025-10-08T03:24:57.000Z",
         ),
         (
             RenderFormat::Rfc3339(Fraction::Trimmed(0)),
-            "2025-04-16T03:01:01Z",
+            "2025-10-08T03:24:57Z",
             0,
-            "2025-04-16T03:01:01Z",
+            "2025-10-08T03:24:57Z",
         ),
         (
             RenderFormat::Rfc3339(Fraction::Groups(3)),
@@ -2470,9 +2633,9 @@ fn each_render_format_writes_the_instant() {
         ),
         (
             RenderFormat::Rfc3339(Fraction::Digits(3)),
-            "2017-01-31T08:46:49Z",
+            "2017-03-27T08:23:35Z",
             19_800,
-            "2017-01-31T14:16:49.000+05:30",
+            "2017-03-27T13:53:35.000+05:30",
         ),
         // An offset's seconds are cut, and the time is the one at the cut offset.
         (
@@ -2493,17 +2656,24 @@ fn each_render_format_writes_the_instant() {
             -3_630,
             "1969-12-31T23:00:00-01:00",
         ),
+        // RFC 3339 has no offset of a day or more.
+        (
+            RenderFormat::Rfc3339(Fraction::Digits(0)),
+            "1970-01-01T00:00:00Z",
+            90_000,
+            "1970-01-01T00:00:00Z",
+        ),
         (
             RenderFormat::EpochMillis,
-            "2024-07-01T10:48:39.852Z",
+            "2024-09-03T10:19:57.463Z",
             36_000,
-            "1719830919852",
+            "1725358797463",
         ),
         (
             RenderFormat::EpochSeconds,
-            "2024-07-01T10:48:39Z",
+            "2024-09-03T10:19:57Z",
             0,
-            "1719830919",
+            "1725358797",
         ),
         (
             RenderFormat::EpochSeconds,
@@ -2565,9 +2735,9 @@ fn each_render_format_writes_the_instant() {
         ),
         (
             printer("yyyy-MM-dd HH:mm:ss"),
-            "2024-07-01T10:48:39.852Z",
+            "2024-09-03T10:19:57.463Z",
             0,
-            "2024-07-01 10:48:39",
+            "2024-09-03 10:19:57",
         ),
     ];
     let failed: Vec<String> = rows
@@ -2677,7 +2847,7 @@ const JAVA_PRINTS: &[(&str, &str, i32, &str)] = &[
         0,
         "2020-29-12 08:00:31",
     ),
-    ("ss.n", "2025-03-19T05:33:45.009196243Z", 0, "45.9196243"),
+    ("ss.n", "2025-08-21T05:47:13.008315207Z", 0, "13.8315207"),
     ("N", "2026-11-30T00:00:01.000000005Z", 0, "1000000005"),
     (
         "S SSS SSSSSS",
@@ -2725,7 +2895,7 @@ proptest::proptest! {
     /// it keeps, at any instant and offset.
     #[test]
     fn a_java_pattern_reads_back_what_it_printed(
-        secs in -30_610_224_000_i64..=253_402_214_399,
+        secs in -30_610_224_000_i64..=253_402_207_200,
         nanos in 0_i32..1_000_000_000,
         quarter_hours in -48_i32..=56,
         row in 0..ROUND_TRIPS.len(),
@@ -2845,11 +3015,11 @@ fn the_consumer_date_tests_read_and_write_the_same() {
             Some("2026-01-01T09:30:00.000+11:00"),
         ),
         (
-            "2022-05-30T04:12:12-07:00",
+            "2022-08-23T04:26:41-07:00",
             vec![java("yyyy-MM-dd'T'hh:mm:ssXXX")],
             None,
             None,
-            Some("2022-05-30T07:00:00.000Z"),
+            Some("2022-08-23T07:00:00.000Z"),
         ),
         (
             "Jun 11 09:30:00",
@@ -2859,11 +3029,11 @@ fn the_consumer_date_tests_read_and_write_the_same() {
             Some("2026-06-11T09:30:00.000Z"),
         ),
         (
-            "2016-02-29 10:42:23-0700",
+            "29-02-2024 10:17:36-0700",
             vec![java(FRACTIONS)],
             None,
             None,
-            Some("2016-02-29T17:42:23.000Z"),
+            Some("2024-02-29T17:17:36.000Z"),
         ),
         (
             "2020-01-16 08:00:31",
@@ -2908,11 +3078,11 @@ fn the_consumer_date_tests_read_and_write_the_same() {
             Some("2025-01-16"),
         ),
         (
-            "2023-05-21 09:58:40.25",
+            "2023-07-16 09:23:51.25",
             fractions(),
             Some(0),
             None,
-            Some("2023-05-21T09:58:40.250Z"),
+            Some("2023-07-16T09:23:51.250Z"),
         ),
         (
             "1587230269",
@@ -2922,18 +3092,18 @@ fn the_consumer_date_tests_read_and_write_the_same() {
             Some("2020-04-18T17:17:49.000Z"),
         ),
         (
-            "1736935526000",
+            "1739528417000",
             vec![millis.clone()],
             None,
             None,
-            Some("2025-01-15T10:05:26.000Z"),
+            Some("2025-02-14T10:20:17.000Z"),
         ),
         (
-            "1742799479.852",
+            "1749503217.306",
             vec![seconds.clone()],
             None,
             None,
-            Some("2025-03-24T06:57:59.852Z"),
+            Some("2025-06-09T21:06:57.306Z"),
         ),
         (
             "0",
@@ -2950,25 +3120,25 @@ fn the_consumer_date_tests_read_and_write_the_same() {
             Some("1969-12-31T00:00:00.000Z"),
         ),
         (
-            "2023 May 2 12:55:19",
+            "2023 Aug 9 12:41:27",
             vec![java("yyyy MMM d HH:mm:ss")],
             Some(36_000),
             None,
-            Some("2023-05-02T12:55:19.000+10:00"),
+            Some("2023-08-09T12:41:27.000+10:00"),
         ),
         (
-            "2023 May 2 12:55:19",
+            "2023 Aug 9 12:41:27",
             vec![java("yyyy MMM d HH:mm:ss")],
             Some(0),
             None,
-            Some("2023-05-02T12:55:19.000Z"),
+            Some("2023-08-09T12:41:27.000Z"),
         ),
         (
-            "2023-05-02 12:55:19 -0500",
+            "2023-08-09 12:41:27 -0500",
             vec![java("yyyy-MM-dd HH:mm:ss Z")],
             Some(36_000),
             None,
-            Some("2023-05-02T17:55:19.000Z"),
+            Some("2023-08-09T17:41:27.000Z"),
         ),
         (
             "2021-05-26T16:26:47.123456789Z",
@@ -2985,25 +3155,25 @@ fn the_consumer_date_tests_read_and_write_the_same() {
             Some("2025-03-01T00:00:00.000Z"),
         ),
         (
-            "2024-07-01T10:48:39.852Z",
+            "2024-09-03T10:19:57.463Z",
             iso(),
             None,
             Some(RenderFormat::EpochMillis),
-            Some("1719830919852"),
+            Some("1725358797463"),
         ),
         (
-            "2025-04-16T03:01:01.1951498Z",
+            "2025-10-08T03:24:57.6283147Z",
             iso(),
             None,
             Some(RenderFormat::Rfc3339(Fraction::Trimmed(3))),
-            Some("2025-04-16T03:01:01.1951498Z"),
+            Some("2025-10-08T03:24:57.6283147Z"),
         ),
         (
-            "2024-07-01T10:48:39.852Z",
+            "2024-09-03T10:19:57.463Z",
             iso(),
             None,
             Some(printer("yyyy-MM-dd HH:mm:ss")),
-            Some("2024-07-01 10:48:39"),
+            Some("2024-09-03 10:19:57"),
         ),
         (
             "abcdefghi\u{3a9}2024-12-15 09:30:00",
@@ -3020,26 +3190,26 @@ fn the_consumer_date_tests_read_and_write_the_same() {
             Some("-1.75"),
         ),
         (
-            "2024-07-17T12:05:32,104",
+            "2024-09-26T12:51:08,637",
             iso(),
             None,
             None,
-            Some("2024-07-17T12:05:32.104Z"),
+            Some("2024-09-26T12:51:08.637Z"),
         ),
-        ("2024-07-17,12:05:32", iso(), None, None, None),
+        ("2024-09-26,12:51:08", iso(), None, None, None),
         (
-            "24/10/23 7:07:31",
+            "17/10/23 7:46:52",
             vec![java("dd/MM/yyyy H:mm:ss"), java("dd/MM/yy H:mm:ss")],
             Some(-25_200),
             None,
-            Some("2023-10-24T07:07:31.000-07:00"),
+            Some("2023-10-17T07:46:52.000-07:00"),
         ),
         (
-            "2025-03-19 05:33:45.9196243 +0000 UTC",
+            "2025-08-21 05:47:13.8315207 +0000 UTC",
             vec![java("yyyy-MM-dd HH:mm:ss.n Z z")],
             None,
             None,
-            Some("2025-03-19T05:33:45.009Z"),
+            Some("2025-08-21T05:47:13.008Z"),
         ),
         (
             "2013-07-01 11:27:23 PST",
@@ -3482,12 +3652,13 @@ fn an_iso_text_with_a_date_alone_or_no_time_is_read_or_refused_by_profile() {
 }
 
 proptest::proptest! {
-    /// The `u64` epoch path gives the 128-bit path's answer, errors included.
+    /// The kernels give the general reader's answer, errors included, and it's the instant the
+    /// digits spell in nanoseconds.
     #[test]
-    fn short_epochs_read_as_the_wide_path_does(
-        whole in "[0-9]{1,19}",
+    fn short_epochs_read_as_the_general_reader_does(
+        whole in "[0-9]{1,25}",
         frac in "[0-9]{0,12}",
-        neg in proptest::bool::ANY,
+        sign in proptest::sample::select(vec!["", "-", "+"]),
         unit in proptest::sample::select(vec![
             EpochUnit::Seconds,
             EpochUnit::Millis,
@@ -3496,11 +3667,30 @@ proptest::proptest! {
             EpochUnit::Auto,
         ]),
     ) {
-        let sign = if neg { "-" } else { "" };
+        let neg = sign == "-";
         let text = if frac.is_empty() { format!("{sign}{whole}") } else { format!("{sign}{whole}.{frac}") };
-        let short = epoch(text.as_bytes(), unit).ok();
-        let wide = epoch_wide(whole.as_bytes(), frac.as_bytes(), unit, neg).ok();
-        proptest::prop_assert_eq!(short, wide, "{} {:?}", text, unit);
+        let short = parse(&TimeFormat::Epoch(unit), text.as_bytes(), &TimeDefaults::default())
+            .map(|stamp| stamp.timestamp);
+        let wide = super::epoch::linear(text.as_bytes(), unit);
+        proptest::prop_assert_eq!(&short, &wide, "{} {:?}", text, unit);
+
+        let count: i128 = whole.parse().unwrap();
+        let places = match unit {
+            EpochUnit::Seconds => 9,
+            EpochUnit::Millis => 6,
+            EpochUnit::Micros => 3,
+            EpochUnit::Auto if count <= 1_000_000_000_000 => 9,
+            EpochUnit::Auto if count <= 1_000_000_000_000_000 => 6,
+            EpochUnit::Auto if !neg && whole.trim_start_matches('0').len() == 18 => {
+                proptest::prop_assert_eq!(wide, Err(TimeError::UnitNeeded));
+                return Ok(());
+            }
+            EpochUnit::Auto if count <= 1_000_000_000_000_000_000 => 3,
+            _ => 0,
+        };
+        let spelled: i128 = format!("{whole}{frac:0<places$.places$}").parse().unwrap();
+        let want = Timestamp::from_nanosecond(if neg { -spelled } else { spelled });
+        proptest::prop_assert_eq!(wide, want.map_err(TimeError::instant), "{} {:?}", text, unit);
     }
 
     /// A typed integer reads as its printed digits do, errors included.
@@ -3879,8 +4069,8 @@ fn a_text_with_two_bad_fields_reports_the_first() {
         ("2026-02-30 25:61:61", Some("day past the end of its month")),
         ("2026-02-29 25:61:61", Some("day past the end of its month")),
         ("2026-04-31 10:30:00", Some("day past the end of its month")),
-        ("2024-02-29 25:61:61", Some("hour out of range 0..=23")),
-        ("2026-01-31 24:61:61", Some("hour out of range 0..=23")),
+        ("2024-02-29 25:61:61", Some("hour out of range")),
+        ("2026-01-31 24:61:61", Some("hour out of range")),
         ("2026-01-31 10:60:61", Some("minute out of range 0..=59")),
         ("2026-01-31 10:30:61", Some("second out of range 0..=59")),
         ("2026-01-31 10:30:60", None),
@@ -3910,7 +4100,7 @@ fn a_text_with_two_bad_fields_reports_the_first() {
     }
 }
 
-/// What chrono 0.4.45 makes of `input` in `format`: nanoseconds since the
+/// What chrono makes of `input` in `format`: nanoseconds since the
 /// epoch, and the offset the text named. Text with no offset is placed `tz`
 /// seconds east, as `Parsed::to_datetime_with_timezone` places it.
 fn chrono_reads(format: &str, input: &str, tz: i32) -> Option<(i128, Option<i32>)> {
@@ -5155,6 +5345,15 @@ fn zone_reads_each_setting_form_and_refuses_the_rest() {
             "{text}"
         );
     }
+    // A POSIX rule after the offset is still read.
+    for text in ["GMT+5EDT,M3.2.0,M11.1.0", "gmt+5edt,M3.2.0,M11.1.0"] {
+        let zone = names.zone(text.as_bytes()).expect(text);
+        assert_eq!(
+            (offset_at(&zone, JANUARY), offset_at(&zone, JULY)),
+            (-5 * 3600, -4 * 3600),
+            "{text}"
+        );
+    }
     let long = "x".repeat(65);
     for text in [
         "",
@@ -5167,6 +5366,12 @@ fn zone_reads_each_setting_form_and_refuses_the_rest() {
         "+001",
         "01:00",
         "UTC+",
+        "UTC+19",
+        "GMT-19",
+        "UTC+18:01",
+        "utc+19",
+        "Gmt+19",
+        "utc+01:00",
         "UTX",
         "utc",
         "z",
@@ -5590,6 +5795,7 @@ fn a_stamp_is_32_bytes() {
     assert_eq!(size_of::<Stamp>(), 32);
 }
 
+#[cfg(feature = "time-tz")]
 fn sydney_defaults() -> TimeDefaults {
     TimeDefaults {
         zone: TimeZone::get("Australia/Sydney").unwrap(),

@@ -29,8 +29,9 @@ pub(crate) const SAMPLE: u32 = 1021;
 /// 1/32, since ways within 3% cost the same and either gives the same answer.
 const MARGIN: u32 = 5;
 
-/// An estimate's weight on the job it learns from, as a shift.
-const LEARN: u32 = 2;
+/// An estimate's weight on the job it learns from, as a shift. At 1/4 an
+/// endpoint agent's log of mixed records took the dearer way 2 reads in 5.
+const LEARN: u32 = 3;
 
 /// An estimate before its way has run.
 const UNTRIED: u32 = 0;
@@ -102,7 +103,6 @@ impl Clone for Routes {
 }
 
 impl Routes {
-    /// The way the next job takes.
     #[inline]
     pub(crate) fn pick(&self) -> Pick {
         let on = self.on();
@@ -152,7 +152,6 @@ impl Routes {
         }
     }
 
-    /// The way jobs take now.
     #[inline]
     pub(crate) fn on(&self) -> Way {
         if self.on.load(Relaxed) == 0 {

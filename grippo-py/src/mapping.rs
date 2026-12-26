@@ -16,34 +16,39 @@
 use std::borrow::Cow;
 
 use grippo::json::{MAX_DEPTH, number_form};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
     PyAnyMethods, PyBool, PyBoolMethods, PyDict, PyDictMethods, PyFloat, PyFloatMethods, PyInt,
-    PyList, PyListMethods, PyMapping, PyString, PyTuple, PyTupleMethods, PyType, PyTypeMethods,
+    PyList, PyListMethods, PyMapping, PyString, PyTuple, PyTupleMethods, PyType,
 };
-use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python};
+use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, intern};
 
+use crate::arguments::{as_kind, class, entries, once, wrong_type};
 use crate::fields::readable;
 use crate::paths::{Read, into_found};
 
-/// One step of a path: a key of a `Mapping`, or a position in a list.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+mod record;
+
+pub use record::{InPlace, Keys, in_place};
+
+/// One step of a path: a key of a `Mapping`, held as the `str` it is looked up by, or a
+/// position in a list.
 pub enum Step {
-    Key(String),
+    Key(Py<PyString>),
     Index(usize),
 }
 
 /// An object no value of a record is, which `get` returns for an absent key.
 fn absent(py: Python<'_>) -> PyResult<&Py<PyAny>> {
     static ABSENT: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
-    ABSENT.get_or_try_init(py, || {
+    once(&ABSENT, py, || {
         Ok(py.import("builtins")?.getattr("object")?.call0()?.unbind())
     })
 }
 
 /// Whether `value` is a `Mapping`, by the ABC.
-fn is_mapping(value: &Bound<'_, PyAny>) -> bool {
+pub fn is_mapping(value: &Bound<'_, PyAny>) -> bool {
     value.cast::<PyMapping>().is_ok()
 }
 
@@ -51,13 +56,13 @@ fn is_mapping(value: &Bound<'_, PyAny>) -> bool {
 /// that lacks a key runs its `__missing__` and answers for the layers below it.
 fn chain_map(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
     static CHAIN_MAP: PyOnceLock<Py<PyType>> = PyOnceLock::new();
-    CHAIN_MAP.import(py, "collections", "ChainMap")
+    class(&CHAIN_MAP, py, "collections", "ChainMap")
 }
 
 /// The layers of `value` when it is a `ChainMap`.
 fn layers<'py>(value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
     if value.is_instance(chain_map(value.py())?)? {
-        return value.getattr("maps").map(Some);
+        return value.getattr(intern!(value.py(), "maps")).map(Some);
     }
     Ok(None)
 }
@@ -80,7 +85,7 @@ fn below<'py>(
         Step::Key(key) => {
             // A dict's own lookup never calls `__missing__`.
             if let Ok(dict) = parent.cast_exact::<PyDict>() {
-                return dict.get_item(key.as_str());
+                return dict.get_item(key);
             }
             if let Some(layers) = layers(parent)? {
                 if depth >= MAX_DEPTH {
@@ -96,8 +101,9 @@ fn below<'py>(
             if !is_mapping(parent) {
                 return Ok(None);
             }
-            let missing = absent(parent.py())?.bind(parent.py());
-            let got = parent.call_method1("get", (key.as_str(), missing))?;
+            let py = parent.py();
+            let missing = absent(py)?.bind(py);
+            let got = parent.call_method1(intern!(py, "get"), (key, missing))?;
             Ok((!got.is(missing)).then_some(got))
         }
         Step::Index(at) => {
@@ -129,10 +135,7 @@ pub fn mapping_root<'a, 'py>(root: &'a Bound<'py, PyAny>) -> PyResult<&'a Bound<
     if is_mapping(root) {
         Ok(root)
     } else {
-        Err(PyTypeError::new_err(format!(
-            "a record is a Mapping, not {}",
-            root.get_type().name()?
-        )))
+        Err(wrong_type(root, "a record is a Mapping"))
     }
 }
 
@@ -143,16 +146,16 @@ pub fn read_leaf(value: &Bound<'_, PyAny>) -> PyResult<Read> {
         return Ok(Read::Null);
     }
     // A bool is an int, so it is read first.
-    if let Ok(flag) = value.cast::<PyBool>() {
+    if let Some(flag) = as_kind::<PyBool>(value) {
         return Ok(Read::Text(flag.is_true().to_string()));
     }
-    if let Ok(text) = value.cast::<PyString>() {
+    if let Some(text) = as_kind::<PyString>(value) {
         return Ok(Read::Text(readable(text)?.into_owned()));
     }
-    if value.cast::<PyInt>().is_ok() {
+    if value.is_instance_of::<PyInt>() {
         return Ok(Read::Number(int_text(value)?));
     }
-    if let Ok(float) = value.cast::<PyFloat>() {
+    if let Some(float) = as_kind::<PyFloat>(value) {
         return Ok(Read::Number(float_text(float.value())));
     }
     Ok(Read::Composite)
@@ -185,8 +188,36 @@ fn int_text(value: &Bound<'_, PyAny>) -> PyResult<String> {
     if let Ok(n) = value.extract::<u64>() {
         return Ok(n.to_string());
     }
-    let digits: String = value.call_method1("__format__", ("d",))?.extract()?;
-    Ok(number_form(&digits).into_owned())
+    Ok(number_form(&int_digits(value)?).into_owned())
+}
+
+/// The text of an int's or a float's own value, whatever its class prints, or `None` for any other.
+///
+/// # Errors
+///
+/// As [`int_text`].
+pub fn own_text(value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    if value.is_instance_of::<PyInt>() {
+        let small = value.extract::<i64>().ok().map(|n| n.to_string());
+        return small.map_or_else(|| int_digits(value), Ok).map(Some);
+    }
+    let Some(float) = as_kind::<PyFloat>(value) else {
+        return Ok(None);
+    };
+    let float = PyFloat::new(value.py(), float.value());
+    Ok(Some(float.repr()?.to_string()))
+}
+
+/// An int's decimal digits, which a subclass's own `str` leaves alone.
+///
+/// # Errors
+///
+/// As [`int_text`].
+pub fn int_digits(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    let py = value.py();
+    py.get_type::<PyInt>()
+        .call_method1(intern!(py, "__repr__"), (value,))?
+        .extract()
 }
 
 /// A float's text as `normalised_number` prints the JSON text of it, and `nan`, `inf` or `-inf`
@@ -199,7 +230,7 @@ fn float_text(value: f64) -> String {
 }
 
 /// The text a float that isn't finite reads as.
-const fn non_finite(value: f64) -> &'static str {
+pub const fn non_finite(value: f64) -> &'static str {
     if value.is_nan() {
         "nan"
     } else if value.is_sign_positive() {
@@ -219,10 +250,10 @@ fn write_string(out: &mut Vec<u8>, text: &Bound<'_, PyString>) -> PyResult<()> {
 /// containers down. A float that isn't finite is written as the string it reads as, since JSON
 /// has no number for it and a bare `NaN` or `Infinity` would make the whole record malformed.
 fn write_json(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, depth: usize) -> PyResult<()> {
-    if let Ok(string) = value.cast::<PyString>() {
+    if let Some(string) = as_kind::<PyString>(value) {
         return write_string(out, string);
     }
-    if let Ok(float) = value.cast::<PyFloat>()
+    if let Some(float) = as_kind::<PyFloat>(value)
         && !float.value().is_finite()
     {
         out.push(b'"');
@@ -239,9 +270,8 @@ fn write_json(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, depth: usize) -> PyRe
     Ok(())
 }
 
-/// The members of the `Mapping` `value`, each key a `str`. A `dict`'s are its own, and any
-/// other `Mapping`'s are looked up as a path looks them up, with `get` and a `ChainMap` layer by
-/// layer, so `__getitem__` is never the way in.
+/// The members of the `Mapping` `value`, each key a `str` looked up as a path looks it up,
+/// with `get` and a `ChainMap` layer by layer, so `__getitem__` is never the way in.
 #[allow(
     clippy::type_complexity,
     reason = "a key and its value, as Python holds them"
@@ -249,29 +279,20 @@ fn write_json(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, depth: usize) -> PyRe
 fn members<'py>(
     value: &Bound<'py, PyAny>,
 ) -> PyResult<Vec<(Bound<'py, PyString>, Bound<'py, PyAny>)>> {
-    let not_str = |key: &Bound<'_, PyAny>| -> PyResult<PyErr> {
-        Ok(PyTypeError::new_err(format!(
-            "a record's keys are str, not {}",
-            key.get_type().name()?
-        )))
+    let text = |key: Bound<'py, PyAny>| {
+        key.cast_into::<PyString>()
+            .map_err(|e| wrong_type(&e.into_inner(), "a record's keys are str"))
     };
-    let mut out = Vec::new();
+    // No key is looked up here, as the `__hash__` of a `str` subclass is Python code.
     if let Ok(dict) = value.cast_exact::<PyDict>() {
-        for (key, member) in dict.iter() {
-            let Ok(text) = key.cast::<PyString>() else {
-                return Err(not_str(&key)?);
-            };
-            out.push((text.clone(), member));
-        }
-        return Ok(out);
+        let held = entries(dict, usize::MAX).0.into_iter();
+        return held.map(|(key, member)| Ok((text(key)?, member))).collect();
     }
+    let mut out = Vec::new();
     for key in value.try_iter()? {
-        let key = key?;
-        let Ok(text) = key.cast::<PyString>() else {
-            return Err(not_str(&key)?);
-        };
-        if let Some(member) = below(value, &Step::Key(readable(text)?.into_owned()), 0)? {
-            out.push((text.clone(), member));
+        let text = text(key?)?;
+        if let Some(member) = below(value, &Step::Key(text.clone().unbind()), 0)? {
+            out.push((text, member));
         }
     }
     Ok(out)
@@ -295,7 +316,7 @@ fn write_composite(out: &mut Vec<u8>, value: &Bound<'_, PyAny>, depth: usize) ->
         return Ok(());
     }
     // A value of a type no JSON holds has no members to write.
-    if value.cast::<PyList>().is_err() && value.cast::<PyTuple>().is_err() {
+    if !value.is_instance_of::<PyList>() && !value.is_instance_of::<PyTuple>() {
         out.extend_from_slice(b"{}");
         return Ok(());
     }

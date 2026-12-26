@@ -16,26 +16,19 @@ use crate::sub::core::Value;
 
 use crate::sub::expr::record::{Json, Miss, ReadsBuilder, Record, Stage};
 
-#[cfg(feature = "expr-cel")]
-use super::fallback::CelProgram;
 use super::lex::{self, Lexed};
 use super::parse::{self, Lit, RefusalError};
-#[cfg(not(feature = "expr-cel"))]
-use super::program::no_cel;
 use super::program::{
     At, Engine, FRAME, Fallback, Frame, Lower, MAX_FIELDS, Options, Outcome, Program, Roots,
-    with_parse_errors,
 };
 use super::value::{EvalError, read_error};
 
 /// A CEL value expression lowered to the checks and reads a filter uses.
 #[derive(Debug)]
 pub struct ValueProgram {
+    /// The reads and filters of `root`, or the program cel runs in its place.
     filter: Program,
     root: Node,
-    /// The interpreter that runs the text in place of `root`.
-    #[cfg(feature = "expr-cel")]
-    cel: Option<Box<CelProgram>>,
 }
 
 #[derive(Debug)]
@@ -72,67 +65,54 @@ impl ValueProgram {
         let lexed = lex::lex(text);
         match (options.fallback, Self::lower(&lexed, options)) {
             (Fallback::Cel, Err(lowered)) if lowered.cel_runs() => {
-                Self::cel(&lexed, options, lowered)
+                Program::cel(&lexed, options, lowered).map(Self::from_cel)
             }
-            (_, lowered) => lowered.map_err(|r| with_parse_errors(text, options, r)),
+            (_, lowered) => lowered.map_err(|r| r.checked_by_cel(text, options)),
         }
     }
 
-    #[cfg(feature = "expr-cel")]
-    fn cel(lexed: &Lexed<'_>, options: &Options, _: RefusalError) -> Result<Self, RefusalError> {
-        CelProgram::compile(lexed, options).map(|cel| Self::from_cel(cel, options))
-    }
-
-    #[cfg(not(feature = "expr-cel"))]
-    fn cel(lexed: &Lexed<'_>, _: &Options, lowered: RefusalError) -> Result<Self, RefusalError> {
-        Err(no_cel(lexed.text, lowered))
+    const fn from_cel(filter: Program) -> Self {
+        Self {
+            filter,
+            root: Node::Lit(Lit::Null),
+        }
     }
 
     fn lower(lexed: &Lexed<'_>, options: &Options) -> Result<Self, RefusalError> {
+        #[cfg(feature = "expr-cel")]
+        super::own::lowers(lexed, options)?;
         let ast = parse::parse_value(lexed)?;
         let mut lower = Lower::new(options, lexed.text.len(), MAX_FIELDS);
         let root = node(&mut lower, ast)?;
         Ok(Self {
             filter: Program::from_lower(lower),
             root,
-            #[cfg(feature = "expr-cel")]
-            cel: None,
         })
-    }
-
-    #[cfg(feature = "expr-cel")]
-    fn from_cel(cel: CelProgram, options: &Options) -> Self {
-        Self {
-            filter: Program::from_lower(Lower::new(options, 0, MAX_FIELDS)),
-            root: Node::Lit(Lit::Null),
-            cel: Some(Box::new(cel)),
-        }
     }
 
     /// Text cel runs whole, never lowered, so a test holds both engines to
     /// one answer.
     #[cfg(all(test, feature = "expr-cel"))]
     pub(super) fn compile_cel(text: &str, options: &Options) -> Result<Self, RefusalError> {
-        CelProgram::compile(&lex::lex(text), options).map(|cel| Self::from_cel(cel, options))
+        Program::compile_cel(text, options).map(Self::from_cel)
+    }
+
+    /// The functions of your own that the text calls, as
+    /// [`Program::custom_parts`] lists them.
+    #[must_use]
+    pub const fn custom_parts(&self) -> &[crate::sub::core::CustomPart] {
+        self.filter.custom_parts()
     }
 
     /// Which engine runs this expression.
     #[must_use]
     pub const fn engine(&self) -> Engine {
-        #[cfg(feature = "expr-cel")]
-        if self.cel.is_some() {
-            return Engine::Cel;
-        }
-        Engine::Lowered
+        self.filter.engine()
     }
 
     /// Each field path the expression reads, as [`Program::reads`] lists
     /// them.
     pub fn reads(&self) -> impl ExactSizeIterator<Item = &[String]> {
-        #[cfg(feature = "expr-cel")]
-        if let Some(cel) = &self.cel {
-            return cel.reads.reads();
-        }
         self.filter.reads()
     }
 
@@ -142,8 +122,9 @@ impl ValueProgram {
     ///
     /// # Errors
     ///
-    /// The [`EvalError`] of the first error the evaluation meets. A result
-    /// [`Value`] can't hold is one too: [`EvalError::OutOfRange`] for a NaN
+    /// The [`EvalError`] of the first error the evaluation meets, or of the
+    /// last operand that fails under a `&&` or `||` no other operand decides. A
+    /// result [`Value`] can't hold is one too: [`EvalError::OutOfRange`] for a NaN
     /// or an infinity inside a list or a map, [`EvalError::DuplicateKey`]
     /// for a map whose keys spell one JSON key twice, and
     /// [`EvalError::TypeMismatch`] for a type JSON doesn't have, such as
@@ -164,7 +145,7 @@ impl ValueProgram {
             return Err(EvalError::Malformed);
         }
         #[cfg(feature = "expr-cel")]
-        if let Some(cel) = &self.cel {
+        if let Some(cel) = &self.filter.cel {
             return cel.value(record);
         }
         let mut frame = [None; FRAME];
@@ -199,12 +180,12 @@ impl ValueProgram {
         stage: &mut Stage<'_, 'a, R>,
     ) -> Result<Value<'a>, EvalError> {
         let record = stage.record();
-        if self.filter.torn(record) {
-            return Err(EvalError::Malformed);
-        }
         let Some(mut stage) = self.filter.staged(stage) else {
             return self.eval_record(record);
         };
+        if self.filter.torn(record) {
+            return Err(EvalError::Malformed);
+        }
         let mut frame = [None; FRAME];
         self.filter.fill_staged(&mut stage, &mut frame);
         self.value(&self.root, &mut stage, &mut frame)
@@ -287,36 +268,39 @@ fn add<'a>(a: Value<'a>, b: Value<'a>) -> Result<Value<'a>, EvalError> {
         }
         (Value::Float(x), Value::Float(y)) => Ok(Value::Float(x + y)),
         (Value::Str(x), Value::Str(y)) => Ok(Value::Str(Cow::Owned(x.into_owned() + &y))),
-        (Value::List(x), Value::List(y)) => Ok(Value::List(Cow::Owned(concat_arrays(&x, &y)))),
+        (Value::List(x), Value::List(y)) => Ok(Value::List(Cow::Owned(concat_arrays(x, &y)))),
         _ => Err(EvalError::TypeMismatch),
     }
 }
 
-/// Two JSON arrays' text as one array.
-fn concat_arrays(a: &str, b: &str) -> String {
-    let inner = |s: &str| {
-        s.trim()
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
-    };
-    let (x, y) = (inner(a), inner(b));
-    match (x.is_empty(), y.is_empty()) {
-        (true, _) => format!("[{y}]"),
-        (_, true) => format!("[{x}]"),
-        _ => format!("[{x},{y}]"),
+/// Two JSON arrays' text as one array. A sum's running total grows in place, so
+/// each term is copied once.
+fn concat_arrays(a: Cow<'_, str>, b: &str) -> String {
+    let (x, y) = (items(&a), items(b));
+    if x.is_empty() || y.is_empty() {
+        return format!("[{x}{y}]");
     }
+    if a.len() != x.len() + 2 {
+        return format!("[{x},{y}]");
+    }
+    let mut sum = a.into_owned();
+    sum.pop();
+    sum.extend([",", y, "]"]);
+    sum
+}
+
+fn items(array: &str) -> &str {
+    let inner = array.trim().strip_prefix('[');
+    let inner = inner.and_then(|s| s.strip_suffix(']'));
+    inner.unwrap_or_default().trim()
 }
 
 impl fmt::Display for ValueProgram {
     /// One line: the tree, a filter as [`Program`] writes it, or `cel(...)`
     /// around the text the fallback runs.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        #[cfg(feature = "expr-cel")]
-        if let Some(cel) = &self.cel {
-            return write!(f, "{cel}");
+        if self.engine() == Engine::Cel {
+            return self.filter.fmt(f);
         }
         self.write_node(&self.root, f)
     }

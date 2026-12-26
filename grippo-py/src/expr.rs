@@ -18,10 +18,11 @@ use grippo::expr::{
     Program as RustProgram, ProgramSet as RustProgramSet, RefusalError as RustRefusal, Value,
     ValueProgram as RustValueProgram, names as rust_names,
 };
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::PyValueError;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{
-    PyAnyMethods, PyBool, PyBytes, PyBytesMethods, PyDict, PyDictMethods, PyFloat, PyList,
-    PyListMethods, PyMapping, PyModule, PyModuleMethods, PyString, PyTuple, PyTypeMethods,
+    PyAnyMethods, PyBool, PyDict, PyDictMethods, PyFloat, PyList, PyListMethods, PyModule,
+    PyModuleMethods, PyString, PyTuple,
 };
 use pyo3::{
     Bound, IntoPyObject, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods,
@@ -29,10 +30,11 @@ use pyo3::{
 };
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
+use crate::arguments::{text, wrong_type};
 use crate::errors::{Refusal, guarded};
-use crate::fields::readable;
 use crate::gil::{detached, detached_over};
-use crate::mapping::mapping_json;
+use crate::indices::Marks;
+use crate::mapping::{InPlace, Keys, in_place, is_mapping, mapping_json};
 
 /// Add `Program`, `ValueProgram`, `ProgramSet` and `Outcome` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -54,12 +56,14 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pyclass(frozen, module = "grippo")]
 struct Program {
     inner: RustProgram,
+    keys: Lookup,
 }
 
 /// A CEL expression that gives a value, lowered or run on cel.
 #[pyclass(frozen, module = "grippo")]
 struct ValueProgram {
     inner: RustValueProgram,
+    keys: Lookup,
 }
 
 /// Many CEL filters lowered together, each field they read found once a
@@ -67,8 +71,7 @@ struct ValueProgram {
 #[pyclass(frozen, module = "grippo")]
 struct ProgramSet {
     inner: RustProgramSet,
-    /// Compiled with `fallback`, so a filter may run on cel, whose work the record's length doesn't bound.
-    unbounded: bool,
+    keys: Lookup,
     /// Each refused filter's place in the texts, and its `Refusal`'s parts.
     refused: Vec<(usize, RefusalParts)>,
 }
@@ -146,6 +149,21 @@ pub(crate) fn options(
     options
 }
 
+/// The keys a program reads a `Mapping` by, made for the first one. `None` where it reads the
+/// whole record: it runs on cel, or was compiled with `whole_record`.
+struct Lookup(Option<PyOnceLock<Keys>>);
+
+impl Lookup {
+    fn new(engine: Engine, whole_record: bool) -> Self {
+        Self((engine == Engine::Lowered && !whole_record).then(PyOnceLock::new))
+    }
+
+    fn keys<'k>(&self, py: Python<'_>, reads: impl Iterator<Item = &'k [String]>) -> Option<&Keys> {
+        let held = self.0.as_ref()?;
+        Some(held.get_or_init(py, || Keys::of(py, reads)))
+    }
+}
+
 /// `f` with the GIL released: always when `unbounded`, as a run on cel is, else once `len`
 /// bytes repay it.
 fn released<T: Send>(
@@ -203,6 +221,11 @@ fn names(py: Python<'_>, text: &str) -> PyResult<Names> {
     guarded(|| {
         let found = detached(py, || rust_names(text))
             .map_err(|refusal| refusal_error(text, &refusal, None))?;
+        let spans = found.calls.iter().map(|call| &call.span);
+        let index = Marks::new(
+            text.as_bytes(),
+            spans.flat_map(|span| [span.start, span.end]),
+        );
         Ok(Names {
             fields: found.fields.iter().map(ToString::to_string).collect(),
             calls: found
@@ -211,7 +234,7 @@ fn names(py: Python<'_>, text: &str) -> PyResult<Names> {
                 .map(|call| Call {
                     name: call.name.to_owned(),
                     function: call.function.clone(),
-                    span: char_span(text, &call.span),
+                    span: index.span(&call.span),
                     method: call.method,
                 })
                 .collect(),
@@ -254,22 +277,33 @@ impl Program {
             )
             .with_whole_record(whole_record);
             detached(py, || RustProgram::compile_with(text, &options))
-                .map(|inner| Self { inner })
+                .map(|inner| Self {
+                    keys: Lookup::new(inner.engine(), whole_record),
+                    inner,
+                })
                 .map_err(|refusal| refusal_error(text, &refusal, None))
         })
     }
 
     /// The filter's `Outcome` on the record: JSON as `bytes` or `str`, or a
-    /// parsed `Mapping`, written as JSON the way `PathSet.read_mapping` reads
-    /// it.
+    /// parsed `Mapping`, whose named fields alone are looked up, as
+    /// `PathSet.read_mapping` looks them up.
     fn eval(&self, record: &Bound<'_, PyAny>) -> PyResult<Outcome> {
         guarded(|| {
-            let bytes = record_bytes(record)?;
+            let py = record.py();
             let unbounded = self.inner.engine() != Engine::Lowered;
-            Ok(released(record.py(), unbounded, bytes.len(), || {
-                self.inner.eval(&bytes)
-            })
-            .into())
+            let json = |bytes: &[u8]| {
+                Ok(released(py, unbounded, bytes.len(), || {
+                    self.inner.eval(bytes)
+                }))
+            };
+            let outcome = on_record(
+                record,
+                || self.keys.keys(py, self.inner.reads()),
+                json,
+                |mapping| Ok(self.inner.eval_record(mapping)),
+            )?;
+            Ok(outcome.into())
         })
     }
 
@@ -277,11 +311,19 @@ impl Program {
     /// error counts as false.
     fn matches(&self, record: &Bound<'_, PyAny>) -> PyResult<bool> {
         guarded(|| {
-            let bytes = record_bytes(record)?;
+            let py = record.py();
             let unbounded = self.inner.engine() != Engine::Lowered;
-            Ok(released(record.py(), unbounded, bytes.len(), || {
-                self.inner.matches(&bytes)
-            }))
+            let json = |bytes: &[u8]| {
+                Ok(released(py, unbounded, bytes.len(), || {
+                    self.inner.matches(bytes)
+                }))
+            };
+            on_record(
+                record,
+                || self.keys.keys(py, self.inner.reads()),
+                json,
+                |mapping| Ok(self.inner.matches_record(mapping)),
+            )
         })
     }
 
@@ -341,7 +383,10 @@ impl ValueProgram {
             )
             .with_whole_record(whole_record);
             detached(py, || RustValueProgram::compile_with(text, &options))
-                .map(|inner| Self { inner })
+                .map(|inner| Self {
+                    keys: Lookup::new(inner.engine(), whole_record),
+                    inner,
+                })
                 .map_err(|refusal| refusal_error(text, &refusal, None))
         })
     }
@@ -356,12 +401,19 @@ impl ValueProgram {
     fn eval<'py>(&self, record: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         guarded(|| {
             let py = record.py();
-            let bytes = record_bytes(record)?;
             let unbounded = self.inner.engine() != Engine::Lowered;
-            match released(py, unbounded, bytes.len(), || self.inner.eval(&bytes)) {
-                Ok(value) => to_python(py, value),
-                Err(kind) => Err(PyValueError::new_err(error_name(kind))),
-            }
+            let json = |bytes: &[u8]| {
+                evaluated(
+                    py,
+                    released(py, unbounded, bytes.len(), || self.inner.eval(bytes)),
+                )
+            };
+            on_record(
+                record,
+                || self.keys.keys(py, self.inner.reads()),
+                json,
+                |mapping| evaluated(py, self.inner.eval_record(mapping)),
+            )
         })
     }
 
@@ -379,6 +431,13 @@ impl ValueProgram {
 
     fn __repr__(&self) -> String {
         format!("ValueProgram(engine={})", engine_name(self.inner.engine()))
+    }
+}
+
+impl ProgramSet {
+    /// Whether a filter runs on cel, whose work the record's length doesn't bound.
+    fn unbounded(&self) -> bool {
+        self.inner.engine() != Engine::Lowered
     }
 }
 
@@ -424,8 +483,8 @@ impl ProgramSet {
                 .map(|(at, refusal)| (*at, refusal_parts(&texts[*at], refusal, Some(*at))))
                 .collect();
             Ok(Self {
+                keys: Lookup::new(inner.engine(), whole_record),
                 inner,
-                unbounded: fallback,
                 refused,
             })
         })
@@ -451,11 +510,23 @@ impl ProgramSet {
         record: &Bound<'py, PyAny>,
     ) -> PyResult<Vec<Option<Outcome>>> {
         guarded(|| {
-            let bytes = record_bytes(record)?;
-            let mut out = Vec::new();
-            released(py, self.unbounded, bytes.len(), || {
-                self.inner.outcomes(&bytes, &mut out);
-            });
+            let json = |bytes: &[u8]| {
+                let mut out = Vec::new();
+                released(py, self.unbounded(), bytes.len(), || {
+                    self.inner.outcomes(bytes, &mut out);
+                });
+                Ok(out)
+            };
+            let out = on_record(
+                record,
+                || self.keys.keys(py, self.inner.reads()),
+                json,
+                |mapping| {
+                    let mut out = Vec::new();
+                    self.inner.outcomes_record(mapping, &mut out);
+                    Ok(out)
+                },
+            )?;
             Ok(out.into_iter().map(|o| o.map(Outcome::from)).collect())
         })
     }
@@ -464,10 +535,17 @@ impl ProgramSet {
     /// A refused filter is never first.
     fn first(&self, record: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
         guarded(|| {
-            let bytes = record_bytes(record)?;
-            Ok(released(record.py(), self.unbounded, bytes.len(), || {
-                self.inner.first(&bytes)
-            }))
+            let json = |bytes: &[u8]| {
+                Ok(released(record.py(), self.unbounded(), bytes.len(), || {
+                    self.inner.first(bytes)
+                }))
+            };
+            on_record(
+                record,
+                || self.keys.keys(record.py(), self.inner.reads()),
+                json,
+                |mapping| Ok(self.inner.first_record(mapping)),
+            )
         })
     }
 
@@ -475,12 +553,23 @@ impl ProgramSet {
     /// `Program.eval` takes it. A refused filter is never listed.
     fn matching(&self, record: &Bound<'_, PyAny>) -> PyResult<Vec<usize>> {
         guarded(|| {
-            let bytes = record_bytes(record)?;
-            let mut out = Vec::new();
-            released(record.py(), self.unbounded, bytes.len(), || {
-                self.inner.matching(&bytes, &mut out);
-            });
-            Ok(out)
+            let json = |bytes: &[u8]| {
+                let mut out = Vec::new();
+                released(record.py(), self.unbounded(), bytes.len(), || {
+                    self.inner.matching(bytes, &mut out);
+                });
+                Ok(out)
+            };
+            on_record(
+                record,
+                || self.keys.keys(record.py(), self.inner.reads()),
+                json,
+                |mapping| {
+                    let mut out = Vec::new();
+                    self.inner.matching_record(mapping, &mut out);
+                    Ok(out)
+                },
+            )
         })
     }
 }
@@ -507,6 +596,17 @@ impl Outcome {
     }
 }
 
+/// An expression's value as Python has it, or `ValueError` with the name of its error.
+fn evaluated<'py>(
+    py: Python<'py>,
+    value: Result<Value<'_>, EvalError>,
+) -> PyResult<Bound<'py, PyAny>> {
+    match value {
+        Ok(value) => to_python(py, value),
+        Err(kind) => Err(PyValueError::new_err(error_name(kind))),
+    }
+}
+
 /// A value as Python has it: a uint past `i64` is still an `int`, a NaN or an
 /// infinity a `float`, and an array or object is read from its JSON text by
 /// [`PyJson`], the first of two equal keys kept. One nested past 128 levels,
@@ -520,9 +620,7 @@ fn to_python<'py>(py: Python<'py>, value: Value<'_>) -> PyResult<Bound<'py, PyAn
         Value::Bool(b) => PyBool::new(py, b).to_owned().into_any(),
         Value::Null => py.None().into_bound(py),
         Value::List(text) | Value::Map(text) => {
-            let mut json = serde_json::Deserializer::from_str(&text);
-            let value = PyJson(py).deserialize(&mut json);
-            value.and_then(|v| json.end().map(|()| v)).map_err(|e| {
+            json_value(py, serde_json::Deserializer::from_str(&text)).map_err(|e| {
                 PyValueError::new_err(format!(
                     "an array or object that isn't JSON or nests past 128 levels: {e}"
                 ))
@@ -534,6 +632,15 @@ fn to_python<'py>(py: Python<'py>, value: Value<'_>) -> PyResult<Bound<'py, PyAn
             )));
         }
     })
+}
+
+/// The one JSON value `json` holds, as [`PyJson`] reads it.
+pub fn json_value<'de, 'py>(
+    py: Python<'py>,
+    mut json: serde_json::Deserializer<impl serde_json::de::Read<'de>>,
+) -> serde_json::Result<Bound<'py, PyAny>> {
+    let value = PyJson(py).deserialize(&mut json)?;
+    json.end().map(|()| value)
 }
 
 /// JSON read into Python objects as grippo reads a record: the first of two
@@ -591,6 +698,8 @@ impl<'de, 'py> Visitor<'de> for PyJson<'py> {
         let dict = PyDict::new(self.0);
         while let Some(key) = map.next_key::<String>()? {
             let value = map.next_value_seed(PyJson(self.0))?;
+            // One key object, so it is hashed once.
+            let key = PyString::new(self.0, &key);
             if !dict.contains(&key).map_err(de::Error::custom)? {
                 dict.set_item(key, value).map_err(de::Error::custom)?;
             }
@@ -599,44 +708,31 @@ impl<'de, 'py> Visitor<'de> for PyJson<'py> {
     }
 }
 
-/// `bytes` as given and a `str` as UTF-8, `None` for any other type.
-fn text_record<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Option<Cow<'a, [u8]>>> {
-    if let Ok(bytes) = record.cast::<PyBytes>() {
-        return Ok(Some(Cow::Borrowed(bytes.as_bytes())));
-    }
-    if let Ok(text) = record.cast::<PyString>() {
-        return Ok(Some(match readable(text)? {
-            Cow::Borrowed(s) => Cow::Borrowed(s.as_bytes()),
-            Cow::Owned(s) => Cow::Owned(s.into_bytes()),
-        }));
-    }
-    Ok(None)
-}
-
-/// The `TypeError` for a record of a type that isn't one of `accepts`.
-fn wrong_record(record: &Bound<'_, PyAny>, accepts: &str) -> PyErr {
-    let name = record
-        .get_type()
-        .name()
-        .map_or_else(|_| "?".to_owned(), |name| name.to_string());
-    PyTypeError::new_err(format!("a record is {accepts}, not {name}"))
-}
-
 /// The record's bytes: `bytes` as given, a `str` as UTF-8.
 pub fn json_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
-    text_record(record)?.ok_or_else(|| wrong_record(record, "bytes or str"))
+    text(record)?.ok_or_else(|| wrong_type(record, "a record is bytes or str"))
 }
 
-/// The record's bytes as [`json_bytes`] reads them, or a `Mapping` written as
-/// JSON by [`mapping_json`].
-fn record_bytes<'a>(record: &'a Bound<'_, PyAny>) -> PyResult<Cow<'a, [u8]>> {
-    if let Some(bytes) = text_record(record)? {
-        return Ok(bytes);
+/// What `json` gives on a record's bytes as [`json_bytes`] reads them, or `mapping` on a
+/// `Mapping` read by `keys`. With no `keys`, `json` gets it as [`mapping_json`] writes it.
+fn on_record<'k, 'py, T>(
+    record: &Bound<'py, PyAny>,
+    keys: impl FnOnce() -> Option<&'k Keys>,
+    json: impl FnOnce(&[u8]) -> PyResult<T>,
+    mapping: impl FnOnce(InPlace<'_, 'py>) -> PyResult<T>,
+) -> PyResult<T> {
+    if !record.is_exact_instance_of::<PyDict>() {
+        if let Some(bytes) = text(record)? {
+            return json(&bytes);
+        }
+        if !is_mapping(record) {
+            return Err(wrong_type(record, "a record is bytes or str, or a Mapping"));
+        }
     }
-    if record.cast::<PyMapping>().is_ok() {
-        return mapping_json(record);
+    match keys() {
+        Some(keys) => in_place(record, keys, mapping),
+        None => json(&mapping_json(record)?),
     }
-    Err(wrong_record(record, "bytes or str, or a Mapping"))
 }
 
 /// Each error a filter can give, by the name Python sees, in the order the docs list them.
@@ -662,32 +758,9 @@ fn error_name(kind: EvalError) -> &'static str {
         .map_or("other", |&(_, name)| name)
 }
 
-/// Which way a byte offset inside a character moves to reach its edge.
-#[derive(Clone, Copy)]
-enum Round {
-    Down,
-    Up,
-}
-
 /// The `str` indices of a byte range of `text`, widened to character edges.
 fn char_span(text: &str, bytes: &std::ops::Range<usize>) -> (usize, usize) {
-    (
-        char_index(text, bytes.start, Round::Down),
-        char_index(text, bytes.end, Round::Up),
-    )
-}
-
-/// The `str` index of byte `byte` of `text`, moved to a character's edge
-/// when it falls inside one.
-fn char_index(text: &str, byte: usize, round: Round) -> usize {
-    let mut at = byte.min(text.len());
-    while !text.is_char_boundary(at) {
-        match round {
-            Round::Down => at -= 1,
-            Round::Up => at += 1,
-        }
-    }
-    text[..at].chars().count()
+    Marks::new(text.as_bytes(), [bytes.start, bytes.end]).span(bytes)
 }
 
 // Python allocates objects 16-byte aligned, so a pyclass can't need more.

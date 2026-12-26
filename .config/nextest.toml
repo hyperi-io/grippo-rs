@@ -5,7 +5,17 @@
 # License:   Apache-2.0
 # Copyright: (c) 2026 HYPERI PTY LIMITED
 
-# The linearity test counts instructions or skips the count, and only its output says which.
+# The linearity tests count instructions or skip the count, and only their output says which.
 [[profile.default.overrides]]
-filter = "test(a_long_line_is_masked_in_linear_time)"
+filter = "test(a_long_line_is_masked_in_linear_time) | test(held_json_scrubs_in_linear_time)"
 success-output = "immediate"
+
+# The stock fields are held to their copies on two threads.
+[[profile.default.overrides]]
+filter = "test(a_copy_of_a_stock_field_gives_the_stock_answer)"
+threads-required = 2
+
+# The built-in fields are checked against their regexes on four threads.
+[[profile.default.overrides]]
+filter = "test(every_built_in_field_passes)"
+threads-required = 4

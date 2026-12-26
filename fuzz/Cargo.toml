@@ -17,10 +17,11 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-grippo = { path = "../crates/grippo", features = ["full", "scrub", "xml", "framing", "expr", "json", "record", "charset"] }
+grippo = { path = "../crates/grippo", features = ["full", "scrub", "xml", "framing", "expr", "json", "record", "charset", "regex"] }
 base64 = ">=0.23.1, <0.24"
 fancy-regex = { version = ">=0.21.0, <0.22", default-features = false, features = ["std", "unicode", "perf"] }
 libfuzzer-sys = ">=0.4.13, <0.5"
+regex = ">=1.13.2, <2"
 serde_json = ">=1.0.157, <2"
 
 [[bin]]
@@ -68,6 +69,13 @@ bench = false
 [[bin]]
 name = "reads"
 path = "fuzz_targets/reads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "strmatch"
+path = "fuzz_targets/strmatch.rs"
 test = false
 doc = false
 bench = false

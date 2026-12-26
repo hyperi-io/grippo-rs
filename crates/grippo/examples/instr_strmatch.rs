@@ -11,7 +11,7 @@
 //! crate's, under Java's `$` where the arm reads it that way.
 //!
 //! - `split`, `find-iter`: the `[ =]` byte set on a 94 B log line, counted.
-//! - `split-long`, `find-iter-long`: the same on the longest line of a real
+//! - `split-long`, `find-iter-long`: the same on the longest line of a made-up
 //!   key=value firewall log.
 //! - `is-match`: a Regex-tier pattern on a hit.
 //! - `find-ci-secret`, `find-ci-password`: `(?i)` keywords on a real sshd
@@ -53,7 +53,11 @@
 //!   with no prefilter, whole and a line at a time, each checked in setup to
 //!   find grippo's spans.
 //!
-//! Every arm of ours searches 2 MiB in setup, past the last rung at which a
+//! - `find-iter-set-16-stream`: 16 words an alert list holds (`error`, `denied`, `timeout`)
+//!   over the corpus's syslog lines in turn, a line an iteration, with `-regex`, `-ac` and
+//!   `-ac-lf`. Nothing is searched before the count but the check of every line's spans.
+//!
+//! Every arm of ours but `-stream` searches 2 MiB in setup, past the last rung at which a
 //! literal set's Teddy replans, so its row reads the steady state.
 //! - `find-iter-set-17-miss-nginx` to `-64-miss-fwline`: the firewall words on
 //!   the head of a real nginx access log and on the firewall line.
@@ -96,6 +100,8 @@
 //!   the firewall line.
 //! - `next-past-end`: a literal matched once at the start of a real 21 KB
 //!   sshd log, then `next` called on past its last match.
+//! - `build-word-80`, `-word-20`, `-slug-16`, and `is-match-` of each: a check of a whole field, over
+//!   the words of the sshd lines and over words with accents.
 //! - `is-match-dotted-quad-lines`, `find-dotted-quad-lines`: a dotted-quad pattern over the
 //!   first 1,000 lines of a real web access log, counting the lines it matches.
 //! - `is-match-short`: the `is-match` pattern on a field of the line shorter
@@ -180,7 +186,7 @@ const SET_17: &str = "error|exception|denied|refused|timeout|invalid|closed|rese
 
 const REGEX: &str = r"user=\w+ action=(login|logout)";
 
-/// The longest line of a real key=value firewall log.
+/// The longest line of a made-up key=value firewall log.
 fn long_line() -> &'static [u8] {
     let log = corpus::file_bytes("logtriage", "samples/fortigate/benign/fortigate_normal.log");
     let line = corpus::lines(&log)
@@ -672,6 +678,52 @@ fn theirs_ac_lines(
     })
 }
 
+/// The words of `find-iter-set-16-stream`.
+const ALERT: &str = "error|failed|failure|denied|refused|invalid|timeout|warning|accepted|closed|\
+                     connection|session|authentication|disconnected|reset|unable";
+
+/// The corpus's syslog lines.
+fn syslog_lines() -> &'static [Vec<u8>] {
+    let mut out = Vec::new();
+    corpus::for_each_record("syslog", |r| out.push(r.bytes.to_vec()));
+    assert!(!out.is_empty(), "no syslog line to run");
+    Vec::leak(out)
+}
+
+/// The `find-iter-set-16-stream` arms.
+fn push_stream_arms(arms: &mut Vec<Arm>) {
+    const NAME: &str = "find-iter-set-16-stream";
+    let words = || ALERT.split('|').map(str::to_owned).collect::<Vec<_>>();
+    arms.push(Arm::new(NAME, || -> Iteration {
+        let lines = syslog_lines();
+        let re = regex::bytes::Regex::new(ALERT).unwrap();
+        let check = StrMatcher::new(ALERT).unwrap();
+        let mut hits = 0;
+        for line in lines {
+            let found = spans(&check, line);
+            assert_eq!(found, regex_spans(&re, line));
+            hits += usize::from(!found.is_empty());
+        }
+        eprintln!("{NAME}: {hits} of {} lines hit", lines.len());
+        let m = StrMatcher::new(ALERT).unwrap();
+        Box::new(move |i| m.find_iter(&lines[i % lines.len()]).count() as u64)
+    }));
+    arms.push(Arm::new(format!("{NAME}-regex"), || -> Iteration {
+        let lines = syslog_lines();
+        let re = regex::bytes::Regex::new(ALERT).unwrap();
+        Box::new(move |i| re.find_iter(&lines[i % lines.len()]).count() as u64)
+    }));
+    for (tag, kind) in AC_KINDS {
+        arms.push(Arm::new(format!("{NAME}-{tag}"), move || -> Iteration {
+            let lines = syslog_lines();
+            let ac = ac_of(&words(), kind);
+            let hays: Vec<&[u8]> = lines.iter().map(Vec::as_slice).collect();
+            same_as_ours(&ac, &words(), &hays);
+            Box::new(move |i| ac.find_iter(&lines[i % lines.len()]).count() as u64)
+        }));
+    }
+}
+
 /// [`theirs_rewritten`] stepping on from where each match ends, the
 /// terminator in group 1 left out, as the dialect's `find_iter` does.
 fn theirs_rewritten_stepped(
@@ -814,8 +866,9 @@ fn long_line_crlf() -> &'static [u8] {
     Vec::leak(line)
 }
 
-/// A key, `=` and a value up to the next space: a Regex-tier pattern that
-/// matches many times on a key=value line.
+/// A key, `=` and a value up to the next space, which matches many times on a
+/// key=value line. The `regex-tier` arms on it ran on the regex engine before
+/// chains did.
 const KEY_VALUE: &str = r"(\w+)=(\S+)";
 
 /// A dotted quad, a pattern meta searches by its inner `.`.
@@ -861,6 +914,139 @@ fn push_dotted_quad_arms(arms: &mut Vec<Arm>) {
                 }
             },
         ));
+    }
+}
+
+/// The first 1,000 lines of a real sshd log.
+fn sshd_lines() -> &'static [&'static [u8]] {
+    static LINES: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        corpus::lines(sshd_file())
+            .map(|(_, l)| l)
+            .take(1000)
+            .collect()
+    })
+}
+
+/// Each line through one call, summing what it found: a pattern loose at its ends in `is_match`,
+/// and the text between two markers in `find` and `captures`.
+fn push_gap_arms(arms: &mut Vec<Arm>) {
+    type Lines = fn() -> &'static [&'static [u8]];
+    let lines: [(&str, Lines); 2] = [("access", access_lines), ("sshd", sshd_lines)];
+    for (name, of, pattern, op) in [
+        ("loose-hit", 1, ".*password.*", Op::IsMatch),
+        ("loose-miss", 1, ".*segfault.*", Op::IsMatch),
+        ("loose-hit", 0, ".*GET.*", Op::IsMatch),
+        ("loose-either", 1, ".*(password|segfault).*", Op::IsMatch),
+        ("after-class", 0, r"\d+/.*?GET", Op::Find),
+        ("quoted-lazy", 0, "\"(.*?)\"", Op::Captures),
+        ("quoted-lazy", 0, "\"(.*?)\"", Op::Find),
+        ("quoted-greedy", 0, "\"(.*)\"", Op::Captures),
+        ("bracket-lazy", 0, r"\[(.*?)\]", Op::Captures),
+        ("two-lazy", 0, "\\[(.*?)\\] \"(.+?)\"", Op::Captures),
+        ("text-lazy", 1, "for (.*?) from", Op::Captures),
+        ("words", 1, "Failed.*port", Op::IsMatch),
+        ("words", 1, "Failed.*port", Op::Find),
+    ] {
+        let (hay, lines) = lines[of];
+        let call = match op {
+            Op::IsMatch => "is-match",
+            Op::Captures => "captures",
+            _ => "find",
+        };
+        let name = format!("gap-{call}-{name}-{hay}");
+        let ours = move || -> Iteration {
+            let m = StrMatcher::new(pattern).unwrap();
+            let lines = lines();
+            for line in lines {
+                for op in [Op::IsMatch, Op::Find, Op::Captures] {
+                    same_answer(pattern, line, op);
+                }
+            }
+            let mut caps = m.create_captures();
+            Box::new(move |_| match op {
+                Op::IsMatch => lines.iter().filter(|l| m.is_match(l)).count() as u64,
+                Op::Captures => lines
+                    .iter()
+                    .filter_map(|l| m.captures_into(l, &mut caps).then(|| caps.get(1)).flatten())
+                    .map(|g| g.end as u64)
+                    .sum(),
+                _ => lines
+                    .iter()
+                    .filter_map(|l| m.find(l))
+                    .map(|f| f.end as u64)
+                    .sum(),
+            })
+        };
+        let theirs = move || -> Iteration {
+            let re = regex::bytes::Regex::new(pattern).unwrap();
+            let lines = lines();
+            let mut locs = re.capture_locations();
+            Box::new(move |_| match op {
+                Op::IsMatch => lines.iter().filter(|l| re.is_match(l)).count() as u64,
+                Op::Captures => lines
+                    .iter()
+                    .filter_map(|l| re.captures_read(&mut locs, l).and_then(|_| locs.get(1)))
+                    .map(|(_, end)| end as u64)
+                    .sum(),
+                _ => lines
+                    .iter()
+                    .filter_map(|l| re.find(l))
+                    .map(|f| f.end() as u64)
+                    .sum(),
+            })
+        };
+        arms.push(Arm::new(name.clone(), move || {
+            assert_eq!(ours()(0), theirs()(0), "{pattern}");
+            ours()
+        }));
+        arms.push(Arm::new(format!("{name}-regex"), theirs));
+    }
+}
+
+/// A check of a whole field: its compile, and `is_match` over each word of the sshd lines and over
+/// words with letters of two bytes.
+fn push_check_arms(arms: &mut Vec<Arm>) {
+    const ACCENTED: &str =
+        "pr\u{e9}nom gr\u{f6}\u{df}e \u{17c}\u{f3}\u{142}ty na\u{ef}ve h\u{f4}te-2 \u{fc}ber";
+    for (name, pattern) in [
+        ("word-80", r"^[\w-]{1,80}$"),
+        ("word-20", r"^\w{3,20}$"),
+        ("slug-16", "^[a-z0-9_-]{3,16}$"),
+    ] {
+        arms.push(Arm::new(format!("build-{name}"), move || -> Iteration {
+            Box::new(move |_| {
+                StrMatcher::new(std::hint::black_box(pattern))
+                    .unwrap()
+                    .group_len() as u64
+            })
+        }));
+        arms.push(Arm::new(format!("build-{name}-regex"), move || {
+            let new = move || regex::bytes::Regex::new(std::hint::black_box(pattern)).unwrap();
+            Box::new(move |_| new().captures_len() as u64)
+        }));
+        for hay in ["sshd", "accented"] {
+            let words = move || -> Vec<&'static [u8]> {
+                let split = |l: &'static [u8]| l.split(|b| *b == b' ');
+                match hay {
+                    "sshd" => sshd_lines().iter().copied().flat_map(split).collect(),
+                    _ => split(ACCENTED.as_bytes()).collect(),
+                }
+            };
+            arms.push(Arm::new(format!("is-match-{name}-{hay}"), move || {
+                let (m, words) = (StrMatcher::new(pattern).unwrap(), words());
+                let re = regex::bytes::Regex::new(pattern).unwrap();
+                assert!(words.iter().all(|w| m.is_match(w) == re.is_match(w)));
+                Box::new(move |_| words.iter().filter(|w| m.is_match(w)).count() as u64)
+            }));
+            arms.push(Arm::new(
+                format!("is-match-{name}-{hay}-regex"),
+                move || {
+                    let (re, words) = (regex::bytes::Regex::new(pattern).unwrap(), words());
+                    Box::new(move |_| words.iter().filter(|w| re.is_match(w)).count() as u64)
+                },
+            ));
+        }
     }
 }
 
@@ -1003,6 +1189,7 @@ fn push_set_arms(arms: &mut Vec<Arm>) {
         }
     }
     push_line_arms(arms);
+    push_stream_arms(arms);
     push_walk_arms(arms);
     push_for_arms(arms);
     push_planner_arms(arms);
@@ -1284,7 +1471,7 @@ fn regex_tier_set() -> &'static str {
 /// Asserts the patterns the arms read as Regex tier are. A `-first` arm skips it, because
 /// it builds a matcher ahead of the count.
 fn check_tiers() {
-    for pattern in [REGEX, KEY_VALUE, regex_tier_set()] {
+    for pattern in [REGEX, regex_tier_set(), KEY_VALUE] {
         let tier = StrMatcher::new(pattern).unwrap().tier();
         assert_eq!(tier, Tier::Regex, "{pattern}");
     }
@@ -2000,6 +2187,8 @@ fn arms(mode: Option<&str>) -> Vec<Arm> {
     }
     push_set_arms(&mut arms);
     push_dotted_quad_arms(&mut arms);
+    push_gap_arms(&mut arms);
+    push_check_arms(&mut arms);
     line_end_arms(&mut arms);
     arms.push(Arm::new("x-floor", || -> Iteration {
         let hay = short();

@@ -5,8 +5,8 @@ Drop-in grok and regex, plus CEL and scrubbing, on optimised tuned typed primiti
 <!-- BADGES:START -->
 [![Build Status](https://github.com/hyperi-io/grippo-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/hyperi-io/grippo-rs/actions)
 [![Crates.io](https://img.shields.io/crates/v/grippo?logo=rust)](https://crates.io/crates/grippo)
+[![Licence](https://img.shields.io/github/license/hyperi-io/grippo-rs)](https://github.com/hyperi-io/grippo-rs/blob/main/LICENSE)
 [![Rust Version](https://img.shields.io/crates/msrv/grippo?logo=rust)](https://github.com/hyperi-io/grippo-rs/blob/main/Cargo.toml)
-[![License](https://img.shields.io/badge/license-Apache--2.0-green)](https://www.apache.org/licenses/LICENSE-2.0)
 <!-- BADGES:END -->
 
 grippo parses, filters and scrubs logs and events.
@@ -31,13 +31,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## How fast
 
-| Job | grippo uses |
+| Job | grippo runs |
 | --- | --- |
-| Grok patterns | about 3x less CPU than regex, over 20x vs the grok crate |
-| Regex and word lists | about 2x less CPU than regex and aho-corasick |
-| Timestamps | 2x to 3.5x less CPU than jiff and chrono |
-| Log formats and streams | up to 14x less CPU than csv and serde_json |
-| CEL filters | about 7.5x less CPU than the cel crate's interpreter |
+| Grok patterns | Up to 16x faster on 10x less CPU than regex, and up to 8x faster on 5x less CPU than the grok crate |
+| Timestamps | Up to 5x faster on 5x less CPU than jiff, and up to 7x faster on 5x less CPU than chrono |
+| Log formats and streams | Up to 14x faster on 17x less CPU than serde_json, and up to 7x faster on 7x less CPU than sonic-rs |
+| CEL filters | Up to 4x faster on 3x less CPU than the cel crate's interpreter |
 
 See [the full benchmarks and how we ran them](https://github.com/hyperi-io/grippo-rs/blob/main/docs/performance.md).
 
@@ -76,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 [CEL](https://cel.dev) is an expression language for filters you keep in config, not code: `action == "denied" && port < 1024`.
 
-`expr` runs [CEL filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/expr.md) on your records. The grippo implementation gives the same results as the cel crate. Up to 24x faster on 17x less CPU than the cel crate.
+`expr` runs [CEL filters](https://github.com/hyperi-io/grippo-rs/blob/main/docs/expr.md) on your records. The grippo implementation gives the same results as the cel crate. Up to 4x faster on 3x less CPU than the cel crate's interpreter.
 
 ```rust
 use grippo::expr::{Outcome, Program};

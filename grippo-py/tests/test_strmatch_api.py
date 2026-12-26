@@ -13,6 +13,7 @@ the bad arguments.
 """
 
 import re
+from collections.abc import Callable
 
 import pytest
 from _regex_lines import corpus_lines
@@ -28,6 +29,7 @@ from grippo import (
 )
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from test_re import instructions
 
 PATTERNS = [
     r"\d+",
@@ -150,6 +152,10 @@ def test_sub_reads_its_template_in_the_syntax_asked(
     assert matcher.sub(template, "ab cd", syntax=syntax) == want
 
 
+def test_an_octal_escape_in_a_bytes_template_is_one_byte() -> None:
+    assert StrMatcher("x").sub(rb"\200", b"x") == re.sub(b"x", rb"\200", b"x")
+
+
 def test_sub_takes_a_callable_and_counts() -> None:
     matcher = StrMatcher(r"\d+", dialect="python")
     seen: list[str] = []
@@ -171,6 +177,7 @@ def test_sub_takes_a_callable_and_counts() -> None:
         (lambda m: m.sub(b"x", "text"), TypeError),
         (lambda m: m.sub("x", b"text"), TypeError),
         (lambda m: m.sub(1, "text"), TypeError),
+        (lambda m: m.sub("b", 123), TypeError),
         (lambda m: m.sub(r"\9", "text"), ValueError),
         (lambda m: m.sub("x", "text", syntax="perl"), ValueError),
         (lambda m: m.search(3), TypeError),
@@ -194,7 +201,7 @@ def test_a_bad_argument_raises(call: object, error: type[Exception]) -> None:
     ],
 )
 def test_a_bad_option_is_a_value_error(options: dict[str, object]) -> None:
-    pattern = r"(?<=a)b" if options == {"backtracking": False} else r"\d+x\d+"
+    pattern = r"(?<=a)b" if options == {"backtracking": False} else r"\bx\d+"
     with pytest.raises(ValueError, match="."):
         StrMatcher(pattern, **options)  # type: ignore[arg-type]
 
@@ -228,6 +235,10 @@ def test_the_tier_and_its_properties() -> None:
 def test_a_catastrophic_pattern_raises_the_limit_error() -> None:
     matcher = StrMatcher(r"^(a+)+\1b", backtracking=True)
     assert matcher.tier == "Backtracking"
+    for text in ("a" * 60 + "c", b"a" * 60 + b"c"):
+        for call in (matcher.is_match, matcher.search, matcher.findall):
+            with pytest.raises(BacktrackLimitError):
+                call(text)
     with pytest.raises(BacktrackLimitError) as caught:
         matcher.search("a" * 60 + "c")
     assert isinstance(caught.value, GrippoError)
@@ -268,6 +279,53 @@ def test_a_matcher_set_agrees_with_its_matchers_over_the_corpus() -> None:
     text = "pé password 12-34"
     assert both.find(text) == (3, 11, 1)
     assert both.findall(text.encode())[-1] == (13, 18, 2)
+
+
+def test_the_patterns_of_a_set_keep_its_order() -> None:
+    patterns = {f"p{i:04}" for i in range(1_000)}
+    for gone in list(patterns)[20:]:
+        patterns.discard(gone)
+    both = StrMatcherSet(patterns)
+    assert [both.findall(p)[0][2] for p in patterns] == list(range(20))
+
+
+@pytest.mark.parametrize(
+    ("patterns", "text", "want"),
+    [
+        ([r"(?-u:\xC3)"], "éa", []),
+        ([r"(?-u:\xC3)"], "é", []),
+        ([r"\B"], "é", []),
+        # The one that splits `é` hides neither the one that takes it nor the one after.
+        ([r"(?-u:\xC3)", "é"], "éa", [(0, 1, 1)]),
+        ([r"(?-u:\xA9)a", "a"], "éa", [(1, 2, 1)]),
+        ([r"(?-u:\xA9)a", "aa"], "éaaaa", [(1, 3, 1), (3, 5, 1)]),
+        ([r"(?-u:\xA9)[a-z]", "[a-z]", "b"], "éab", [(1, 2, 1), (2, 3, 1), (2, 3, 2)]),
+        # A split character leaves the rest of the text read by the set's one rule.
+        ([r"(?-u:\xA9)", "ab", "b"], "ab é", [(0, 2, 1)]),
+        ([r"(?-u:\xA9)", "a", "ab"], "é ab", [(2, 4, 2)]),
+    ],
+)
+def test_a_match_of_part_of_a_character_is_none_of_a_str(
+    patterns: list[str], text: str, want: list[tuple[int, int, int]]
+) -> None:
+    both = StrMatcherSet(patterns)
+    assert both.findall(text) == want
+    assert both.find(text) == (want[0] if want else None)
+    assert both.is_match(text) is bool(want)
+    alone = StrMatcher(patterns[0])
+    assert (alone.search(text), alone.is_match(text)) == (None, False)
+    assert (alone.match(text), alone.fullmatch(text)) == (None, None)
+    if patterns[0] != r"\B":
+        assert alone.is_match(text.encode())
+        assert both.is_match(text.encode())
+
+
+def test_is_match_takes_no_str_subclass_s_length() -> None:
+    class Long(str):
+        def __len__(self) -> int:
+            return len(self.encode())
+
+    assert not StrMatcherSet([r"(?-u:\xC3)"]).is_match(Long("é"))
 
 
 def test_a_matcher_set_refuses_a_bad_argument() -> None:
@@ -408,9 +466,10 @@ def test_subn_counts_what_the_one_pass_replaced(
         ("(?#a)(?#b)(?x) a b # c\n", "ab"),
         ("(?i)(?#note)abc", "xABC"),
         ("(?#note)abc", "abc"),
+        ("[(?x)]", "x"),
     ],
 )
-def test_a_comment_ahead_of_the_flags_stays_in_front(pattern: str, text: str) -> None:
+def test_flags_and_comments_are_read_where_they_stand(pattern: str, text: str) -> None:
     ours = StrMatcher(pattern, dialect="python")
     theirs = re.compile(pattern)
     assert view(ours.match(text)) == view(theirs.match(text))
@@ -460,3 +519,20 @@ def test_an_explicit_flag_wins_over_the_dialects() -> None:
     assert count() == 5
     assert count(java_empty_matches=True) == 5
     assert count(java_empty_matches=False) == 4
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda m, text: m.split(text, maxsplit=1),
+        lambda m, text: m.sub(lambda _: b"-", text, count=1),
+    ],
+)
+def test_a_limit_stops_the_search_of_bytes(
+    read: Callable[[StrMatcher, bytes], object],
+) -> None:
+    matcher = StrMatcher(r"(\w+)@")
+    text = b"a@" * 100_000
+    assert read(matcher, text) in ([b"", b"a", text[2:]], b"-" + text[2:])
+    # One match and a copy of the rest: reading every match costs a hundred times this.
+    assert instructions(read, matcher, text) < 2_000_000

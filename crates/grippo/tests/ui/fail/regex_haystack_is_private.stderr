@@ -1,0 +1,7 @@
+error[E0432]: unresolved import `grippo::regex::generic::Haystack`
+ --> tests/ui/fail/regex_haystack_is_private.rs:1:5
+  |
+1 | use grippo::regex::generic::Haystack;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^--------
+  |                             |
+  |                             no `Haystack` in `sub::strmatch::strmatch::drop_in::generic`

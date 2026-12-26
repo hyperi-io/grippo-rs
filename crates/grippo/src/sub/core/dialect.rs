@@ -37,7 +37,9 @@ pub enum Dialect {
     /// NEL, LS and PS), `\d`, `\w` and `\s` are ASCII while `\b` and the POSIX
     /// brackets such as `[[:alpha:]]` are Unicode, `\x{41 42}` and `\o{101 102}`
     /// are `A` then `B`, `(?x)` leaves a space or `#` in a class as the
-    /// character, and a final `$` allows one line terminator.
+    /// character, and a final `$` allows one line terminator. `x*+`, `x++` and
+    /// `x?+` are possessive, held to [`Dialect::Pcre`]'s rule, and `x{1,2}+`
+    /// repeats the counted `x`.
     /// `GrokBuilder::ascii_classes(false)` reads `\d`, `\w` and `\s` as
     /// Oniguruma's default syntax does, in VRL and the `grok` crate. grok reads
     /// it, and strmatch doesn't yet.
@@ -60,10 +62,29 @@ pub enum Dialect {
     /// unless it opens `[:name:]`. A branch-reset group `(?|` is a plain
     /// group, since fields go by name. A possessive repeat of one class, such
     /// as `[^"]*+`, builds where what follows can never use a character it
-    /// gave back, which makes it the greedy repeat. Library definitions stay
-    /// as written. strmatch reads PCRE2 strictly, as pcre2test reads it in
+    /// gave back, which makes it the greedy repeat. Definitions stay as
+    /// written in Rust's syntax. strmatch reads PCRE2 strictly, as pcre2test reads it in
     /// UTF mode: ASCII `\d`, `\w`, `\s` and `\b`, `$` before a final `\n`, an
     /// empty match that may follow a match, and PCRE2's own syntax, or a
     /// refusal by name.
     Pcre,
+}
+
+/// How long the name is in the POSIX `[:name:]`, `[.name.]` or `[=name=]` that
+/// `text` starts with. As `check_posix_syntax` in PCRE2's `src/pcre2_compile.c`
+/// does, it looks no further than a `]` or the next `[` and mark.
+pub(crate) fn posix_end(text: &str) -> Option<usize> {
+    let [b'[', mark @ (b':' | b'.' | b'='), name @ ..] = text.as_bytes() else {
+        return None;
+    };
+    let mut i = 0;
+    loop {
+        i += match name.get(i..i + 2)? {
+            [a, b']'] if a == mark => return Some(i),
+            [b'[', b] if b == mark => return None,
+            [b']', _] => return None,
+            br"\\" | br"\]" => 2,
+            _ => 1,
+        };
+    }
 }

@@ -6,10 +6,11 @@
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-use aho_corasick::AhoCorasick;
+use aho_corasick::{AhoCorasick, AhoCorasickKind};
 use proptest::prelude::*;
 
 use super::*;
+use crate::sub::strmatch::strmatch::scan::dfa_estimate;
 
 /// `|` count after a `CEF:` or `LEEF:` opener, which a real header has 7 or 5 of.
 fn header_pipes(span: &[u8], at: usize) -> bool {
@@ -283,8 +284,15 @@ fn every_hit_reports_each_firing_hit_with_its_span() {
         .every_hit(true)
         .build()
         .unwrap();
+    let two_even = Signature::builder()
+        .any_of(["%"])
+        .verify(even_at)
+        .verify_cap(Some(2))
+        .every_hit(true)
+        .build()
+        .unwrap();
     // (signature, spans, (span, at) of each hit reported)
-    let cases: [HitCase<'_>; 9] = [
+    let cases: [HitCase<'_>; 10] = [
         (
             &opener,
             &[b"x CEF:0| LEEF:1| CEF:"],
@@ -299,6 +307,8 @@ fn every_hit_reports_each_firing_hit_with_its_span() {
         (&first_only, &[b"x CEF:0| LEEF:1|"], &[(0, 2)]),
         // Past the cap, each later hit fires unasked.
         (&two, &[b"%%%%"], &[(0, 2), (0, 3)]),
+        // The cap counts refusals, so accepted hits leave the rest to be asked.
+        (&two_even, &[b"%%%%"], &[(0, 0), (0, 2)]),
     ];
     let table = table();
     for (sig, spans, want) in cases {
@@ -672,11 +682,11 @@ fn the_trigger_offset_is_the_first_hit_to_end_alone_and_in_a_set() {
 #[test]
 fn a_dfa_is_sized_before_it_is_built() {
     let (abc, folded): (&[&[u8]], &[&[u8]]) = (&[b"abc"], &[b"abc", b"ABC"]);
-    // Four states and four classes, a transition of four bytes each.
-    assert_eq!(dfa_estimate(abc, false), 4 * 4 * 4);
-    assert_eq!(dfa_estimate(folded, false), 7 * 7 * 4);
+    // Four states, and five byte classes in a row of eight 4-byte ids.
+    assert_eq!(dfa_estimate(abc, false), 4 * 8 * 4);
+    assert_eq!(dfa_estimate(folded, false), 7 * 16 * 4);
     // Folded, the two are one path in the trie.
-    assert_eq!(dfa_estimate(folded, true), 4 * 4 * 4);
+    assert_eq!(dfa_estimate(folded, true), 4 * 16 * 4);
     let long: Vec<Vec<u8>> = (0..3_u8)
         .map(|k| {
             (0..4_000_u32)
@@ -694,8 +704,8 @@ fn a_dfa_is_sized_before_it_is_built() {
             .is_some_and(|scan| scan.automaton_kind() != Some(AhoCorasickKind::DFA))
     );
     assert!(set.best(&long[1], &mut set.scratch()).is_some());
-    // Past DFA_LITERALS short literals, only a prefilter cap over DFA_BYTES buys a DFA.
-    let many: Vec<Signature> = (0..=DFA_LITERALS)
+    // Many short literals take one, and a smaller limit doesn't.
+    let many: Vec<Signature> = (0..=1_024)
         .map(|i| {
             Signature::builder()
                 .any_of([format!("<{i}>")])
@@ -707,20 +717,12 @@ fn a_dfa_is_sized_before_it_is_built() {
         let scan = set.automata[k].as_ref()?;
         scan.automaton_kind()
     };
-    assert_ne!(
-        kind(&SignatureSet::new(&many).unwrap(), 0),
-        Some(AhoCorasickKind::DFA)
-    );
-    let capped = SignatureSet::prefilter(&many, DFA_BYTES).unwrap();
+    let set = SignatureSet::new(&many).unwrap();
+    assert_eq!(kind(&set, 0), Some(AhoCorasickKind::DFA));
+    let found = set.best(b"x <1024> y", &mut set.scratch());
+    assert_eq!(found.map(|m| m.index), Some(1_024));
+    let capped = SignatureSet::prefilter(&many, 64 << 10).unwrap();
     assert_ne!(kind(&capped, 1), Some(AhoCorasickKind::DFA));
-    let raised = SignatureSet::prefilter(&many, 4 * DFA_BYTES).unwrap();
-    assert_eq!(kind(&raised, 1), Some(AhoCorasickKind::DFA));
-    assert_eq!(
-        raised
-            .best(b"x <1024> y", &mut raised.scratch())
-            .map(|m| m.index),
-        Some(DFA_LITERALS)
-    );
 }
 
 #[test]
@@ -741,6 +743,24 @@ fn bad_signatures_are_refused() {
             .build()
             .is_ok()
     );
+    let checked = Signature::builder().checked(within_limit, 3);
+    assert!(matches!(
+        checked.clone().anchored(["a"]).build(),
+        Err(SignatureError::CheckedWithLiteral)
+    ));
+    // The later of the two is the one kept.
+    assert!(
+        checked
+            .clone()
+            .verify(never)
+            .anchored(["a"])
+            .build()
+            .is_ok()
+    );
+    assert!(matches!(
+        checked.verify(never).build(),
+        Err(SignatureError::VerifyWithoutLiteral)
+    ));
     let many: Vec<String> = (0..=MAX_ALL_OF).map(|i| format!("k{i}=")).collect();
     assert!(matches!(
         Signature::builder().all_of(&many).build(),
@@ -1428,14 +1448,14 @@ fn a_verify_reads_the_span_its_hit_is_in() {
         (
             "epoch",
             epoch_fraction,
-            r#"{"stamp":1397248033.914,"md5""#,
+            r#"{"stamp":1402916387.529,"md5""#,
             r#"{"stamp":"#,
             true,
         ),
         (
             "millis",
             epoch_fraction,
-            r#"{"stamp":1725443872001,"id""#,
+            r#"{"stamp":1718052946003,"id""#,
             r#"{"stamp":"#,
             false,
         ),
@@ -1465,8 +1485,8 @@ fn a_verify_reads_the_span_its_hit_is_in() {
         (
             "year first",
             year_first,
-            ": 2023 May  2 12:55:19 UTC:",
-            " May",
+            ": 2023 Aug  9 12:41:27 UTC:",
+            " Aug",
             true,
         ),
         (
@@ -2121,9 +2141,26 @@ fn json_keys_widen_for_a_key_with_a_slash_and_for_folded_letters() {
         .ascii_case_insensitive(true)
         .build()
         .unwrap();
-    assert!(folded.may_match(br#"{"\u0045vent":1}"#));
-    assert!(folded.may_match(br#"{"\u0065vent":1}"#));
-    assert!(!folded.may_match(br#"{"\u0031vent":1}"#));
+    let mut wide = vec![folded.clone()];
+    wide.extend(pads());
+    let sets = [vec![folded.clone()], wide].map(|sigs| SignatureSet::new(&sigs).unwrap());
+    for (record, want) in [
+        (r#"{"\u0045vent":1}"#, true),
+        (r#"{"\u0065vent":1}"#, true),
+        (r#"{"\u0031vent":1}"#, false),
+        // JSON has no `\U`.
+        (r#"{"\U0065vent":1}"#, false),
+        (r#"{"\U0065vent":1,"\u0065vent":2}"#, true),
+    ] {
+        let span = record.as_bytes();
+        assert_eq!(folded.may_match(span), want, "{record}");
+        for set in &sets {
+            let one = matches(set, span, &mut set.scratch());
+            assert_eq!(one.iter().any(|m| m.index == 0), want, "{record}");
+            let two = matches_spans(set, &[span, b""], &mut set.scratch());
+            assert_eq!(two.iter().any(|m| m.index == 0), want, "{record}");
+        }
+    }
 }
 
 /// Over several spans a `json_keys` signature fires on an escaped key in a
@@ -2215,6 +2252,25 @@ fn could_fire_lets_through_a_span_an_escape_fires_on() {
 }
 
 proptest! {
+    #[test]
+    fn no_literal_starts_before_the_place_first_literal_gives(
+        exact in prop::collection::vec("[abc]{1,5}", 1..12),
+        folded in prop::collection::vec("[abc]{1,5}", 0..12),
+        span in "[abcABC.]{0,24}",
+    ) {
+        let sig = |words: &[String], fold| {
+            let builder = Signature::builder().ascii_case_insensitive(fold);
+            builder.any_of(words).build().unwrap()
+        };
+        let set = SignatureSet::new(&[sig(&exact, false), sig(&folded, true)]).unwrap();
+        let low = span.to_ascii_lowercase();
+        let starts = exact.iter().filter_map(|w| span.find(w.as_str()));
+        let least = starts.chain(folded.iter().filter_map(|w| low.find(w.as_str()))).min();
+        let given = set.first_literal(span.as_bytes());
+        prop_assert_eq!(given.is_some(), least.is_some());
+        prop_assert!(given <= least, "{:?} past {:?}", given, least);
+    }
+
     #[test]
     fn a_span_a_set_fires_on_passes_could_fire(
         pieces in prop::collection::vec(

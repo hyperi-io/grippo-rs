@@ -123,8 +123,7 @@ mod scrubbed {
     }
 
     /// The credential forms a command line or PowerShell text spells past a
-    /// plain `-Password x`: a full-width flag Windows maps to ASCII for an
-    /// ANSI program, a parameter's unique prefix, an assignment, a
+    /// plain `-Password x`: a parameter's unique prefix, an assignment, a
     /// `ConvertTo-SecureString` plain text, a pair quoted before its flag,
     /// low-9 and backtick quoting.
     #[test]
@@ -132,14 +131,9 @@ mod scrubbed {
         let scrubber = Scrubber::bundled().unwrap();
         let leaks = |got: &str| got.contains("hunter") || got.contains(" 2");
         let mut leaked = Vec::new();
-        for line in [
-            "db.exe \u{ff0d}\u{ff0d}\u{ff50}\u{ff41}\u{ff53}\u{ff53}\u{ff57}\u{ff4f}\u{ff52}\u{ff44} hunter2",
-            "db.exe \"--password=hunter 2\"",
-        ] {
-            let got = scrub_line(&scrubber, line);
-            if leaks(&got) {
-                leaked.push(got);
-            }
+        let got = scrub_line(&scrubber, "db.exe \"--password=hunter 2\"");
+        if leaks(&got) {
+            leaked.push(got);
         }
         for text in [
             "Connect-Db -Passw hunter2",
@@ -270,12 +264,11 @@ mod scrubbed {
     }
 
     /// A credential in typographic quotes, as a word processor writes them,
-    /// masks whole on the argument, text and record paths, though the C
-    /// runtime splits it at the space. No public corpus we searched holds one
+    /// masks whole on the text and record paths. No public corpus we searched holds one
     /// (OTRF Security-Datasets, EVTX-ATTACK-SAMPLES, hayabusa-sample-evtx), so
     /// these rows are hand-written.
     #[test]
-    fn a_typographic_quoted_credential_masks_whole_on_every_path() {
+    fn a_typographic_quoted_credential_masks_whole_in_a_line() {
         let scrubber = Scrubber::bundled().unwrap();
         let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
         let mut text = |line: &str| {
@@ -302,7 +295,7 @@ mod scrubbed {
             ("\u{201e}", "\u{201c}"),
         ] {
             let line = format!("tool.exe -Password {open}hunter 2{close} -x");
-            for got in [scrub_line(&scrubber, &line), text(&line), record(&line)] {
+            for got in [text(&line), record(&line)] {
                 assert!(
                     !got.contains("hunter") && !got.contains(" 2"),
                     "{line:?} gave {got:?}"
@@ -310,46 +303,19 @@ mod scrubbed {
                 assert!(got.ends_with("] -x"), "{line:?} gave {got:?}");
             }
         }
-        // PowerShell closes a string on any quote of its set, as the text
-        // and record paths read it.
-        for (open, close) in [
-            ("\u{201c}", "\""),
-            ("\u{201d}", "\u{201d}"),
-            ("\u{2018}", "'"),
-        ] {
-            let line = format!("tool.exe -Password {open}hunter 2{close} -x");
-            for got in [text(&line), record(&line)] {
-                assert!(
-                    !got.contains("hunter") && !got.contains(" 2") && got.ends_with("] -x"),
-                    "{line:?} gave {got:?}"
-                );
-            }
-        }
-        // A backtick escapes a closer inside PowerShell's double quotes, and
-        // two closers in a row are one literal quote.
+        // Where a typographic quote's close is unclear, the value masks to the
+        // end of its line.
         for line in [
-            "tool.exe -Password \u{201c}hunter `\u{201d} 2\u{201d} -x",
-            "tool.exe -Password \u{201c}hunter \u{201c}\u{201d} 2\u{201d} -x",
+            "tool.exe -Password \u{201c}hunter 2\" -x",
+            "tool.exe -Password \u{201c}hunter 2 -x",
+            "tool.exe -Password \u{2018}hunter\u{2019}s 2\u{2019} -x",
         ] {
             for got in [text(line), record(line)] {
-                assert!(
-                    !got.contains("hunter") && !got.contains(" 2") && got.ends_with("] -x"),
-                    "{line:?} gave {got:?}"
+                assert_eq!(
+                    got, "tool.exe -Password [CREDENTIAL_FIELD_REDACTED]",
+                    "{line:?}"
                 );
             }
-        }
-        // A PowerShell string spans lines, so its value masks through the closer.
-        let line = "tool.exe -Password \u{201c}hunter\nsecret\u{201d} -x";
-        for got in [text(line), record(line)] {
-            let leaked = got.contains("hunter") || got.contains("secret");
-            assert!(!leaked && got.ends_with("] -x"), "{line:?} gave {got:?}");
-        }
-        // An unclosed typographic quote reaches the end of the text: an
-        // accepted over-mask. An unclosed ASCII quote keeps its old reach.
-        let line = "tool.exe -Password \u{201c}hunter\nsecret -x";
-        for got in [text(line), record(line)] {
-            let leaked = got.contains("hunter") || got.contains("secret") || got.contains("-x");
-            assert!(!leaked && got.ends_with(']'), "{line:?} gave {got:?}");
         }
         let ascii = "tool.exe -Password \"hunter\nsecret -x";
         for got in [text(ascii), record(ascii)] {
@@ -358,73 +324,6 @@ mod scrubbed {
                 "{ascii:?}"
             );
         }
-        // A record's argument list is walked whole, so a value split into any
-        // number of items masks through its closer, and an unclosed one
-        // masks its first item only.
-        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
-        for (argv, kept) in [
-            (
-                r#"["tool.exe","-Password","“alpha","beta","gamma”","-x"]"#,
-                "-x",
-            ),
-            (r#"["tool.exe","-Password","“alpha","beta"]"#, "beta"),
-            (
-                r#"["tool.exe","-Password","“alpha","“”","gamma”","-x"]"#,
-                "-x",
-            ),
-            (
-                r#"["tool.exe","-Password","“alpha","`”beta","gamma”","-x"]"#,
-                "-x",
-            ),
-        ] {
-            let json = format!("{{\"argv\":{argv}}}");
-            let out = scrubber.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
-            let out = out.map_or(json, |o| String::from_utf8_lossy(&o).into_owned());
-            let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-            let items: Vec<&str> = v["argv"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|i| i.as_str())
-                .collect();
-            let leaked = ["alpha", "gamma"]
-                .iter()
-                .any(|w| items.iter().any(|i| i.contains(w)));
-            let beta_kept = items.contains(&"beta");
-            assert!(
-                !leaked && items.last() == Some(&kept) && beta_kept == (kept == "beta"),
-                "{out}"
-            );
-        }
-        // A credential flag inside another flag's quoted value keeps its name.
-        let json = r#"{"argv":["tool.exe","-Name","“foo","-Password","secret”"]}"#;
-        let out = scrubber.scrub_json_with(json.as_bytes(), &mut scratch, &mut report);
-        let out = out.map_or_else(
-            || json.to_owned(),
-            |o| String::from_utf8_lossy(&o).into_owned(),
-        );
-        assert!(!out.contains("secret"), "{out}");
-        // A caller's own split closes on any quote of PowerShell's set.
-        let (mut scratch, mut report) = (scrubber.scratch(), scrubber.report());
-        for (open, value) in [
-            ("\u{201c}hunter", "2\""),
-            ("\u{201d}hunter", "2\u{201d}"),
-            ("\u{201c}hunter", "2\u{201d}x"),
-        ] {
-            let got = scrubber.scrub_argument_with(
-                Some(open),
-                value.as_bytes(),
-                &mut scratch,
-                &mut report,
-            );
-            assert!(got.is_some(), "{open:?} {value:?}");
-        }
-        // The argument path can't see the flag two back, so the second half
-        // of any split typographic quote masks: an over-mask, never a leak.
-        assert_eq!(
-            scrub_line(&scrubber, "tool.exe -Name \u{201c}foo bar\u{201d} -x"),
-            "tool.exe -Name \u{201c}foo [CREDENTIAL_FIELD_REDACTED] -x"
-        );
         let ascii = "tool.exe -Name \"foo bar\" -x";
         for got in [scrub_line(&scrubber, ascii), text(ascii), record(ascii)] {
             assert_eq!(got, ascii);

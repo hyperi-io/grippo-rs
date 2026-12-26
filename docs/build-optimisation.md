@@ -4,7 +4,7 @@ grippo is a library, so your binary's build decides how fast it runs. Three choi
 
 ## The CPU floor
 
-On x86_64 Linux, build for `x86-64-v3` with PCLMULQDQ (a carryless-multiply instruction), or some dependencies fall back to slow loops. SIMD code runs one instruction on many bytes at once. Some crates in grippo's tree check the CPU at run time and pick their SIMD code themselves. Others decide at compile time and fall back to plain loops when the build doesn't turn the features on. Those fallbacks are correct but slow, and nothing tells you they ran. The table shows which crates choose at run time and what the others need turned on.
+On x86_64 Linux, build for `x86-64-v3` with PCLMULQDQ (a carryless-multiply instruction), or some dependencies fall back to slow loops. SIMD code runs one instruction on many bytes at once. Some crates in grippo's tree check the CPU at run time and pick their SIMD code themselves. Others decide at compile time and fall back to plain loops when the build doesn't turn the features on. Those fallbacks are correct but slow, and nothing tells you they ran.
 
 | Crate | SIMD choice | Needs |
 | --- | --- | --- |
@@ -41,8 +41,6 @@ A binary built for v3 on a CPU without it dies with SIGILL, at whatever instruct
 Pass the flag with an explicit `--target`. Without one it reaches build scripts as well, and a build host below the marked level then can't run them.
 
 ## The release profile
-
-These two settings let the compiler inline grippo's hot functions into your binary.
 
 ```toml
 [profile.release]

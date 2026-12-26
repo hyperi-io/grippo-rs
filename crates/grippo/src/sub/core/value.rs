@@ -45,6 +45,26 @@ pub enum Kind {
     Map,
 }
 
+/// The type of the JSON value starting with `byte`, if any.
+#[cfg(any(
+    feature = "format-ndjson",
+    feature = "framing",
+    feature = "json",
+    feature = "record"
+))]
+#[inline]
+pub(crate) const fn kind_of(byte: u8) -> Option<Kind> {
+    match byte {
+        b'{' => Some(Kind::Map),
+        b'[' => Some(Kind::List),
+        b'"' => Some(Kind::Str),
+        b't' | b'f' => Some(Kind::Bool),
+        b'n' => Some(Kind::Null),
+        b'-' | b'0'..=b'9' => Some(Kind::Number),
+        _ => None,
+    }
+}
+
 /// A value read from a record or given by an expression: JSON's data model,
 /// with a whole number an `Int` when it fits `i64` and a `UInt` past that, as
 /// cel splits them.
@@ -190,7 +210,7 @@ impl From<i64> for Value<'_> {
 /// value however it was typed.
 impl From<u64> for Value<'_> {
     fn from(n: u64) -> Self {
-        i64::try_from(n).map_or(Self::UInt(n), Self::Int)
+        Number::from_u64(n).into()
     }
 }
 

@@ -12,8 +12,8 @@ use crate::sub::xml::xml::{EnvelopeError, XmlError, XmlPathError};
 
 impl Classify for XmlError {
     /// [`ErrorClass::External`] for a SOAP fault, which reports a failure
-    /// at the sender, and [`ErrorClass::Refused`] for a DOCTYPE or an
-    /// encoding grippo doesn't read.
+    /// at the sender, [`ErrorClass::Refused`] for a DOCTYPE or an encoding
+    /// grippo doesn't read, and [`ErrorClass::State`] for a chunk after the end.
     fn class(&self) -> ErrorClass {
         match self {
             Self::Malformed { .. } => ErrorClass::Malformed,
@@ -22,6 +22,7 @@ impl Classify for XmlError {
             }
             Self::Doctype | Self::Encoding { .. } => ErrorClass::Refused,
             Self::SoapFault(_) => ErrorClass::External,
+            Self::Finished => ErrorClass::State,
         }
     }
 }
@@ -42,7 +43,8 @@ impl Classify for EnvelopeError {
             Self::Duplicate { .. }
             | Self::BadPath(_)
             | Self::EmptyAttrPrefix
-            | Self::CarryOverlap { .. } => ErrorClass::Malformed,
+            | Self::CarryOverlap { .. }
+            | Self::NotAPath { .. } => ErrorClass::Malformed,
         }
     }
 }
@@ -83,6 +85,7 @@ mod tests {
                 ErrorClass::Refused,
             ),
             (XmlError::SoapFault(Box::new(fault)), ErrorClass::External),
+            (XmlError::Finished, ErrorClass::State),
         ];
         for (error, class) in rows {
             assert_eq!(error.class(), class, "{error}");
@@ -118,6 +121,13 @@ mod tests {
                 EnvelopeError::CarryOverlap {
                     key: "k".into(),
                     path: "/doc/head".into(),
+                },
+                ErrorClass::Malformed,
+            ),
+            (
+                EnvelopeError::NotAPath {
+                    setting: "record".into(),
+                    path: "/doc//head".into(),
                 },
                 ErrorClass::Malformed,
             ),

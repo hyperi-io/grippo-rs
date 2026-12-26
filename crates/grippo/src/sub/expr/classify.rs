@@ -49,13 +49,10 @@ mod tests {
                 EvalError::Malformed,
                 "the record is malformed where a field was read",
             ),
-            (
-                EvalError::Overflow,
-                "an int or uint is past its type's range",
-            ),
+            (EvalError::Overflow, "a result is past its type's range"),
             (
                 EvalError::Conversion,
-                "int() met a string that isn't an int",
+                "a conversion met a string that isn't its number",
             ),
             (
                 EvalError::OutOfRange,
@@ -140,6 +137,8 @@ mod tests {
             }
             for (text, class) in [
                 ("(1", ErrorClass::Malformed),
+                ("a ==", ErrorClass::Malformed),
+                ("a == 1 ? b : c ==", ErrorClass::Malformed),
                 ("a == 1 ? 1", ErrorClass::Malformed),
                 ("a +", ErrorClass::Malformed),
                 ("a[\"b\"", ErrorClass::Malformed),
@@ -148,11 +147,22 @@ mod tests {
             ] {
                 let got = ValueProgram::compile_with(text, options).expect_err(text);
                 assert_eq!(got.class(), class, "value {text:?} {:?}", options.fallback);
+                // cel's parser may class the refusal over the lowering's own.
+                if class == ErrorClass::Malformed {
+                    assert_eq!(got.kind, class, "lowering of value {text:?}");
+                }
             }
             // A syntax error past where the lowering stops reading is cel's
             // to class.
             #[cfg(feature = "expr-cel")]
-            for text in ["(true true)", "a == 1 b == 2", "a in [1 2]", "a ? 1 2"] {
+            for text in [
+                "(true true)",
+                "a == 1 b == 2",
+                "a in [1 2]",
+                "a ? 1 2",
+                r#"true "Syntax error: OtherError(""#,
+                r#"true "Recursion limit of 96 exceeded 0X""#,
+            ] {
                 let got = Program::compile_with(text, options).expect_err(text);
                 assert_eq!(
                     got.class(),
@@ -168,6 +178,27 @@ mod tests {
                 );
                 let got = ValueProgram::compile_with(text, options).expect_err(text);
                 assert_eq!(got.class(), ErrorClass::Malformed, "value {text:?}");
+            }
+        }
+        // Whichever engine refuses it, a call that needs a regex is named by its span.
+        for text in [
+            r#"true && a.matches("x")"#,
+            r#"true && matches(a, "x")"#,
+            r#"true && a.b.matches("x") ? 1 : 2"#,
+            r#"a == "matches" && b.matches("x")"#,
+        ] {
+            // Without `expr-cel` the fallback's refusal is of the whole text.
+            let engines = 1 + usize::from(cfg!(feature = "expr-cel"));
+            for options in &[&refuse, &cel][..engines] {
+                let got = ValueProgram::compile_with(text, options).expect_err(text);
+                assert_eq!(got.class(), ErrorClass::Refused, "{text}");
+                let call = text.rfind("matches(").unwrap();
+                assert_eq!(
+                    got.span(),
+                    call..call + "matches".len(),
+                    "{text} {:?}",
+                    options.fallback
+                );
             }
         }
         for text in ["a + b == c", "a == b", "a.size() == 1 ? 1 : 2", "a[0] == 1"] {
@@ -219,10 +250,11 @@ mod tests {
             let Ok(line) = std::str::from_utf8(r.bytes) else {
                 return;
             };
-            let cut: Option<String> = [" && ", " || ", " == ", ", "].iter().find_map(|op| {
-                let at = line.find(op)?;
-                Some(format!("{} {}", &line[..at], &line[at + op.len()..]))
-            });
+            let first = [" && ", " || ", " == ", ", "]
+                .iter()
+                .filter_map(|op| line.find(op).map(|at| (at, op.len())))
+                .min();
+            let cut = first.map(|(at, len)| format!("{} {}", &line[..at], &line[at + len..]));
             for text in std::iter::once(line.to_owned()).chain(cut) {
                 if crate::sub::expr::expr::cel_parse(&text).is_ok() {
                     continue;
@@ -512,6 +544,12 @@ mod tests {
                 format!("{}.startsWith(\"x\")", dots(96)),
             ),
             (
+                "global matches()",
+                false,
+                format!("matches({}, \"x\")", dots(96)),
+                format!("matches({}, \"x\")", dots(97)),
+            ),
+            (
                 "in",
                 false,
                 format!("{} in [1]", dots(95)),
@@ -545,6 +583,18 @@ mod tests {
                 parens(95, "a in [1]"),
             ),
             (
+                "parens, global matches()",
+                false,
+                parens(94, r#"matches(a, "x")"#),
+                parens(95, r#"matches(a, "x")"#),
+            ),
+            (
+                "parens, global matches() of an index",
+                false,
+                parens(93, r#"matches(a["b"], "x")"#),
+                parens(94, r#"matches(a["b"], "x")"#),
+            ),
+            (
                 "parens, has() of an index",
                 false,
                 parens(93, r#"has(a["b"].c)"#),
@@ -558,11 +608,8 @@ mod tests {
                 format!("{}a == 1{}", "!(".repeat(96), ")".repeat(96)),
             ),
         ];
-        let refuse = Options::default();
-        let cel = Options {
-            fallback: Fallback::Cel,
-            ..Options::default()
-        };
+        let refuse = Options::default().with_allow_regex(true);
+        let cel = refuse.clone().with_fallback(Fallback::Cel);
         let mut wrong = Vec::new();
         for (name, value, ok, deeper) in &pairs {
             if cel::Program::compile(ok).is_err() {

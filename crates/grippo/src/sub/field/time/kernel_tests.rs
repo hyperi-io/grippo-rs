@@ -547,7 +547,7 @@ fn a_kernel_answers_as_the_general_reader_does() {
 fn a_kernel_refuses_a_field_with_the_range_error_of_that_field() {
     const MONTH: &str = "month out of range 1..=12";
     const DAY: &str = "day past the end of its month";
-    const HOUR: &str = "hour out of range 0..=23";
+    const HOUR: &str = "hour out of range";
     const MINUTE: &str = "minute out of range 0..=59";
     const SECOND: &str = "second out of range 0..=59";
     let d = TimeDefaults {
@@ -1236,7 +1236,7 @@ fn covered() -> Vec<Covered> {
             java("yyyy-MM-dd HH:mm:ss.SSS"),
             FRACTION_SPACE,
             Id::YmdHmsFraction,
-            &["2023-05-24 13:09:53.477", "2024-01-15 14:30:03.000000000"],
+            &["2023-07-19 13:42:08.361", "2024-01-15 14:30:03.000000000"],
         ),
         case(
             "java fraction Z",

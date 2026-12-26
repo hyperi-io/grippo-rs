@@ -18,7 +18,7 @@ use regex_syntax::hir::{Class, Hir, HirKind};
 /// Most strings an exact set holds before it becomes a condition.
 const EXACT_CAP: usize = 16;
 /// Widest class expanded into its characters.
-const CLASS_CAP: u32 = 4;
+const CLASS_CAP: usize = 4;
 /// Most DNF clauses one rule takes.
 pub(super) const DNF_CAP: usize = 64;
 
@@ -169,42 +169,57 @@ fn exact_cond(set: BTreeSet<Vec<u8>>, min: usize) -> Cond {
     or(set.into_iter().map(Cond::Atom).collect())
 }
 
+/// The characters of a class of few, `None` for a wide one. With `folded`, the
+/// ASCII ones alone and in lower case, as a rule that folds case is held to
+/// its literals on an ASCII string alone.
 fn class_set(
-    ranges: impl Iterator<Item = (u32, u32)> + Clone,
+    ranges: impl Iterator<Item = (u32, u32)>,
+    folded: bool,
     to: fn(u32) -> Option<Vec<u8>>,
-) -> Info {
-    let width: u32 = ranges.clone().map(|(a, b)| b - a + 1).sum();
-    if width > CLASS_CAP {
-        return Info::unknown();
+) -> Option<BTreeSet<Vec<u8>>> {
+    let mut set = BTreeSet::new();
+    for (start, end) in ranges {
+        let end = if folded { end.min(0x7f) } else { end };
+        for mut c in (start..=end).filter_map(to) {
+            if folded {
+                c.make_ascii_lowercase();
+            }
+            set.insert(c);
+            if set.len() > CLASS_CAP {
+                return None;
+            }
+        }
     }
-    let set = ranges.flat_map(|(a, b)| a..=b).filter_map(to).collect();
-    Info {
-        exact: Some(set),
-        cond: Cond::All,
-    }
+    Some(set)
 }
 
-fn info(h: &Hir, min: usize) -> Info {
+fn info(h: &Hir, min: usize, folded: bool) -> Info {
     match h.kind() {
         HirKind::Empty | HirKind::Look(_) => Info::exact(b""),
         HirKind::Literal(l) => Info::exact(&l.0),
-        HirKind::Class(Class::Unicode(c)) => class_set(
-            c.ranges()
-                .iter()
-                .map(|r| (u32::from(r.start()), u32::from(r.end()))),
-            |cp| char::from_u32(cp).map(|ch| ch.to_string().into_bytes()),
-        ),
-        HirKind::Class(Class::Bytes(c)) => class_set(
-            c.ranges()
-                .iter()
-                .map(|r| (u32::from(r.start()), u32::from(r.end()))),
-            |b| u8::try_from(b).ok().map(|b| vec![b]),
-        ),
+        HirKind::Class(class) => {
+            let exact = match class {
+                Class::Unicode(c) => {
+                    let ranges = c.iter().map(|r| (u32::from(r.start()), u32::from(r.end())));
+                    class_set(ranges, folded, |c| {
+                        char::from_u32(c).map(|c| c.to_string().into_bytes())
+                    })
+                }
+                Class::Bytes(c) => {
+                    let ranges = c.iter().map(|r| (u32::from(r.start()), u32::from(r.end())));
+                    class_set(ranges, folded, |b| u8::try_from(b).ok().map(|b| vec![b]))
+                }
+            };
+            Info {
+                exact,
+                cond: Cond::All,
+            }
+        }
         HirKind::Repetition(r) => {
             if r.min == 0 {
                 return Info::unknown();
             }
-            let sub = info(&r.sub, min);
+            let sub = info(&r.sub, min, folded);
             if r.min == 1 && r.max == Some(1) {
                 return sub;
             }
@@ -213,10 +228,10 @@ fn info(h: &Hir, min: usize) -> Info {
                 cond: sub.into_cond(min),
             }
         }
-        HirKind::Capture(c) => info(&c.sub, min),
-        HirKind::Concat(parts) => concat(parts, min),
+        HirKind::Capture(c) => info(&c.sub, min, folded),
+        HirKind::Concat(parts) => concat(parts, min, folded),
         HirKind::Alternation(parts) => {
-            let infos: Vec<Info> = parts.iter().map(|p| info(p, min)).collect();
+            let infos: Vec<Info> = parts.iter().map(|p| info(p, min, folded)).collect();
             let total: Option<usize> = infos
                 .iter()
                 .map(|i| i.exact.as_ref().map(BTreeSet::len))
@@ -241,24 +256,40 @@ fn info(h: &Hir, min: usize) -> Info {
     }
 }
 
+/// Each of `left` with each of `right` added. The last of `right` goes onto the
+/// one it's added to, so a long run of single literals is never copied.
+fn cross<I, A, B>(left: impl IntoIterator<Item = A>, right: &[B]) -> Vec<A>
+where
+    A: Clone + Extend<I>,
+    B: Clone + IntoIterator<Item = I>,
+{
+    let mut out = Vec::new();
+    let Some((last, rest)) = right.split_last() else {
+        return out;
+    };
+    for mut a in left {
+        for b in rest {
+            let mut both = a.clone();
+            both.extend(b.clone());
+            out.push(both);
+        }
+        a.extend(last.clone());
+        out.push(a);
+    }
+    out
+}
+
 /// A concatenation: exact runs cross-multiplied while they stay small, each
 /// run that grows too big or meets an inexact part closed into a condition.
-fn concat(parts: &[Hir], min: usize) -> Info {
+fn concat(parts: &[Hir], min: usize, folded: bool) -> Info {
     let mut conds = Vec::new();
     let mut run: BTreeSet<Vec<u8>> = BTreeSet::from([Vec::new()]);
     for p in parts {
-        let pi = info(p, min);
+        let pi = info(p, min, folded);
         match pi.exact {
             Some(e) if run.len() * e.len() <= EXACT_CAP => {
-                let mut next = BTreeSet::new();
-                for a in &run {
-                    for b in &e {
-                        let mut s = a.clone();
-                        s.extend_from_slice(b);
-                        next.insert(s);
-                    }
-                }
-                run = next;
+                let e: Vec<Vec<u8>> = e.into_iter().collect();
+                run = cross(run, &e).into_iter().collect();
             }
             Some(e) => conds.push(exact_cond(std::mem::replace(&mut run, e), min)),
             None => {
@@ -354,15 +385,7 @@ fn dnf(c: &Cond, cap: usize) -> Option<Vec<BTreeSet<Vec<u8>>>> {
                 if d.len() * out.len() > cap {
                     continue;
                 }
-                let mut next = Vec::with_capacity(d.len() * out.len());
-                for a in &out {
-                    for b in &d {
-                        let mut s = a.clone();
-                        s.extend(b.iter().cloned());
-                        next.push(s);
-                    }
-                }
-                out = next;
+                out = cross(out, &d);
             }
             Some(out)
         }
@@ -383,22 +406,10 @@ pub(super) enum Required {
     },
 }
 
-impl Required {
-    /// Whether any required literal holds a byte past ASCII.
-    pub(super) fn has_non_ascii(&self) -> bool {
-        let bad = |lits: &[Vec<u8>]| lits.iter().any(|l| !l.is_ascii());
-        match self {
-            Self::Nothing => false,
-            Self::Clauses(clauses) => clauses.iter().any(|c| bad(c)),
-            Self::Flat { all_of, any_of } => bad(all_of) || bad(any_of),
-        }
-    }
-}
-
 /// The literals a match of `hir` must contain, as atoms of at least `min`
-/// bytes.
-pub(super) fn required(hir: &Hir, min: usize) -> Required {
-    let cond = info(hir, min).into_cond(min);
+/// bytes. With `folded`, those a match of an ASCII string holds in some case.
+pub(super) fn required(hir: &Hir, min: usize, folded: bool) -> Required {
+    let cond = info(hir, min, folded).into_cond(min);
     if let Some(clauses) = dnf(&cond, DNF_CAP) {
         if clauses.iter().any(BTreeSet::is_empty) {
             return Required::Nothing;

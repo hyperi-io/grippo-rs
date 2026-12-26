@@ -8,15 +8,20 @@
 
 //! `StrMatcherSet` and `GlobMatcher`, answering in the text's own indices.
 
-use grippo::strmatch::{GlobMatcher as RustGlob, StrMatcherSet as RustSet};
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use std::sync::OnceLock;
+
+use grippo::strmatch::{
+    BuildError, GlobMatcher as RustGlob, StrMatcher as RustMatcher, StrMatcherSet as RustSet,
+};
+use pyo3::exceptions::PyValueError;
 use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 
+use crate::arguments::strings;
 use crate::errors::guarded;
 use crate::gil::detached;
-use crate::indices::Indices;
-use crate::strmatch::{Hay, Options, with_hay};
+use crate::indices::{Indices, len_of};
+use crate::strmatch::{Hay, Options, build_error, with_hay, with_place};
 
 /// Add `StrMatcherSet` and `GlobMatcher` to the module.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -29,6 +34,68 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 struct StrMatcherSet {
     // The set holds 32-byte aligned scanners, past the 16 bytes Python gives an object.
     inner: Box<RustSet>,
+    options: Options,
+    patterns: Vec<String>,
+    /// Each pattern on its own, built the first time one matches part of a character.
+    alone: OnceLock<Vec<RustMatcher>>,
+}
+
+/// A match as its start, its end and its pattern's place.
+type Hit = (usize, usize, usize);
+
+impl StrMatcherSet {
+    /// The first of [`Self::all`].
+    fn first(&self, hay: &Hay<'_>) -> Result<Option<Hit>, BuildError> {
+        match self.inner.find(hay.bytes()) {
+            Some(m) if !hay.whole_chars(m.start, m.end) => Ok(self.all(hay)?.first().copied()),
+            found => Ok(found.map(|m| (m.start, m.end, m.index))),
+        }
+    }
+
+    /// The matches in byte offsets, for a `str` those of whole characters.
+    ///
+    /// A match that splits a character may hide one of whole characters that starts inside it,
+    /// so a pattern with such a start is read alone.
+    fn all(&self, hay: &Hay<'_>) -> Result<Vec<Hit>, BuildError> {
+        let found = self.inner.find_iter(hay.bytes());
+        let mut found: Vec<Hit> = found.map(|m| (m.start, m.end, m.index)).collect();
+        if let Hay::Str(s) = hay
+            && !found.iter().all(|m| hay.whole_chars(m.0, m.1))
+        {
+            if self.alone.get().is_none() {
+                let builder = self.options.builder();
+                let built = self.patterns.iter().map(|p| builder.build(p));
+                let _ = self.alone.set(built.collect::<Result<_, _>>()?);
+            }
+            let split = found.extract_if(.., |m| !hay.whole_chars(m.0, m.1));
+            let mut split: Vec<Hit> = split.collect();
+            // Each end becomes the furthest so far, for the search below.
+            let mut furthest = 0;
+            for m in &mut split {
+                furthest = furthest.max(m.1);
+                m.1 = furthest;
+            }
+            let inside = |h: &Hit| {
+                let before = split.partition_point(|m| m.0 <= h.0);
+                before > 0 && h.0 < split[before - 1].1
+            };
+            let mut mended = vec![false; self.patterns.len()];
+            let mut own = Vec::new();
+            for (index, one) in self.alone.get().into_iter().flatten().enumerate() {
+                let from = own.len();
+                own.extend(one.find_iter_str(s).map(|m| (m.start, m.end, index)));
+                mended[index] = own[from..].iter().any(inside);
+                if !mended[index] {
+                    own.truncate(from);
+                }
+            }
+            // All of a mended pattern's matches, as its own never overlap.
+            found.retain(|m| !mended[m.2]);
+            found.append(&mut own);
+            found.sort_by_key(|&(start, _, index)| (start, index));
+        }
+        Ok(found)
+    }
 }
 
 #[pymethods]
@@ -61,15 +128,7 @@ impl StrMatcherSet {
         on_below_min: &str,
     ) -> PyResult<Self> {
         guarded(|| {
-            if patterns.is_instance_of::<PyString>() {
-                return Err(PyTypeError::new_err(
-                    "patterns is an iterable of str, not one str",
-                ));
-            }
-            let all = patterns
-                .try_iter()?
-                .map(|p| p?.extract::<String>())
-                .collect::<PyResult<Vec<_>>>()?;
+            let all = strings(patterns, "patterns is an iterable of str, not one str")?;
             let options = Options::new(
                 dialect,
                 ignore_case,
@@ -85,8 +144,11 @@ impl StrMatcherSet {
             detached(py, || options.builder().build_set(&all))
                 .map(|inner| Self {
                     inner: Box::new(inner),
+                    options,
+                    patterns: all,
+                    alone: OnceLock::new(),
                 })
-                .map_err(|e| PyValueError::new_err(e.to_string()))
+                .map_err(|e| build_error(&e))
         })
     }
 
@@ -96,32 +158,48 @@ impl StrMatcherSet {
 
     /// `True` when any pattern matches anywhere in `text`.
     fn is_match(&self, text: &Bound<'_, PyAny>) -> PyResult<bool> {
-        guarded(|| with_hay(text, |hay| self.inner.is_match(hay.bytes())))
+        guarded(|| {
+            // No match splits a character of `bytes` or of ASCII.
+            let whole = |text: Option<&Bound<'_, PyString>>, bytes: &[u8]| {
+                text.map_or(Ok(true), |t| Ok(len_of(t, bytes)? == bytes.len()))
+            };
+            with_place(text, whole, |hay, whole| {
+                let found = self.inner.is_match(hay.bytes());
+                if !found || whole {
+                    return Ok(found);
+                }
+                Ok(self.first(&hay)?.is_some())
+            })?
+            .map_err(|e| build_error(&e))
+        })
     }
 
     /// `(start, end, index)` of the earliest match, or `None`.
     fn find(&self, text: &Bound<'_, PyAny>) -> PyResult<Option<(usize, usize, usize)>> {
         guarded(|| {
             with_hay(text, |hay| {
-                let m = self.inner.find(hay.bytes())?;
-                let at = indices(&hay, &[m.start, m.end]);
-                Some((at[0], at[1], m.index))
-            })
+                Ok(self.first(&hay)?.map(|(start, end, index)| {
+                    let at = indices(&hay, &[start, end]);
+                    (at[0], at[1], index)
+                }))
+            })?
+            .map_err(|e| build_error(&e))
         })
     }
 
-    /// `(start, end, index)` of each match, leftmost first, none overlapping.
+    /// `(start, end, index)` of each match, leftmost first. Those of one pattern never overlap,
+    /// and those of two may.
     fn findall(&self, text: &Bound<'_, PyAny>) -> PyResult<Vec<(usize, usize, usize)>> {
         guarded(|| {
             with_hay(text, |hay| {
-                let found: Vec<_> = self.inner.find_iter(hay.bytes()).collect();
-                let offsets: Vec<usize> = found.iter().flat_map(|m| [m.start, m.end]).collect();
-                let mut at = indices(&hay, &offsets).into_iter();
-                found
-                    .iter()
-                    .filter_map(|m| Some((at.next()?, at.next()?, m.index)))
-                    .collect()
-            })
+                let mut found = self.all(&hay)?;
+                let offsets: Vec<usize> = found.iter().flat_map(|m| [m.0, m.1]).collect();
+                for (hit, at) in found.iter_mut().zip(indices(&hay, &offsets).chunks(2)) {
+                    (hit.0, hit.1) = (at[0], at[1]);
+                }
+                Ok(found)
+            })?
+            .map_err(|e| build_error(&e))
         })
     }
 
@@ -141,7 +219,7 @@ impl StrMatcherSet {
 fn indices(hay: &Hay<'_>, offsets: &[usize]) -> Vec<usize> {
     match hay {
         Hay::Str(s) => {
-            let mut index = Indices::new(s);
+            let mut index = Indices::new(s.as_bytes());
             offsets.iter().map(|&byte| index.of(byte)).collect()
         }
         Hay::Bytes(_) => offsets.to_vec(),

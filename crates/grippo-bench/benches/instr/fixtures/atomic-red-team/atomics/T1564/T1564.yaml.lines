@@ -1,0 +1,3 @@
+command: net user $ ATOMIC123! /add /active:yes
+cleanup_command: net user $ /DELETE 2>&1
+command: New-LocalUser -Name "Administrator " -NoPassword

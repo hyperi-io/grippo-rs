@@ -7,10 +7,30 @@
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Barrier, mpsc};
+use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use super::*;
+
+// A pool is shared though its value isn't `Sync`.
+const _: () = {
+    const fn shared<T: Send + Sync + RefUnwindSafe>() {}
+    shared::<Pool<Cell<usize>>>();
+};
+
+// A guard isn't `Sync` where its value isn't: `f` would then be ambiguous.
+const _: fn() = || {
+    trait Shared<T> {
+        fn f() {}
+    }
+    impl<T> Shared<()> for T {}
+    impl<T: Sync> Shared<u8> for T {}
+    <Guard<'static, Cell<usize>> as Shared<_>>::f();
+};
+
+// A guard moves in registers.
+const _: () = assert!(size_of::<Guard<'_, [u8; 64]>>() <= 2 * size_of::<usize>());
 
 fn value() -> Vec<u8> {
     vec![0; 8]
@@ -107,20 +127,23 @@ fn a_take_inside_make_gets_its_own_value() {
     assert_eq!(pool.made(), 2);
 }
 
-/// A claim whose `make` panics leaves the owner path unused: later takes, on
-/// the thread and after it exits, get values from the slots.
+/// A claim whose `make` panics leaves the owner path unused, and a slot's leaves
+/// the slot empty: later takes, on the thread and after it exits, get values from
+/// the slots.
 #[test]
 fn a_make_that_panics_leaves_no_empty_value() {
     let pool = Pool::with_slots(2);
     on_a_thread_that_exits(|| {
-        let failed = catch_unwind(AssertUnwindSafe(|| {
-            drop(pool.get(|| -> Vec<u8> { panic!("make fails") }));
-        }));
-        assert!(failed.is_err());
+        for _ in 0..2 {
+            let failed = catch_unwind(AssertUnwindSafe(|| {
+                drop(pool.get(|| -> Vec<u8> { panic!("make fails") }));
+            }));
+            assert!(failed.is_err());
+        }
         assert_eq!(pool.get(value).len(), 8);
     });
     on_a_thread_that_exits(|| assert_eq!(pool.get(value).len(), 8));
-    assert_eq!((pool.made(), pool.spares()), (2, 1));
+    assert_eq!((pool.made(), pool.spares()), (3, 1));
 }
 
 /// A panic while the owner's value is out gives it back: the next take gets
@@ -138,6 +161,37 @@ fn a_panic_while_the_owners_value_is_out_gives_it_back() {
             assert_eq!(take.addr(&pool, || ()), first, "{take:?}");
         });
         assert_eq!((pool.made(), pool.spares()), (1, 0), "{take:?}");
+    }
+}
+
+/// A value dropped on another thread is seen whole by the next to take it, with
+/// no other order between the two.
+#[test]
+fn a_value_given_back_on_another_thread_is_seen_whole() {
+    for owner_exits in [false, true] {
+        let pool = Pool::with_slots(1);
+        let take = || pool.get(value);
+        let mut guard = if owner_exits {
+            on_a_thread_that_exits(take)
+        } else {
+            take()
+        };
+        let first = addr(&guard);
+        thread::scope(|s| {
+            s.spawn(move || guard[0] = 7);
+            // Each other value stays out, so every take looks for the first.
+            let mut others = Vec::new();
+            loop {
+                let next = pool.get(value);
+                if addr(&next) == first {
+                    assert_eq!(next[0], 7, "{owner_exits}");
+                    break;
+                }
+                others.push(next);
+                assert!(others.len() < 100_000, "{owner_exits}: it never came back");
+                thread::sleep(Duration::from_micros(50));
+            }
+        });
     }
 }
 
@@ -189,6 +243,60 @@ fn a_guard_sent_away_holds_the_value_past_its_owners_exit() {
     assert_eq!(pool.made(), 2);
 }
 
+/// A leaked guard keeps the owner's value out of use, on its thread and once
+/// that has exited, and the value drops with the pool.
+#[test]
+fn a_leaked_guards_value_is_unused_and_drops_with_the_pool() {
+    let value = Arc::new(());
+    let pool = Pool::with_slots(2);
+    on_a_thread_that_exits(|| {
+        std::mem::forget(pool.get(|| Arc::clone(&value)));
+        drop(pool.get(|| Arc::clone(&value)));
+    });
+    // The second of these looks for an owner's value past the one spare.
+    let both = [(); 2].map(|()| pool.get(|| Arc::clone(&value)));
+    drop(both);
+    assert_eq!((pool.made(), pool.spares()), (3, 2));
+    drop(pool);
+    assert_eq!(Arc::strong_count(&value), 1);
+}
+
+/// Threads that come and go and send guards to one another each hold a value
+/// alone. Only Miri sees whether what its last holder wrote is ordered.
+#[test]
+fn a_value_has_one_holder_at_a_time() {
+    fn hold(value: &mut [u8]) {
+        assert_eq!(value[0], 0, "held twice");
+        value[0] = 1;
+        thread::yield_now();
+        value[1] = value[1].wrapping_add(1);
+        value[0] = 0;
+    }
+    for take in TAKES {
+        let pool = &Pool::with_slots(2);
+        for _ in 0..4 {
+            let (send, receive) = mpsc::channel();
+            thread::scope(|scope| {
+                for _ in 0..3 {
+                    let send = send.clone();
+                    scope.spawn(move || {
+                        for _ in 0..3 {
+                            match take {
+                                Take::Get => hold(&mut pool.get(value)),
+                                Take::With => pool.with(value, |v| hold(v)),
+                                Take::WithInline => pool.with_inline(value, |v| hold(v)),
+                            }
+                        }
+                        send.send(pool.get(value)).unwrap();
+                    });
+                }
+                drop(send);
+                scope.spawn(move || receive.iter().for_each(|mut guard| hold(&mut guard)));
+            });
+        }
+    }
+}
+
 /// A pool for each way to take and order of thread-local registration.
 static TORN: [Pool<Vec<u8>>; 6] = [const { Pool::with_slots(2) }; 6];
 
@@ -213,8 +321,8 @@ thread_local! {
     static TAKE_ON_DROP: TakeOnDrop = const { TakeOnDrop };
 }
 
-/// A take from a thread-local destructor gets the thread's own value and
-/// makes none, whether it runs before the thread's id is retired or after.
+/// A take from a thread-local destructor gets the thread's own value while the
+/// thread is live, and after that one for the slots.
 #[test]
 fn a_take_in_thread_teardown_gets_the_threads_value() {
     let phases = TAKES
@@ -239,31 +347,34 @@ fn a_take_in_thread_teardown_gets_the_threads_value() {
             IN_TEARDOWN.load(Ordering::SeqCst),
         );
         let case = format!("{take:?}, registered before the first take: {before}");
-        assert_eq!(last, first, "{case}");
-        assert_eq!(pool.made(), 1, "{case}");
+        assert_eq!(last == first, !before, "{case}");
+        assert_eq!(pool.made(), 1 + usize::from(before), "{case}");
     }
 }
 
-/// Once the owner thread exits, a quiet caller on another thread takes its
-/// value and makes none, for a thread that can own and one that can't.
+/// Once the owner thread exits, the next caller to need a value takes its place
+/// and makes none. A thread that can't be an owner makes one, for a slot.
 #[test]
-fn an_exited_owners_value_goes_to_the_next_caller() {
-    // (the next caller can own, spares left)
+fn an_exited_owners_value_goes_to_the_next_owner() {
     for take in TAKES {
-        for (can_own, spares) in [(true, 0), (false, 1)] {
+        for can_own in [true, false] {
             let pool = Pool::with_slots(4);
             let first = on_a_thread_that_exits(|| take.addr(&pool, || ()));
             assert_eq!(pool.made(), 1);
             on_a_thread_that_exits(|| {
                 let _ = id();
                 CAN_OWN.set(can_own);
+                let mine = take.addr(&pool, || ());
+                assert_eq!(mine == first, can_own);
                 for _ in 0..100 {
-                    assert_eq!(take.addr(&pool, || ()), first);
+                    assert_eq!(take.addr(&pool, || ()), mine);
                 }
             });
-            let case = format!("{take:?}, can own: {can_own}");
-            assert_eq!(pool.made(), 1, "{case}");
-            assert_eq!(pool.spares(), spares, "{case}");
+            let (case, slot) = (
+                format!("{take:?}, can own: {can_own}"),
+                usize::from(!can_own),
+            );
+            assert_eq!((pool.made(), pool.spares()), (1 + slot, slot), "{case}");
         }
     }
 }
@@ -316,7 +427,7 @@ fn values_made_while_slots_are_locked_are_dropped() {
 fn a_caller_whose_slot_is_locked_takes_a_spare_from_the_slots_after() {
     let pool = Pool::with_slots(8);
     let shards = pool.shards();
-    *shards[3].0.lock().unwrap() = Some(Box::new(value()));
+    *shards[3].0.lock().unwrap() = Some(Box::new(Owned::new(value(), false)));
     on_a_thread_that_exits(|| {
         ID.set(16);
         let held = shards[0].0.lock().unwrap();
@@ -327,6 +438,29 @@ fn a_caller_whose_slot_is_locked_takes_a_spare_from_the_slots_after() {
     assert_eq!(pool.made(), 0);
     assert!(shards[0].0.lock().unwrap().is_some());
     assert!(shards[3].0.lock().unwrap().is_none());
+}
+
+/// A take that finds no spare while the owner's value is out makes one without waiting on `LIVE`,
+/// the lock every thread that starts or exits takes.
+#[test]
+fn a_take_while_the_owners_value_is_out_waits_on_no_lock() {
+    let pool = &Pool::with_slots(1);
+    let _owners = pool.get(value);
+    let (start, taken) = (&Barrier::new(2), mpsc::channel());
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let _ = id();
+            start.wait();
+            start.wait();
+            taken.0.send(pool.get(value).len()).unwrap();
+        });
+        start.wait();
+        let live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        start.wait();
+        let got = taken.1.recv_timeout(Duration::from_secs(10));
+        drop(live);
+        assert_eq!(got, Ok(8));
+    });
 }
 
 /// Takes inside a take get a value each, and at most one per slot and the
@@ -341,12 +475,13 @@ fn nested_takes_keep_one_value_per_slot_and_the_owners() {
         let pool = Pool::with_slots(slots);
         for (round, made) in rounds.into_iter().enumerate() {
             let before = pool.made();
-            take.addr(&pool, || {
-                let second = pool.get(value);
-                let third = pool.get(value);
-                assert_eq!(second.len() + third.len(), 16);
+            let mut inner = [0; 2];
+            let first = take.addr(&pool, || {
+                let (second, third) = (pool.get(value), pool.get(value));
+                inner = [addr(&second), addr(&third)];
             });
             let case = format!("{take:?}, {slots} slots, round {round}");
+            assert!(!inner.contains(&first) && inner[0] != inner[1], "{case}");
             assert_eq!(pool.made() - before, made, "{case}");
             assert_eq!(pool.spares(), slots.min(2), "{case}");
         }

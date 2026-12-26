@@ -15,135 +15,116 @@
 //! - `fields`: a fresh `Fields` a record.
 //! - `typed`: a typed row a record, a `serde_json` map flushed every 10,000.
 //! - `store`: a `Fields`, then an owned copy in a store of the last 10,000.
-//!
+
+use std::ops::RangeInclusive;
+
 use grippo::format::ndjson::Ndjson;
-use grippo::parse::{Fields, Parser};
-use grippo_testkit::{corpus, json_fields};
+use grippo::parse::{FieldSink, Fields, Parser};
+use grippo_testkit::json_fields;
 
 use crate::sinks::{Count, HELD, RowSink, Schema, Store};
-use crate::sizes;
-use bench_harness::{Arm, select, warm_throwaway};
+use crate::sizes::{self, Pass};
+use bench_harness::Arm;
 
-/// A shape of record: how many fields, and flat or nested.
-#[derive(Clone)]
-pub struct Shape {
-    pub name: &'static str,
-    pub fields: std::ops::RangeInclusive<usize>,
-    pub nested: bool,
-}
+/// A shape of JSON record: its name, how many fields it holds and whether any is nested.
+pub type Shape = (&'static str, RangeInclusive<usize>, bool);
 
 pub const SHAPES: [Shape; 3] = [
-    Shape {
-        name: "flat15",
-        fields: 12..=20,
-        nested: false,
-    },
-    Shape {
-        name: "flat30",
-        fields: 28..=36,
-        nested: false,
-    },
-    Shape {
-        name: "nested15",
-        fields: 12..=24,
-        nested: true,
-    },
+    ("flat15", 12..=20, false),
+    ("flat30", 28..=36, false),
+    ("nested15", 12..=24, true),
 ];
 
 /// Each JSON record of the corpus that has the shape.
-pub fn records(shape: &Shape) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
-    corpus::for_each_record_of(&["json", "ndjson"], |r| {
-        let Some(fields) = json_fields::fields(r.bytes) else {
-            return;
-        };
-        let nested = !json_fields::is_flat(&fields);
-        if nested == shape.nested && shape.fields.contains(&fields.len()) {
-            select(r.bytes);
-            out.push(r.bytes.to_vec());
-        }
-    });
-    assert!(!out.is_empty(), "the corpus has no {} record", shape.name);
-    out
+pub fn records((_, wanted, nested): &Shape) -> Vec<Vec<u8>> {
+    sizes::pick(&sizes::JSON, |record| {
+        let fields = json_fields::fields(record)?;
+        (json_fields::is_flat(&fields) != *nested && wanted.contains(&fields.len()))
+            .then(|| record.to_vec())
+    })
 }
 
-fn arm(shape: Shape, sink: &'static str) -> Arm {
-    let arm = sizes::batch("W1", format!("{}-{sink}", shape.name), move || {
-        let recs = records(&shape);
-        let ndjson = Ndjson::new();
-        let len = recs.len();
-        match sink {
-            "count" => sizes::pass(len, move |i| {
+/// A pass of `parse(i, sink)` over `len` records, into the sink named `sink`.
+pub fn through(
+    sink: &str,
+    len: usize,
+    parse: impl Fn(usize, &mut dyn FieldSink<'static>) + 'static,
+) -> Pass {
+    let read = |i: usize| {
+        let mut out = Fields::new();
+        parse(i, &mut out);
+        out
+    };
+    match sink {
+        "count" => {
+            let run = move |(): &mut (), i: usize| {
                 let mut out = Count::default();
-                ndjson.parse(&recs[i], &mut out).unwrap();
+                parse(i, &mut out);
                 out.0
-            }),
-            "fields" => sizes::pass(len, move |i| {
-                let mut out = Fields::new();
-                ndjson.parse(&recs[i], &mut out).unwrap();
-                out.len() as u64
-            }),
-            "typed" => {
-                let parsed: Vec<Fields<'_>> = recs
-                    .iter()
-                    .map(|r| {
-                        let mut f = Fields::new();
-                        ndjson.parse(r, &mut f).unwrap();
-                        f
-                    })
-                    .collect();
-                let schema: &'static Schema = Box::leak(Box::new(Schema::infer(parsed.iter())));
-                drop(parsed);
-                let mut out = RowSink::new(schema);
-                warm_throwaway(|| {
-                    let mut spare = RowSink::new(schema);
-                    ndjson.parse(&recs[0], &mut spare).unwrap();
-                    spare.end_row();
-                });
-                sizes::pass(len, move |i| {
-                    ndjson.parse(&recs[i], &mut out).unwrap();
-                    out.end_row() as u64
-                })
-            }
-            _ => {
-                let mut held = Store::new();
-                for i in 0..HELD {
-                    let mut f = Fields::new();
-                    ndjson.parse(&recs[i % len], &mut f).unwrap();
-                    held.put(&f);
-                }
-                warm_throwaway(|| {
-                    let mut f = Fields::new();
-                    ndjson.parse(&recs[0], &mut f).unwrap();
-                    Store::new().put(&f);
-                });
-                sizes::pass(len, move |i| {
-                    let mut f = Fields::new();
-                    ndjson.parse(&recs[i], &mut f).unwrap();
-                    held.put(&f) as u64
-                })
-            }
+            };
+            sizes::pass(len, (), run, |(), _, _| {})
         }
-    })
-    .interference_sensitive(false);
-    // The typed and store sinks hold what the iterations put in them, so a warm iteration would
-    // move the interval's start. Setup warms their code on a spare sink instead.
-    if matches!(sink, "typed" | "store") {
-        arm.non_resettable()
-    } else {
-        arm
+        "fields" => {
+            let run = move |out: &mut Fields<'static>, i: usize| {
+                *out = Fields::new();
+                parse(i, out);
+                out.len() as u64
+            };
+            sizes::pass(len, Fields::new(), run, |out, _, shown| shown.fields(out))
+        }
+        "typed" => {
+            let parsed: Vec<Fields<'static>> = (0..len).map(read).collect();
+            let schema: &'static Schema = Box::leak(Box::new(Schema::infer(parsed.iter())));
+            let run = move |out: &mut RowSink<'static>, i: usize| {
+                parse(i, out);
+                out.end_row() as u64
+            };
+            sizes::pass(len, RowSink::new(schema), run, move |out, _, shown| {
+                for (name, cell) in out.last().unwrap() {
+                    shown.text(name);
+                    shown.text(cell.to_string());
+                }
+                // The count starts with no row held, so its flushes fall where N says.
+                out.flush();
+            })
+        }
+        _ => {
+            let mut held = Store::new();
+            for i in 0..HELD {
+                held.put(&read(i % len));
+            }
+            let run = move |held: &mut Store, i: usize| {
+                let mut out = Fields::new();
+                parse(i, &mut out);
+                held.put(&out) as u64
+            };
+            sizes::pass(len, held, run, |held, _, shown| {
+                shown.fields(held.last().unwrap());
+            })
+        }
     }
+}
+
+/// [`through`] with the NDJSON parser.
+pub fn json(sink: &str, records: Vec<Vec<u8>>) -> Pass {
+    let (records, ndjson) = (sizes::inputs(records), Ndjson::new());
+    through(sink, records.len(), move |i, out| {
+        ndjson.parse(&records[i], out).unwrap();
+    })
 }
 
 /// Every shape with every sink.
 #[must_use]
 pub fn arms() -> Vec<Arm> {
-    SHAPES
-        .iter()
-        .flat_map(|shape| {
-            ["count", "fields", "typed", "store"]
-                .into_iter()
-                .map(move |sink| arm(shape.clone(), sink))
-        })
-        .collect()
+    let mut out = Vec::new();
+    for shape in SHAPES {
+        for sink in ["count", "fields", "typed", "store"] {
+            let shape = shape.clone();
+            let name = format!("{}-{sink}", shape.0);
+            out.push(sizes::batch("W1", name, move || {
+                json(sink, records(&shape))
+            }));
+        }
+    }
+    out
 }

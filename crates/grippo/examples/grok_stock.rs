@@ -39,13 +39,23 @@ pub fn stock() -> String {
         .collect();
     names.sort_unstable();
     let (mut fns, mut rows) = (Vec::new(), Vec::new());
+    // Names that share a definition share the function of the first.
+    let mut made = Vec::new();
     for name in names {
         let pattern = format!("^%{{{name}}}$");
         let Ok((ops, _)) = ops(&pattern) else {
             continue;
         };
-        let ident = format_ident!("steps_{}", name.to_lowercase());
-        fns.push(codegen::steps_fn(&ident, &ops));
+        let known = made
+            .iter()
+            .find(|(o, _)| *o == ops)
+            .map(|(_, f)| Clone::clone(f));
+        let ident = known.unwrap_or_else(|| {
+            let ident = format_ident!("steps_{}", name.to_lowercase());
+            fns.push(codegen::steps_fn(&ident, &ops));
+            made.push((ops, ident.clone()));
+            ident
+        });
         rows.push(quote!((#pattern, #ident)));
     }
     let file = quote! {

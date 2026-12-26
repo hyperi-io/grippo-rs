@@ -9,6 +9,9 @@
 /// Why a path found no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
+// A word, because `?` copies a payload beside a one-byte error as a byte and the rest, and the
+// next read of that word waits on both stores.
+#[repr(usize)]
 pub enum Miss {
     /// The path's first key isn't in the record.
     #[error("the path's first key isn't in the record")]

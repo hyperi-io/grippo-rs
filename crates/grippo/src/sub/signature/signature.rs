@@ -15,23 +15,25 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use aho_corasick::{AhoCorasickKind, MatchKind};
+use aho_corasick::MatchKind;
 use memchr::memmem::Finder;
 use thiserror::Error;
 
 use crate::sub::core::terminal::{ESC, after_codes, after_codes_capped};
-use crate::sub::strmatch::strmatch::scan::LiteralScan;
+use crate::sub::strmatch::strmatch::scan::{DFA_BYTES, LiteralScan};
 
 /// Checks the bytes around a literal hit: the span and the start of the hit.
 /// It should cost no more than one read of the span.
+///
+/// With [`SignatureBuilder::every_hit`] it is asked at every hit it accepts, so
+/// it should read a few bytes at the hit alone.
 pub type Verify = fn(&[u8], usize) -> bool;
 
-/// Most [`Verify`] calls one signature makes on one span, unless
+/// Most hits a [`Verify`] refuses on one span for one signature, unless
 /// [`SignatureBuilder::verify_cap`] says otherwise.
 ///
-/// A signature with more `any_of` hits than this fires without asking again,
-/// so a span full of its literal costs a bounded number of calls and at worst
-/// one parser attempt.
+/// The next `any_of` hit after these fires without asking, so a span full of
+/// its literal costs a bounded number of calls and at worst one parser attempt.
 pub const MAX_VERIFY: u8 = 8;
 
 /// Most `all_of` literals one signature can hold.
@@ -67,6 +69,10 @@ pub enum SignatureError {
     /// signature with none can't say where.
     #[error("signature: verify needs at least one literal to run at")]
     VerifyWithoutLiteral,
+    /// A `checked` function and a literal: the check is for a signature with
+    /// none, and a set would never give it its limit.
+    #[error("signature: checked is for a signature with no literal, use verify")]
+    CheckedWithLiteral,
     /// More signatures than a set can index.
     #[error("signature: a set holds at most {max} signatures")]
     TooMany {
@@ -141,6 +147,14 @@ impl Needle {
             Self::Exact(f) => f.needle(),
             Self::Folded(literal) => literal,
         }
+    }
+
+    fn memory_usage(&self) -> usize {
+        size_of::<Self>()
+            + match self {
+                Self::Exact(f) => size_of::<Finder<'_>>() + f.needle().len(),
+                Self::Folded(literal) => literal.len(),
+            }
     }
 }
 
@@ -285,10 +299,8 @@ pub struct Signature {
     all_of: Vec<Needle>,
     any_of: Vec<Needle>,
     verify: Option<Verify>,
-    /// Whether `verify` is the check of a signature with no literal, and the
-    /// bound it is given.
-    checked: bool,
-    limit: usize,
+    /// The bound `verify` is given as the check of a signature with no literal.
+    checked: Option<usize>,
     within: Option<usize>,
     folded: bool,
     verify_cap: Option<u8>,
@@ -308,9 +320,8 @@ pub struct SignatureBuilder {
     all_of: Vec<Box<[u8]>>,
     any_of: Vec<Box<[u8]>>,
     verify: Option<Verify>,
-    /// Whether `verify` is the check of a signature with no literal.
-    checked: bool,
-    limit: usize,
+    /// The bound `verify` is given as the check of a signature with no literal.
+    checked: Option<usize>,
     within: Option<usize>,
     folded: bool,
     verify_cap: Option<u8>,
@@ -328,8 +339,7 @@ impl Default for SignatureBuilder {
             all_of: Vec::new(),
             any_of: Vec::new(),
             verify: None,
-            checked: false,
-            limit: 0,
+            checked: None,
             within: None,
             folded: false,
             verify_cap: Some(MAX_VERIFY),
@@ -358,7 +368,7 @@ impl SignatureBuilder {
     /// does, so a span that opens `ESC [ 32 m` and then a literal is anchored,
     /// however many sequences come first. `verify` still reads the whole span,
     /// codes included, and skips them with
-    /// [`after_codes`](crate::sub::core::terminal::after_codes). Needs an
+    /// [`after_codes`]. Needs an
     /// anchored literal.
     #[must_use]
     pub(crate) const fn after_codes(mut self, enabled: bool) -> Self {
@@ -374,7 +384,7 @@ impl SignatureBuilder {
     /// sequences in the first
     /// [`HEADER_MAX`](crate::sub::core::terminal::HEADER_MAX) bytes, so a span
     /// with more before its literal isn't anchored. `verify` skips them with
-    /// [`after_codes_capped`](crate::sub::core::terminal::after_codes_capped).
+    /// [`after_codes_capped`].
     #[must_use]
     pub(crate) const fn after_codes_capped(mut self) -> Self {
         self.anchor_at = AnchorAt::AfterCodes(CodeRun::Capped);
@@ -394,11 +404,12 @@ impl SignatureBuilder {
     }
 
     /// JSON object keys that must all appear, each as its quoted spelling in
-    /// `all_of`. An escape can spell a key another way, so a span with a
-    /// `\u00` escape of one of the keys' ASCII characters matches whatever the
-    /// keys, and so does any backslash when a key holds a `"`, `\`, `/` or a
-    /// byte outside printable ASCII. `within` doesn't bound that check, and a
-    /// signature with `any_of` literals keeps the literal rule alone.
+    /// `all_of`. An escape can spell a key another way, so a span with
+    /// `\u00` and the first hex digit of a key's ASCII character matches
+    /// whatever the keys, as `\u006` does for an `e`. So does any backslash
+    /// when a key holds a `"`, `\`, `/` or a byte outside printable ASCII.
+    /// `within` doesn't bound that check, and a signature with `any_of`
+    /// literals keeps the literal rule alone.
     #[must_use]
     pub fn json_keys<I, L>(mut self, keys: I) -> Self
     where
@@ -440,6 +451,7 @@ impl SignatureBuilder {
     #[must_use]
     pub const fn verify(mut self, verify: Verify) -> Self {
         self.verify = Some(verify);
+        self.checked = None;
         self
     }
 
@@ -450,11 +462,11 @@ impl SignatureBuilder {
     /// check is ruled out. A set still never fires it, which needs a literal
     /// to search for. The check must do a bounded amount of work however long
     /// the span, and answer `true` for a span it can't rule out within it.
+    /// It replaces a [`verify`](Self::verify), as one replaces it.
     #[must_use]
     pub const fn checked(mut self, verify: Verify, limit: usize) -> Self {
         self.verify = Some(verify);
-        self.checked = true;
-        self.limit = limit;
+        self.checked = Some(limit);
         self
     }
 
@@ -476,9 +488,9 @@ impl SignatureBuilder {
         self
     }
 
-    /// Most `verify` calls the signature makes on a span before an `any_of`
-    /// hit fires it unasked, or `None` to ask at every hit, so it fires only
-    /// where `verify` accepts. Default `Some(MAX_VERIFY)`.
+    /// Most hits `verify` refuses on a span before an `any_of` hit fires the
+    /// signature unasked, or `None` to ask at every hit, so it fires only where
+    /// `verify` accepts. Default `Some(MAX_VERIFY)`.
     #[must_use]
     pub const fn verify_cap(mut self, cap: Option<u8>) -> Self {
         self.verify_cap = cap;
@@ -516,8 +528,9 @@ impl SignatureBuilder {
     /// # Errors
     ///
     /// [`SignatureError::EmptyLiteral`] for an empty literal,
-    /// [`SignatureError::TooManyAllOf`] past [`MAX_ALL_OF`], and
-    /// [`SignatureError::VerifyWithoutLiteral`] for a `verify` and no literal.
+    /// [`SignatureError::TooManyAllOf`] past [`MAX_ALL_OF`],
+    /// [`SignatureError::VerifyWithoutLiteral`] for a `verify` and no literal,
+    /// and [`SignatureError::CheckedWithLiteral`] for a `checked` and one.
     pub fn build(self) -> Result<Signature, SignatureError> {
         let all = [&self.anchored, &self.all_of, &self.any_of];
         if all.iter().any(|lits| lits.iter().any(|l| l.is_empty())) {
@@ -529,8 +542,13 @@ impl SignatureBuilder {
                 max: MAX_ALL_OF,
             });
         }
-        if self.verify.is_some() && !self.checked && all.iter().all(|lits| lits.is_empty()) {
-            return Err(SignatureError::VerifyWithoutLiteral);
+        let literal_free = all.iter().all(|lits| lits.is_empty());
+        match self.checked {
+            Some(_) if !literal_free => return Err(SignatureError::CheckedWithLiteral),
+            None if literal_free && self.verify.is_some() => {
+                return Err(SignatureError::VerifyWithoutLiteral);
+            }
+            _ => {}
         }
         let folded = self.folded;
         // One case for every folded literal, so a set finds each spelling once.
@@ -596,7 +614,6 @@ impl SignatureBuilder {
             any_of: needles(any_of),
             verify: self.verify,
             checked: self.checked,
-            limit: self.limit,
             within: self.within,
             folded,
             verify_cap: self.verify_cap,
@@ -648,7 +665,7 @@ impl Signature {
     #[must_use]
     pub fn cost(&self) -> Option<crate::sub::signature::cost::Cost> {
         use crate::sub::signature::cost::{Cost, Linear, of};
-        if self.checked {
+        if self.checked.is_some() {
             return None;
         }
         let (literal, memmem) = (of("literal")?, of("memmem")?);
@@ -720,7 +737,10 @@ impl Signature {
                     Some(&b) => self.lone[usize::from(b >> 6)] >> (b & 63) & 1 == 1,
                     None => self.anchored.is_empty(),
                 };
-                opens && self.verify.is_none_or(|v| v(span, self.limit))
+                opens
+                    && self
+                        .verify
+                        .is_none_or(|v| v(span, self.checked.unwrap_or(0)))
             }
             Settle::Literals | Settle::Coded(_) => self.may_match_literals(span),
         }
@@ -733,7 +753,7 @@ impl Signature {
         }
         // With no literal to look for, `verify` alone is what `searched` asks.
         if self.all_of.is_empty() && self.any_of.is_empty() {
-            return self.verify.is_none_or(|v| v(span, self.limit));
+            return self.verify.is_none_or(|v| v(span, 0));
         }
         self.searched(span, &mut KeyEscape::default()).is_some()
     }
@@ -747,7 +767,7 @@ impl Signature {
             return None;
         }
         if self.any_of.is_empty() {
-            return self.verify.is_none_or(|v| v(span, self.limit)).then_some(0);
+            return self.verify.is_none_or(|v| v(span, 0)).then_some(0);
         }
         let Some(verify) = self.verify else {
             return self.first_any_of(head).map(|(_, at)| at);
@@ -794,16 +814,20 @@ impl Signature {
             .min()
     }
 
+    /// The bytes the signature takes, its literals included.
+    fn memory_usage(&self) -> usize {
+        let needles = self.all_of.iter().chain(&self.any_of);
+        let anchored = self.anchored.iter().map(|a| size_of_val(a) + a.len());
+        size_of_val(self)
+            + needles.map(Needle::memory_usage).sum::<usize>()
+            + anchored.sum::<usize>()
+    }
+
     /// Literals a search for this signature looks for.
     const fn searched_len(&self) -> usize {
         self.all_of.len() + self.any_of.len()
     }
 }
-
-/// The most literals, and the largest table, a set's automaton takes as a
-/// DFA: it reads a byte in one step where the default takes several.
-const DFA_LITERALS: usize = 1_024;
-const DFA_BYTES: usize = 1 << 20;
 
 /// The most signatures a scratch tracks as a bitset, whose words one `u64`
 /// indexes. A larger set sorts the signatures that fired instead.
@@ -813,36 +837,6 @@ const BITSET_MAX: usize = 64 * 64;
 /// searches for each one itself: a few SIMD searches cost less than one pass
 /// of the automaton over the span.
 const DIRECT_LITERALS: usize = 8;
-
-/// The bytes a DFA over `literals` takes: a state for each node of their
-/// trie, a transition of four bytes for each class of bytes they tell apart.
-fn dfa_estimate(literals: &[impl AsRef<[u8]>], folded: bool) -> usize {
-    let mut seen = [false; 256];
-    let mut sorted: Vec<Vec<u8>> = literals
-        .iter()
-        .map(|l| {
-            l.as_ref()
-                .iter()
-                .map(|&b| if folded { b.to_ascii_lowercase() } else { b })
-                .inspect(|&b| seen[usize::from(b)] = true)
-                .collect()
-        })
-        .collect();
-    sorted.sort_unstable();
-    let mut states = 1_usize;
-    let mut before: &[u8] = &[];
-    for literal in &sorted {
-        let shared = before
-            .iter()
-            .zip(literal)
-            .take_while(|(a, b)| a == b)
-            .count();
-        states = states.saturating_add(literal.len() - shared);
-        before = literal;
-    }
-    let classes = seen.iter().filter(|&&s| s).count() + 1;
-    states.saturating_mul(classes).saturating_mul(4)
-}
 
 /// How one literal counts toward one signature, with what the scan needs of
 /// the signature packed beside it so a hit reads one array.
@@ -867,8 +861,8 @@ const ANY_OF: u8 = u8::MAX;
 const ESCAPE: u8 = u8::MAX - 1;
 
 /// The uses of one literal: those in `start..every` count at its first hit
-/// on a span, and those in `every..end`, `any_of` uses with a `verify`, at
-/// each hit.
+/// on a span, and those in `every..end`, escapes and `any_of` uses with a
+/// `verify`, at each hit.
 #[derive(Debug, Clone, Copy)]
 struct Uses {
     start: usize,
@@ -915,14 +909,17 @@ struct Live {
 struct SpanMarks {
     /// The span starts with one of the signature's anchors.
     anchored: u32,
-    /// `refused` counts this span's verify calls.
+    /// `refused` counts this span's refusals.
     verified: u32,
     refused: u8,
 }
 
-/// Scratch for [`SignatureSet`] scans, reused across spans so a scan allocates
-/// nothing. Build one with [`SignatureSet::scratch`]. A default one is empty,
-/// and the first scan sizes it for the set it scans with.
+/// Scratch for [`SignatureSet`] scans, reused across spans.
+///
+/// A scan allocates only while its list of
+/// [`every_hit`](SignatureBuilder::every_hit) hits grows. Build one with
+/// [`SignatureSet::scratch`]. A default one is empty, and the first scan sizes
+/// it for the set it scans with.
 #[derive(Debug, Clone, Default)]
 pub struct SignatureScratch {
     /// Per signature, for the whole call.
@@ -1100,6 +1097,9 @@ pub struct SignatureMatch {
 /// automaton runs only for the signatures still possible, and no further than
 /// they need. When those hold only a few literals between them, each is
 /// searched for on its own instead.
+///
+/// An automaton is a full DFA of up to 4 MiB. Literals that need more go into
+/// one that takes several steps a byte, with the same matches.
 #[derive(Debug, Clone)]
 pub struct SignatureSet {
     /// The searched literals of exact signatures, then of folded ones, or of
@@ -1134,6 +1134,8 @@ pub struct SignatureSet {
     anchored: usize,
     /// A signature reports every hit, which only the automaton walk gives.
     every_hit: bool,
+    /// The longest searched literal, in bytes.
+    longest: usize,
 }
 
 /// Where a set's searched literals go.
@@ -1182,32 +1184,15 @@ impl<'a> Literals<'a> {
         }
     }
 
-    /// The automaton over the literals: a DFA when its table takes at most
-    /// `dfa_bytes`, past [`DFA_LITERALS`] only for a cap over [`DFA_BYTES`].
     fn automaton(
         &self,
         folded: bool,
         dfa_bytes: usize,
     ) -> Result<Option<LiteralScan>, SignatureError> {
-        if self.bytes.is_empty() {
-            return Ok(None);
-        }
-        let build = |kind| {
-            LiteralScan::with_kind(&self.bytes, folded, MatchKind::Standard, kind)
-                .map_err(automaton_error)
-        };
-        // The DFA has no size limit to set, so its table is bounded first.
-        let counted = self.bytes.len() <= DFA_LITERALS || dfa_bytes > DFA_BYTES;
-        let small = counted && dfa_estimate(&self.bytes, folded) <= dfa_bytes;
-        let dfa = small
-            .then(|| build(Some(AhoCorasickKind::DFA)))
-            .and_then(Result::ok)
-            .filter(|ac| ac.memory_usage() <= dfa_bytes);
-        // The default picks a DFA for 100 literals or fewer, whatever its size.
-        Ok(Some(match dfa {
-            Some(ac) => ac,
-            None => build(Some(AhoCorasickKind::ContiguousNFA)).or_else(|_| build(None))?,
-        }))
+        (!self.bytes.is_empty())
+            .then(|| LiteralScan::limited(&self.bytes, folded, MatchKind::Standard, dfa_bytes))
+            .transpose()
+            .map_err(automaton_error)
     }
 }
 
@@ -1238,14 +1223,19 @@ impl SignatureSet {
         Self::build(signatures, Fold::All { dfa_bytes })
     }
 
-    /// The bytes the literal automata take.
-    #[cfg(test)]
-    pub(crate) fn automaton_bytes(&self) -> usize {
-        self.automata
-            .iter()
-            .flatten()
-            .map(LiteralScan::memory_usage)
-            .sum()
+    /// The heap the set holds, in bytes.
+    pub(crate) fn memory_usage(&self) -> usize {
+        let automata = self.automata.iter().flatten();
+        let lists = self.anchors.iter().chain(&self.coded);
+        let anchors = lists.map(|l| size_of_val(&**l) + l.iter().map(|a| a.0.len()).sum::<usize>());
+        automata.map(LiteralScan::memory_usage).sum::<usize>()
+            + anchors.sum::<usize>()
+            + self.sigs.iter().map(Signature::memory_usage).sum::<usize>()
+            + size_of_val(&*self.anchors)
+            + size_of_val(&*self.uses)
+            + size_of_val(&*self.spans)
+            + size_of_val(&*self.metas)
+            + size_of_val(&*self.free)
     }
 
     fn build<'a, I>(signatures: I, fold: Fold) -> Result<Self, SignatureError>
@@ -1310,7 +1300,8 @@ impl SignatureSet {
                 lits.add(key(f.bytes()), false, use_(slot));
             }
             for literal in escape_literals(sig.escapes) {
-                lits.add(key(literal), false, use_(ESCAPE));
+                // Folding also finds `\U00`, no escape, which mustn't use up the one visit.
+                lits.add(key(literal), scan == 1, use_(ESCAPE));
             }
             let every = sig.every_hit && !sig.any_of.is_empty();
             every_hit |= every;
@@ -1363,6 +1354,8 @@ impl SignatureSet {
             literals[1].automaton(true, folded_dfa)?,
         ];
         let folded_base = literals[0].bytes.len();
+        let searched = literals.iter().flat_map(|l| &l.bytes);
+        let longest = searched.map(|l| l.len()).max().unwrap_or(0);
         let mut uses = Vec::new();
         let mut spans = Vec::new();
         for lits in literals {
@@ -1394,6 +1387,7 @@ impl SignatureSet {
             free_min,
             anchored,
             every_hit,
+            longest,
         })
     }
 
@@ -1437,6 +1431,17 @@ impl SignatureSet {
                     .filter(move |(literal, _, folded)| starts_with(rest, literal, *folded))
                     .map(|&(_, sig, _)| sig)
             })
+    }
+
+    /// A place in `span` no searched literal starts before, near the first
+    /// one, or `None` when it holds none.
+    pub(crate) fn first_literal(&self, span: &[u8]) -> Option<usize> {
+        let ends = self.automata.iter().flatten().filter_map(|ac| {
+            let first = ac.find_in(span, 0, span.len())?;
+            // A longer literal can start before the one that ends first.
+            Some(first.end().saturating_sub(self.longest))
+        });
+        ends.min()
     }
 
     /// Number of signatures in the set.
@@ -1565,7 +1570,7 @@ impl SignatureSet {
                 for hit in ac.find_overlapping_iter(head) {
                     let id = bases[k] + hit.pattern().as_usize();
                     let hit = (id, hit.start(), hit.end());
-                    self.visit::<false>(span, 0, hit, (epoch, span_epoch), scratch);
+                    self.visit::<false, EVERY>(span, 0, hit, (epoch, span_epoch), scratch);
                 }
             }
         }
@@ -1715,7 +1720,7 @@ impl SignatureSet {
                 for hit in ac.find_overlapping_iter(head) {
                     let id = bases[k] + hit.pattern().as_usize();
                     let hit = (id, hit.start(), hit.end());
-                    self.visit::<true>(span, s, hit, (epoch, span_epoch), scratch);
+                    self.visit::<true, true>(span, s, hit, (epoch, span_epoch), scratch);
                 }
             }
         }
@@ -1744,7 +1749,7 @@ impl SignatureSet {
     /// `POOLED` is a scan of span `s` of several: a signature's `live` lasts
     /// the call, so its `all_of` bitmask stops a literal counting twice and
     /// its anchor and verify cap are read from this span's marks.
-    fn visit<const POOLED: bool>(
+    fn visit<const POOLED: bool, const EVERY: bool>(
         &self,
         span: &[u8],
         s: usize,
@@ -1781,7 +1786,8 @@ impl SignatureSet {
                 }
             }
             if u.slot == ESCAPE {
-                if live.met < u.need {
+                // A folded automaton finds `\U00` too, which JSON gives no meaning.
+                if live.met < u.need && !span[start..end].contains(&b'U') {
                     live.met = u.need;
                     scratch.ready.push(u.sig);
                 }
@@ -1789,7 +1795,8 @@ impl SignatureSet {
             }
             if u.slot == ANY_OF {
                 let m = &self.metas[i];
-                if live.triggered && !m.every_hit {
+                let every = EVERY && m.every_hit;
+                if live.triggered && !every {
                     continue;
                 }
                 if from + k >= run.every {
@@ -1804,12 +1811,12 @@ impl SignatureSet {
                         &mut live.refused
                     };
                     let asks = m.verify_cap.is_none_or(|cap| *refused < cap);
-                    if asks && !m.verify.is_none_or(|v| v(span, start)) {
+                    if asks && m.verify.is_some_and(|v| !v(span, start)) {
                         *refused = refused.saturating_add(1);
                         continue;
                     }
                 }
-                if m.every_hit {
+                if every {
                     scratch.hits.push((u.sig, s, start));
                     if live.triggered {
                         continue;

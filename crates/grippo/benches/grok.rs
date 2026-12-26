@@ -17,6 +17,9 @@
     reason = "a bench pattern that fails to build is a bench bug"
 )]
 
+#[path = "common/sinks.rs"]
+mod sinks;
+
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
@@ -24,28 +27,13 @@ use regex::bytes::{CaptureLocations, Regex};
 
 use grippo::field::Edge;
 use grippo::grok::{Dialect, Grok, Library, Span, expand};
-use grippo::parse::{FieldSink, FieldValue, Parser, SinkMark};
-
-/// Counts fields so neither side pays for storing them.
-#[derive(Default)]
-struct Count(usize);
-
-impl<'a> FieldSink<'a> for Count {
-    fn field(&mut self, _name: &str, value: FieldValue<'a>) {
-        self.0 += value.bytes.len();
-    }
-    fn push_prefix(&mut self, _prefix: &str) {}
-    fn pop_prefix(&mut self) {}
-    fn mark(&self) -> SinkMark {
-        SinkMark(0)
-    }
-    fn rollback(&mut self, _mark: SinkMark) {}
-}
+use grippo::parse::{FieldSink, FieldValue, Parser};
 
 #[path = "common/grok_cases.rs"]
 mod grok_cases;
 
 use grok_cases::{CASES, OTHER};
+use sinks::Count;
 
 /// A pattern on the regex crate: its regex and the group of each capture.
 struct ByRegex {

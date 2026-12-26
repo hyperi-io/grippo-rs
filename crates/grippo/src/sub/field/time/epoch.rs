@@ -1,27 +1,32 @@
 // Project:   grippo
 // File:      crates/grippo/src/sub/field/time/epoch.rs
-// Purpose:   Counts from epochs other than 1970, and the decimal text an epoch count is written in
+// Purpose:   Counts of units from an epoch, and the decimal text a count is written in
 // Language:  Rust
 //
 // License:   Apache-2.0
 // Copyright: (c) 2026 HYPERI PTY LIMITED
 
-//! A count of units from an origin: `WebKit`, Cocoa, HFS+, Excel 1904, Julian day, Modified
+//! A count of units from an origin: 1970, `WebKit`, Cocoa, HFS+, Excel 1904, Julian day, Modified
 //! Julian day and the OLE date. Every count is read as decimal digits in 128-bit nanoseconds, so
 //! no step passes through a float or a [`Timestamp`]. [`plain`] rewrites a leading `+` and an
-//! exponent into the plain decimal the readers take.
+//! exponent into the plain decimal the reader takes.
 
 use jiff::Timestamp;
 
-use super::{EpochUnit, TimeError, run};
+use super::kernel::second_digits;
+use super::{EpochUnit, POW10, TimeError, run};
+use crate::sub::field::steps::decimal;
 
 const NS: i128 = 1_000_000_000;
 const DAY: i128 = 86_400 * NS;
 
-/// The most bytes [`plain`] writes: a sign, 30 whole digits, a point and 18 fraction digits.
-pub(super) const PLAIN_MAX: usize = 50;
+/// The fraction digits [`plain`] keeps: a nanosecond is 14 places into a day.
+const FRACTION: usize = 32;
 
-/// What a count may hold beyond its digits.
+/// The most bytes [`plain`] writes: a sign, 30 whole digits, a point, the fraction and the digit
+/// that stands for the rest of it.
+const PLAIN_MAX: usize = 33 + FRACTION;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rule {
     /// A sign and a fraction.
@@ -42,8 +47,23 @@ struct Linear {
     label: &'static str,
 }
 
-const fn linear_of(unit: EpochUnit) -> Option<Linear> {
-    Some(match unit {
+/// How `unit` counts, which [`EpochUnit::Auto`] takes from the `whole` units counted.
+fn linear_of(unit: EpochUnit, neg: bool, whole: i128) -> Result<Linear, TimeError> {
+    Ok(match unit {
+        EpochUnit::Seconds
+        | EpochUnit::Millis
+        | EpochUnit::Micros
+        | EpochUnit::Nanos
+        | EpochUnit::Auto => {
+            let whole = u64::try_from(whole).unwrap_or(u64::MAX);
+            let digits = second_digits(unit, neg, whole).ok_or(TimeError::UnitNeeded)?;
+            Linear {
+                origin: 0,
+                unit: i128::from(POW10[9 - digits]),
+                rule: Rule::Signed,
+                label: "an epoch timestamp",
+            }
+        }
         EpochUnit::WebKit => Linear {
             origin: -11_644_473_600 * NS,
             unit: 1_000,
@@ -86,7 +106,9 @@ const fn linear_of(unit: EpochUnit) -> Option<Linear> {
             rule: Rule::Ole,
             label: "an OLE date",
         },
-        _ => return None,
+        EpochUnit::FileTime | EpochUnit::DotNetTicks => {
+            unreachable!("invariant: parse reads a tick count apart")
+        }
     })
 }
 
@@ -99,12 +121,10 @@ impl Linear {
         {
             return Err(TimeError::Shape(self.label));
         }
-        // 18 digits are more than a nanosecond of any unit here, and keep `part * unit` in range.
-        let kept = &frac[..frac.len().min(18)];
-        let part = kept
-            .iter()
-            .fold(0_i128, |n, &b| n * 10 + i128::from(b - b'0'));
-        let sub = part * self.unit / 10_i128.pow(u32::try_from(kept.len()).unwrap_or(18));
+        // From the last digit up, so no product passes ten units.
+        let sub = frac.iter().rev().fold(0, |below, &b| {
+            (i128::from(b - b'0') * self.unit + below) / 10
+        });
         let days = whole.saturating_mul(self.unit);
         let offset = match (self.rule, neg) {
             (Rule::Ole, true) => sub - days,
@@ -115,34 +135,30 @@ impl Linear {
     }
 }
 
-/// The count in `h`, in `unit`, which is one of the units this module reads.
 pub(super) fn linear(h: &[u8], unit: EpochUnit) -> Result<Timestamp, TimeError> {
-    let spec = linear_of(unit)
-        .unwrap_or_else(|| unreachable!("invariant: parse reads the other units apart"));
     let mut buf = [0; PLAIN_MAX];
-    let text = plain(h, &mut buf).ok_or(TimeError::Shape(spec.label))?;
+    let Some(text) = plain(h, &mut buf) else {
+        return Err(TimeError::Shape(linear_of(unit, false, 0)?.label));
+    };
     let (neg, text) = match text {
         [b'-', rest @ ..] => (true, rest),
         _ => (false, text),
     };
     let whole = run(text, 0);
-    let count = text[..whole]
-        .iter()
-        .fold(0_i128, |n, &b| n * 10 + i128::from(b - b'0'));
-    spec.read(neg, count, text.get(whole + 1..).unwrap_or(&[]))
+    let count = decimal(&text[..whole]);
+    linear_of(unit, neg, count)?.read(neg, count, text.get(whole + 1..).unwrap_or(&[]))
 }
 
 /// The whole count `mag`, negative when `neg`, in `unit`.
 pub(super) fn linear_count(neg: bool, mag: u64, unit: EpochUnit) -> Result<Timestamp, TimeError> {
-    let spec = linear_of(unit)
-        .unwrap_or_else(|| unreachable!("invariant: parse reads the other units apart"));
-    spec.read(neg, i128::from(mag), &[])
+    let whole = i128::from(mag);
+    linear_of(unit, neg, whole)?.read(neg, whole, &[])
 }
 
 /// `h` as a decimal epoch count with no `+` and no exponent: `+1.5e3` is `1500` and `1e-2` is
-/// `0.01`. A fraction keeps its first 18 digits, more than any unit reads. None where `h` is no
-/// decimal number or holds more than 30 whole digits.
-pub(super) fn plain<'b>(h: &[u8], out: &'b mut [u8; PLAIN_MAX]) -> Option<&'b [u8]> {
+/// `0.01`. A fraction keeps its first [`FRACTION`] digits, and a 1 after them where one it drops
+/// isn't 0. None where `h` is no decimal number or holds more than 30 whole digits.
+fn plain<'b>(h: &[u8], out: &'b mut [u8; PLAIN_MAX]) -> Option<&'b [u8]> {
     let (neg, rest) = match h {
         [b'-', rest @ ..] => (true, rest),
         [b'+', rest @ ..] => (false, rest),
@@ -166,7 +182,7 @@ pub(super) fn plain<'b>(h: &[u8], out: &'b mut [u8; PLAIN_MAX]) -> Option<&'b [u
     // The digits with the point left out, and how many of them sit left of the point.
     let digits = whole + frac;
     let digit = |i: usize| if i < whole { rest[i] } else { rest[i + 1] };
-    let point = (i32::try_from(whole).ok()? + exp).max(-18);
+    let point = i32::try_from(whole).ok()?.saturating_add(exp);
     let left = usize::try_from(point.max(0)).ok()?;
     let first = (0..left.min(digits)).find(|&i| digit(i) != b'0');
     if first.map_or(0, |at| left - at) > 30 {
@@ -188,13 +204,13 @@ pub(super) fn plain<'b>(h: &[u8], out: &'b mut [u8; PLAIN_MAX]) -> Option<&'b [u
     }
     let zeros = usize::try_from(-point.min(0)).ok()?;
     let after = (left..digits).map(digit);
-    let mut fraction = std::iter::repeat_n(b'0', zeros)
-        .chain(after)
-        .take(18)
-        .peekable();
+    let mut fraction = std::iter::repeat_n(b'0', zeros).chain(after).peekable();
     if fraction.peek().is_some() {
         put(b'.');
-        fraction.for_each(put);
+        fraction.by_ref().take(FRACTION).for_each(&mut put);
+        if fraction.any(|b| b != b'0') {
+            put(b'1');
+        }
     }
     Some(&out[..len])
 }

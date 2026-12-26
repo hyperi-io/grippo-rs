@@ -9,14 +9,12 @@
 //! The parts every false-positive count shares.
 //!
 //! The format each line file was written in, the label a labelled file gives
-//! each value, the reviewer's verdicts on sampled finds, the arithmetic of
-//! `docs/false-positives.md`, the corpus id and the table writer.
+//! each value, the arithmetic of `docs/false-positives.md`, the corpus id and
+//! the table writer.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::net::IpAddr;
-use std::ops::Range;
-use std::sync::LazyLock;
 
 use sha2::{Digest, Sha256};
 
@@ -24,12 +22,6 @@ use crate::corpus::{self, MANIFEST, Mode, Record, Unit};
 
 /// A label needs this many values before its share counts.
 pub const MIN_LABEL: u32 = 30;
-
-/// The most finds of one rule a reviewer reads.
-pub const SAMPLE: usize = 50;
-
-/// True instances the scrub mix assumes per record.
-pub const TRUE_PER_RECORD: f64 = 1.0 / 1000.0;
 
 /// The value labels the labelled files give, each with what it holds.
 pub const LABELS: &[(&str, &str)] = &[
@@ -153,26 +145,6 @@ fn id_of(tiers: &str, files: &[(String, Vec<u8>)]) -> String {
         all.update(b"\n");
     }
     format!("{tiers}@{}", hex(&all.finalize()))
-}
-
-/// Whether the cache holds the local tier.
-///
-/// # Panics
-///
-/// When it holds only part of it, as [`corpus_id`] does.
-pub fn local_tier_present() -> bool {
-    let local: Vec<bool> = MANIFEST
-        .iter()
-        .filter(|s| s.mode == Mode::Local)
-        .flat_map(|s| s.files.iter().map(move |f| corpus::load(s, f).is_some()))
-        .collect();
-    let held = local.iter().filter(|&&h| h).count();
-    assert!(
-        held == 0 || held == local.len(),
-        "{held} of {} local corpus files are here: fetch the local tier whole",
-        local.len()
-    );
-    held > 0
 }
 
 /// Today's UTC date as the table writes it, or `GRIPPO_FP_DATE` when set.
@@ -339,9 +311,11 @@ pub fn tokens(line: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < line.len() {
+        let word = line[i..].split(|&b| b == b' ').next().unwrap_or_default();
         match line[i] {
             b' ' => i += 1,
-            open @ (b'"' | b'[') => {
+            // `[2001:db8::1]:443` closes its bracket before the word ends.
+            open @ (b'"' | b'[') if open == b'"' || !word.windows(2).any(|w| w == b"]:") => {
                 let close = if open == b'"' { b'"' } else { b']' };
                 let start = i + 1;
                 let mut j = start;
@@ -352,30 +326,30 @@ pub fn tokens(line: &[u8]) -> Vec<&[u8]> {
                 i = j + 1;
             }
             _ => {
-                let start = i;
-                while i < line.len() && line[i] != b' ' {
-                    i += 1;
-                }
-                out.push(&line[start..i]);
+                out.push(word);
+                i += word.len();
             }
         }
     }
     out
 }
 
+/// A request target as its path without the query, or as a whole URL.
+fn target<'a>(text: &'a [u8], push: &mut impl FnMut(&'static str, &'a [u8])) {
+    if text.starts_with(b"/") {
+        let path = text.split(|&b| b == b'?').next();
+        push("uripath", path.unwrap_or(text));
+    } else {
+        push("url", text);
+    }
+}
+
 /// Split a request line into its method, path and protocol labels.
 fn request<'a>(text: &'a [u8], push: &mut impl FnMut(&'static str, &'a [u8])) {
     let parts: Vec<&[u8]> = text.split(|&b| b == b' ').collect();
-    if let [method, target, _proto] = parts[..] {
+    if let [method, to, _proto] = parts[..] {
         push("method", method);
-        if target.starts_with(b"/") {
-            push(
-                "uripath",
-                target.split(|&b| b == b'?').next().unwrap_or(target),
-            );
-        } else {
-            push("url", target);
-        }
+        target(to, push);
     }
 }
 
@@ -383,6 +357,8 @@ fn request<'a>(text: &'a [u8], push: &mut impl FnMut(&'static str, &'a [u8])) {
 fn host_port<'a>(text: &'a [u8], push: &mut impl FnMut(&'static str, &'a [u8])) {
     if let Some(at) = text.iter().rposition(|&b| b == b':') {
         let host = &text[..at];
+        let bare = host.strip_prefix(b"[").and_then(|h| h.strip_suffix(b"]"));
+        let host = bare.unwrap_or(host);
         push(address(host), host);
         push("port", &text[at + 1..]);
     }
@@ -390,7 +366,12 @@ fn host_port<'a>(text: &'a [u8], push: &mut impl FnMut(&'static str, &'a [u8])) 
 
 /// The labelled values of one access, ALB, S3 or VPC flow line.
 fn column_values<'a>(format: &str, line: &'a [u8], push: &mut impl FnMut(&'static str, &'a [u8])) {
-    let t = tokens(line);
+    // Some access logs hold each whole record in quotes of its own, so the
+    // first quotes hold more than the address.
+    let whole = format == "access" && tokens(line).first().is_some_and(|t| t.contains(&b' '));
+    let inner = line.strip_prefix(b"\"").filter(|_| whole);
+    let inner = inner.and_then(|rest| rest.trim_ascii_end().strip_suffix(b"\""));
+    let t = tokens(inner.unwrap_or(line));
     match format {
         "access" if t.len() >= 7 => {
             push(address(t[0]), t[0]);
@@ -450,6 +431,7 @@ pub fn for_each_value(
     mut f: impl FnMut(&'static str, &[u8], &Record<'_>),
 ) -> usize {
     let mut n = 0;
+    let mut names: Vec<String> = Vec::new();
     let mut columns: Vec<Option<&'static str>> = Vec::new();
     let mut file_at = String::new();
     for_each_formatted(set, |format, record, _| {
@@ -472,27 +454,23 @@ pub fn for_each_value(
         match format {
             "zeek" => {
                 if let Some(rest) = line.strip_prefix(b"#fields\t") {
-                    columns = rest.split(|&b| b == b'\t').map(|c| Some(leak(c))).collect();
+                    let name = |c| String::from_utf8_lossy(c).into_owned();
+                    names = rest.split(|&b| b == b'\t').map(name).collect();
                 } else if let Some(rest) = line.strip_prefix(b"#types\t") {
-                    columns = columns
-                        .iter()
-                        .zip(rest.split(|&b| b == b'\t'))
+                    columns = (names.iter().zip(rest.split(|&b| b == b'\t')))
                         .map(|(name, kind)| {
-                            zeek_label(name.unwrap_or(""), std::str::from_utf8(kind).unwrap_or(""))
+                            zeek_label(name, std::str::from_utf8(kind).unwrap_or(""))
                         })
                         .collect();
                 } else if !line.starts_with(b"#") {
                     for (label, value) in columns.iter().zip(line.split(|&b| b == b'\t')) {
                         let Some(label) = *label else { continue };
-                        if value.contains(&b'X') && matches!(label, "epoch" | "interval") {
-                            continue;
+                        match label {
+                            "epoch" | "interval" if value.contains(&b'X') => {}
+                            "addr4" => push(address(value), value),
+                            "uripath" => target(value, &mut push),
+                            _ => push(label, value),
                         }
-                        let label = if label == "addr4" {
-                            address(value)
-                        } else {
-                            label
-                        };
-                        push(label, value);
                     }
                 }
             }
@@ -518,17 +496,6 @@ pub fn for_each_value(
         }
     });
     n
-}
-
-/// A Zeek column name, kept for the file's lines. Names repeat across files,
-/// so each distinct name is leaked once.
-fn leak(name: &[u8]) -> &'static str {
-    static NAMES: LazyLock<std::sync::Mutex<BTreeMap<Vec<u8>, &'static str>>> =
-        LazyLock::new(Default::default);
-    let mut names = NAMES.lock().expect("names");
-    names
-        .entry(name.to_vec())
-        .or_insert_with(|| Box::leak(String::from_utf8_lossy(name).into_owned().into_boxed_str()))
 }
 
 /// What a check accepted of each label: accepted and total values.
@@ -900,264 +867,6 @@ pub fn even_mix(shares: &Shares, names: &[&str]) -> Option<Mix> {
         counted,
         worst: worst.map(|(l, _)| l),
     })
-}
-
-/// Reviewed true finds a rule needs before its own true count replaces the
-/// reference mix of one in 1,000 records.
-pub const MIN_TRUE: u32 = 30;
-
-/// A reviewed figure: the point estimate from the sample, and the one from the
-/// upper bound the sample supports. The table prints the bound.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Reviewed {
-    /// From the sample's wrong share as it stands, rounded to nearest.
-    pub point: u8,
-    /// From the exact 95% upper bound on the sample's wrong share, rounded up.
-    pub bound: u8,
-}
-
-/// The reviewed figure of a rule that matched in `finds` of `records`
-/// records, whose sample of `sampled` of those records held `wrong` with at
-/// least one false match.
-///
-/// Every count is of records, so a record with several matches counts once.
-/// The true side is the rule's own true count where the sample holds
-/// [`MIN_TRUE`] or more true records, else the reference of one in 1,000
-/// records. A rule with no find has a point of 0, and a bound of the exact
-/// upper bound on 0 of `records`, scaled to the records, against the
-/// reference.
-pub fn reviewed(finds: u32, sampled: u32, wrong: u32, records: usize) -> Reviewed {
-    #[allow(clippy::cast_precision_loss, reason = "record counts far below 2^52")]
-    let reference = records as f64 * TRUE_PER_RECORD;
-    if finds == 0 {
-        let n = u32::try_from(records).unwrap_or(u32::MAX);
-        let w = upper(0, n, ALPHA) * f64::from(n);
-        return Reviewed {
-            point: 0,
-            bound: percent_up(w, w + reference),
-        };
-    }
-    let found = f64::from(finds);
-    let own_true = sampled.saturating_sub(wrong) >= MIN_TRUE;
-    let parts = |wrong_share: f64| {
-        let w = wrong_share * found;
-        let t = if own_true {
-            (1.0 - wrong_share) * found
-        } else {
-            reference
-        };
-        (w, w + t)
-    };
-    let point = if sampled == 0 {
-        1.0
-    } else {
-        f64::from(wrong) / f64::from(sampled)
-    };
-    let (w, whole) = parts(point);
-    let (w_up, whole_up) = parts(upper(wrong, sampled, ALPHA));
-    Reviewed {
-        point: percent(w, whole),
-        bound: percent_up(w_up, whole_up),
-    }
-}
-
-/// The worked figure of a check gated by a keyword whose checksum or range
-/// passes a share `p` of wrong candidates: one wrong candidate behind the
-/// keyword for each true one.
-pub fn gated(p: f64) -> u8 {
-    percent(p, 1.0 + p)
-}
-
-/// A reviewer's call on one sampled find.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Judgement {
-    /// The find is the thing the rule names.
-    True,
-    /// It isn't.
-    False,
-    /// The text can't settle it. Counted as wrong.
-    Unsure,
-}
-
-impl Judgement {
-    /// The judgement a verdict cell holds: `true`, `false` or `"unsure"`.
-    pub fn of(value: &toml::Value) -> Option<Self> {
-        match value {
-            toml::Value::Boolean(true) => Some(Self::True),
-            toml::Value::Boolean(false) => Some(Self::False),
-            toml::Value::String(s) if s == "unsure" => Some(Self::Unsure),
-            _ => None,
-        }
-    }
-}
-
-/// The reviewer's verdicts, `fp_review.toml` in the corpus root.
-///
-/// Each sampled match is keyed as [`Review::key`] writes it, `= true` when it is the thing the rule
-/// names, `false` when it isn't, `"unsure"` when the record can't settle it.
-pub static VERDICTS: LazyLock<BTreeMap<String, Judgement>> = LazyLock::new(|| {
-    let path = corpus::root().join("fp_review.toml");
-    let body = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    let table: toml::Table = body.parse().unwrap_or_else(|e| panic!("{path:?}: {e}"));
-    table
-        .iter()
-        .map(|(k, v)| {
-            let verdict = Judgement::of(v)
-                .unwrap_or_else(|| panic!("fp_review.toml: {k} is not true, false or \"unsure\""));
-            (k.clone(), verdict)
-        })
-        .collect()
-});
-
-/// One match a rule made: its key, the id of the record it sits in, and the
-/// whole record.
-#[derive(Debug, Clone)]
-struct Match {
-    key: String,
-    held: String,
-    record: String,
-}
-
-/// Every match of each rule, checked against the verdicts. The unit both
-/// sampled and counted is the record: a record is a find when the rule
-/// matches in it, and wrong when any of its matches is.
-#[derive(Debug, Default)]
-pub struct Review {
-    matches: BTreeMap<String, Vec<Match>>,
-    decided: BTreeMap<String, Decisions>,
-}
-
-/// What review made of one rule's records.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Verdict {
-    /// Records the rule matched in.
-    pub finds: u32,
-    /// Of those, records with every match reviewed.
-    pub sampled: u32,
-    /// Of those, records with a false or unsure match.
-    pub wrong: u32,
-    /// Of the wrong ones, those with no false match, only an unsure one.
-    pub unsure: u32,
-}
-
-/// The sample order of a record: the first 8 bytes of the sha256 of its id.
-fn rank(key: &str) -> u64 {
-    let hash = Sha256::digest(key.as_bytes());
-    u64::from_be_bytes(hash[..8].try_into().expect("8 bytes"))
-}
-
-impl Review {
-    /// The key of the match at `span` of `record` by `rule`, whose definition
-    /// hashes to `definition`.
-    ///
-    /// It holds where the match sits, the first 16 hex digits of the sha256 of
-    /// the matched bytes and of the whole record the reviewer read, and the
-    /// definition hash. A change anywhere in the record, or to the rule, makes
-    /// another key, so the match is reviewed again, never inherited.
-    pub fn key(rule: &str, definition: u64, record: &Record<'_>, span: Range<usize>) -> String {
-        let bytes = record.bytes.get(span.clone()).unwrap_or_default();
-        let matched = hex(&Sha256::digest(bytes)[..8]);
-        let whole = hex(&Sha256::digest(record.bytes)[..8]);
-        format!(
-            "{}@{}-{} {rule} {matched} {whole} {definition:016x}",
-            record.at(),
-            span.start,
-            span.end
-        )
-    }
-
-    /// Note the match at `span` of `record` by `rule`, keeping the whole
-    /// record so a reviewer sees all of it.
-    pub fn find(&mut self, rule: &str, definition: u64, record: &Record<'_>, span: Range<usize>) {
-        let bytes = record.bytes.get(span.clone()).unwrap_or_default();
-        let at = format!("{}-{}", span.start, span.end);
-        self.decided
-            .entry(rule.to_owned())
-            .or_default()
-            .note(&Item::new(record, bytes, &at), true);
-        self.matches
-            .entry(rule.to_owned())
-            .or_default()
-            .push(Match {
-                key: Self::key(rule, definition, record, span),
-                held: format!(
-                    "{} {}",
-                    record.at(),
-                    hex(&Sha256::digest(record.bytes)[..8])
-                ),
-                record: String::from_utf8_lossy(record.bytes).into_owned(),
-            });
-    }
-
-    /// The digest of the matches `rule` made. On a fixed corpus the matches
-    /// made settle the records left alone too.
-    pub fn decisions(&self, rule: &str) -> Decisions {
-        self.decided.get(rule).copied().unwrap_or_default()
-    }
-
-    /// The sample of each rule's records, up to [`SAMPLE`] picked by the hash
-    /// of their id, with the verdicts on every match in them.
-    ///
-    /// # Errors
-    ///
-    /// When any match in a sampled record has no verdict, since a figure from
-    /// part of a sample isn't one. Each such match comes back as its whole
-    /// record, a `# | ` comment line to each record line, then the line to
-    /// add, marked unsure until a reviewer decides.
-    pub fn verdicts(&self) -> Result<BTreeMap<String, Verdict>, Vec<String>> {
-        self.verdicts_from(&VERDICTS)
-    }
-
-    /// [`Review::verdicts`] against the verdicts `held`.
-    fn verdicts_from(
-        &self,
-        held: &BTreeMap<String, Judgement>,
-    ) -> Result<BTreeMap<String, Verdict>, Vec<String>> {
-        let mut out = BTreeMap::new();
-        let mut missing = Vec::new();
-        for (rule, matches) in &self.matches {
-            let mut records: BTreeMap<&str, Vec<&Match>> = BTreeMap::new();
-            for m in matches {
-                let keys = records.entry(&m.held).or_default();
-                if !keys.iter().any(|k| k.key == m.key) {
-                    keys.push(m);
-                }
-            }
-            let mut sample: Vec<(&str, Vec<&Match>)> = records.into_iter().collect();
-            sample.sort_by_key(|(id, _)| rank(id));
-            let mut v = Verdict {
-                finds: u32::try_from(sample.len()).unwrap_or(u32::MAX),
-                sampled: 0,
-                wrong: 0,
-                unsure: 0,
-            };
-            for (_, in_record) in sample.iter().take(SAMPLE) {
-                let judged: Vec<Option<Judgement>> = in_record
-                    .iter()
-                    .map(|m| held.get(&m.key).copied())
-                    .collect();
-                for (m, _) in in_record.iter().zip(&judged).filter(|(_, j)| j.is_none()) {
-                    let mut shown = String::new();
-                    for line in m.record.lines() {
-                        let _ = writeln!(shown, "# | {line}");
-                    }
-                    let _ = write!(shown, "{:?} = \"unsure\"", m.key);
-                    missing.push(shown);
-                }
-                let false_match = judged.contains(&Some(Judgement::False));
-                let unsure = judged.contains(&Some(Judgement::Unsure));
-                v.sampled += 1;
-                v.wrong += u32::from(false_match || unsure);
-                v.unsure += u32::from(unsure && !false_match);
-            }
-            out.insert(rule.clone(), v);
-        }
-        if missing.is_empty() {
-            Ok(out)
-        } else {
-            Err(missing)
-        }
-    }
 }
 
 /// One row of a lane's table, as `crates/grippo/src/sub/core/fp/<kind>.tsv` holds it.
@@ -1637,12 +1346,6 @@ mod tests {
 
     #[test]
     fn the_arithmetic_matches_the_docs() {
-        assert_eq!(gated(1.0 / 11.0), 8);
-        assert_eq!(gated(0.126), 11);
-        assert_eq!(gated(0.889), 47);
-        assert_eq!(reviewed(0, 0, 0, 85_900), Reviewed { point: 0, bound: 4 });
-        assert_eq!(reviewed(42, 18, 18, 85_900).point, 33);
-        assert_eq!(reviewed(1566, 50, 50, 85_900).point, 95);
         let mut s = Shares::default();
         for (label, accepted, total) in [("port", 30, 30), ("status", 30, 30), ("count", 0, 30)] {
             for i in 0..total {
@@ -1755,14 +1458,12 @@ mod tests {
         }
     }
 
-    /// A count of 10^8 bounds in constant memory and well under a second.
+    /// A count of 10^8 bounds in constant memory.
     #[test]
-    fn a_large_count_bounds_quickly() {
-        let started = std::time::Instant::now();
+    fn a_large_count_bounds_in_constant_memory() {
         let (k, n) = (100_000_000, 200_000_000);
         let up = upper(k, n, ALPHA);
         let low = lower(k, n, ALPHA);
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert!(up > 0.5 && up < 0.5001, "{up}");
         assert!(low < 0.5 && low > 0.4999, "{low}");
         assert!(binom_cdf(k, n, up) <= ALPHA);
@@ -1835,7 +1536,6 @@ mod tests {
     /// rounds to nearest.
     #[test]
     fn a_bound_never_prints_0() {
-        assert_eq!(reviewed(1, 1, 0, 1_000_000).bound, 1);
         assert_eq!(percent_up(1.0, 1000.0), 1);
         assert_eq!(percent_up(0.0, 1000.0), 0);
         assert_eq!(percent_up(6.0, 100.0), 6, "a whole number stays");
@@ -1852,43 +1552,6 @@ mod tests {
             }
         }
         assert_eq!(even_mix(&s, &["port"]), None);
-    }
-
-    /// 50 reviewed finds, all true, rule out a wrong share over 5.8%, so
-    /// 10,000 finds read 0 at the point and 6 at the bound.
-    #[test]
-    fn a_reviewed_bound_comes_from_the_sample() {
-        let r = reviewed(10_000, 50, 0, 85_900);
-        assert_eq!((r.point, r.bound), (0, 6));
-        let one = reviewed(10_000, 50, 1, 85_900);
-        assert!(one.bound > one.point && one.bound >= 10, "{one:?}");
-        assert_eq!(
-            reviewed(10, 0, 0, 85_900).bound,
-            percent_up(10.0, 10.0 + 85.9)
-        );
-    }
-
-    /// The rule's own true count replaces the reference only from 30 reviewed
-    /// true finds.
-    #[test]
-    fn thirty_true_finds_replace_the_reference_mix() {
-        let below = reviewed(1000, 29, 0, 1_000_000);
-        assert_eq!(below.point, 0);
-        assert_eq!(
-            below.bound, 9,
-            "29 true: 0 of 29 bounds at 9.8%, so 98 against the reference 1000"
-        );
-        assert_eq!(
-            reviewed(1000, 30, 0, 1_000_000).bound,
-            10,
-            "30 true: its own"
-        );
-        let few_true = reviewed(100, 40, 20, 1_000_000);
-        assert_eq!(
-            few_true.point,
-            percent(50.0, 1050.0),
-            "20 true: the reference"
-        );
     }
 
     /// A changed file, a relabelled one or another file set gives another id,
@@ -1983,92 +1646,6 @@ mod tests {
         };
         assert_ne!(result(3), result(4), "a match one byte longer");
         assert_ne!(result(0), result(1), "no match against an empty one");
-    }
-
-    /// A match's key names its span, its bytes, its whole record and its
-    /// rule's definition, so a changed record or rule is reviewed again.
-    #[test]
-    fn a_verdict_key_follows_the_match() {
-        let record = |bytes: &'static [u8]| Record {
-            source: "s",
-            file: "f",
-            line: 3,
-            bytes,
-            unit: Unit::Line,
-        };
-        let one = Review::key("r", 7, &record(b"key=abcd1234"), 4..12);
-        assert!(one.starts_with("s/f:3@4-12 r "), "{one}");
-        assert_ne!(one, Review::key("r", 7, &record(b"key=abcd1235"), 4..12));
-        assert_ne!(
-            one,
-            Review::key("r", 7, &record(b"pin=abcd1234"), 4..12),
-            "the same matched bytes in a changed record are reviewed again"
-        );
-        assert_ne!(one, Review::key("r", 8, &record(b"key=abcd1234"), 4..12));
-        assert_ne!(one, Review::key("r", 7, &record(b"key=abcd1234"), 0..3));
-        let mut review = Review::default();
-        review.find("r", 7, &record(b"a=x1 b=x1"), 2..4);
-        review.find("r", 7, &record(b"a=x1 b=x1"), 7..9);
-        review.find("r", 7, &record(b"a=y1"), 2..4);
-        let missing = review
-            .verdicts_from(&BTreeMap::new())
-            .expect_err("none judged");
-        assert_eq!(missing.len(), 3, "each match is a line to review");
-        let all_true: BTreeMap<String, Judgement> = review.matches["r"]
-            .iter()
-            .map(|m| (m.key.clone(), Judgement::True))
-            .collect();
-        assert_eq!(
-            review.verdicts_from(&all_true).expect("all judged")["r"],
-            Verdict {
-                finds: 2,
-                sampled: 2,
-                wrong: 0,
-                unsure: 0
-            },
-            "two matches in one record are one find"
-        );
-    }
-
-    /// No figure comes from a sample with a match unjudged: 30 true records
-    /// and 20 that each hold a false match and an unjudged one give no
-    /// verdict, and once judged, 20 wrong of 50.
-    #[test]
-    fn a_sample_with_a_match_unjudged_gives_no_figure() {
-        let lines: Vec<String> = (0..50).map(|i| format!("k=v{i} k=w{i}")).collect();
-        let mut review = Review::default();
-        let mut held = BTreeMap::new();
-        for (i, line) in lines.iter().enumerate() {
-            let record = Record {
-                source: "s",
-                file: "f",
-                line: i + 1,
-                bytes: line.as_bytes(),
-                unit: Unit::Line,
-            };
-            let first = 2..2 + line[2..].find(' ').unwrap_or(0);
-            review.find("r", 7, &record, first.clone());
-            let first_key = Review::key("r", 7, &record, first);
-            if i < 30 {
-                held.insert(first_key, Judgement::True);
-            } else {
-                let second = line.rfind('=').unwrap_or(0) + 1..line.len();
-                review.find("r", 7, &record, second.clone());
-                held.insert(first_key, Judgement::False);
-                held.insert(Review::key("r", 7, &record, second), Judgement::True);
-            }
-        }
-        assert_eq!(
-            review.verdicts_from(&held).expect("all judged")["r"].wrong,
-            20
-        );
-        let unjudged: Vec<String> = held.keys().filter(|k| k.contains("@8-")).cloned().collect();
-        for k in &unjudged {
-            held.remove(k);
-        }
-        assert_eq!(unjudged.len(), 20);
-        let missing = review.verdicts_from(&held).expect_err("partly judged");
-        assert_eq!(missing.len(), 20);
     }
 
     /// A write stopped between its two renames fails the published check
@@ -2205,11 +1782,34 @@ mod tests {
         assert_eq!(t[3], b"10/Oct/2000:13:55:36 -0700");
         assert_eq!(t[4], b"GET /a?b HTTP/1.0");
         assert_eq!(t[8], br#"x \"y\" z"#);
+        let whole = [b"\"", &line[..], b"\"\r"].concat();
+        let apart = [b"\"1.2.3.4\"", &line[7..]].concat();
+        for line in [&line[..], &whole, &apart] {
+            let mut seen = Vec::new();
+            column_values("access", line, &mut |l, v| seen.push((l, v.to_vec())));
+            assert!(seen.contains(&("addr4", b"1.2.3.4".to_vec())));
+            assert!(seen.contains(&("httpdate", t[3].to_vec())));
+            assert!(seen.contains(&("uripath", b"/a".to_vec())));
+            assert!(seen.contains(&("status", b"200".to_vec())));
+        }
+    }
+
+    #[test]
+    fn an_ipv6_address_keeps_its_port_and_a_path_loses_its_query() {
+        let line = br#"h 2026-12-06T00:00:00Z lb [2001:db8::1]:443 10.0.0.1:80 0 0 0 200 200 1 2 "GET /a?b HTTP/1.1" "x""#;
         let mut seen = Vec::new();
-        column_values("access", line, &mut |l, v| seen.push((l, v.to_vec())));
-        assert!(seen.contains(&("addr4", b"1.2.3.4".to_vec())));
-        assert!(seen.contains(&("uripath", b"/a".to_vec())));
-        assert!(seen.contains(&("status", b"200".to_vec())));
+        column_values("alb", line, &mut |l, v| seen.push((l, v)));
+        for want in [
+            ("addr6", &b"2001:db8::1"[..]),
+            ("port", b"443"),
+            ("uripath", b"/a"),
+            ("useragent", b"x"),
+        ] {
+            assert!(seen.contains(&want), "{want:?}");
+        }
+        for_each_value(CorpusSet::Committed, |label, value, r| {
+            assert!(label != "uripath" || !value.contains(&b'?'), "{}", r.at());
+        });
     }
 
     /// Every labelled format gives values, and every label it gives is listed.
@@ -2241,47 +1841,6 @@ mod tests {
         }
     }
 
-    /// A verdict is true, false or unsure, and anything else doesn't read.
-    #[test]
-    fn a_verdict_reads_three_ways() {
-        assert_eq!(
-            Judgement::of(&toml::Value::Boolean(true)),
-            Some(Judgement::True)
-        );
-        assert_eq!(
-            Judgement::of(&toml::Value::Boolean(false)),
-            Some(Judgement::False)
-        );
-        assert_eq!(
-            Judgement::of(&toml::Value::String("unsure".into())),
-            Some(Judgement::Unsure)
-        );
-        for bad in [
-            toml::Value::String("maybe".into()),
-            toml::Value::String("true".into()),
-            toml::Value::Integer(1),
-        ] {
-            assert_eq!(Judgement::of(&bad), None, "{bad:?}");
-        }
-    }
-
-    /// Every verdict names a file the manifest has.
-    #[test]
-    fn every_verdict_names_a_corpus_file() {
-        for key in VERDICTS.keys() {
-            // A path can hold spaces, so the key is read from its right.
-            let at = key.rsplitn(5, ' ').last().unwrap_or("");
-            let file = at.rsplit_once(':').map_or(at, |(f, _)| f);
-            assert!(
-                MANIFEST.iter().any(|s| s
-                    .files
-                    .iter()
-                    .any(|f| format!("{}/{}", s.id, f.path) == file)),
-                "fp_review.toml: {key} names no corpus file"
-            );
-        }
-    }
-
     /// A format is named on a line file of one format only.
     #[test]
     fn a_format_names_a_line_file_of_one_format() {
@@ -2293,73 +1852,22 @@ mod tests {
         }
     }
 
-    /// Each tier here, recounted: its id, its records and its note. The local
-    /// tier shows only where the cache holds it.
-    fn corpus_rows() -> Vec<(String, usize, &'static str)> {
-        let (mut committed, mut local) = (0usize, 0usize);
-        for s in MANIFEST.iter() {
+    /// The corpus list a recount of the committed tier gives.
+    fn corpus_list() -> String {
+        let mut records = 0;
+        for s in MANIFEST.iter().filter(|s| s.mode == Mode::Committed) {
             for f in &s.files {
-                if let Some(bytes) = corpus::load(s, f) {
-                    let n = match f.unit {
-                        Unit::Line => corpus::lines(&bytes)
-                            .filter(|(at, line)| !is_header(f, *at, line))
-                            .count(),
-                        Unit::File => 1,
-                    };
-                    match s.mode {
-                        Mode::Committed => committed += n,
-                        Mode::Local => local += n,
-                    }
-                }
+                let bytes = corpus::load(s, f).expect("a committed file");
+                records += match f.unit {
+                    Unit::Line => corpus::lines(&bytes)
+                        .filter(|(at, line)| !is_header(f, *at, line))
+                        .count(),
+                    Unit::File => 1,
+                };
             }
         }
-        let mut rows = vec![(
-            corpus_id(CorpusSet::Committed),
-            committed,
-            "the committed tier",
-        )];
-        if local > 0 {
-            rows.push((
-                corpus_id(CorpusSet::WithLocal),
-                committed + local,
-                "the committed and local tiers",
-            ));
-        }
-        rows
-    }
-
-    /// The corpus list a recount gives, against the one `held`: the committed
-    /// tier recounted, and the local tier only while a table names its id,
-    /// recounted where the cache holds it and kept as held where it doesn't.
-    /// Rows sort by id.
-    fn corpus_list(held: &str) -> String {
-        let named: Vec<String> = ["field.tsv", "parser.tsv", "scrub.tsv"]
-            .iter()
-            .filter_map(|t| std::fs::read_to_string(table_path(t)).ok())
-            .flat_map(|t| {
-                t.lines()
-                    .skip(1)
-                    .filter_map(|l| l.split('\t').nth(6).map(str::to_owned))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let mut rows: BTreeMap<String, String> = corpus_rows()
-            .into_iter()
-            .filter(|(id, ..)| id.starts_with("t1@") || named.contains(id))
-            .map(|(id, records, note)| (id.clone(), format!("{id}\t{records}\t{note}")))
-            .collect();
-        for line in held.lines().skip(1) {
-            let id = line.split('\t').next().unwrap_or("");
-            if !rows.contains_key(id) && named.iter().any(|n| n == id) {
-                rows.insert(id.to_owned(), line.to_owned());
-            }
-        }
-        let mut text = String::from("corpus\trecords\tnote\n");
-        for line in rows.values() {
-            text.push_str(line);
-            text.push('\n');
-        }
-        text
+        let id = corpus_id(CorpusSet::Committed);
+        format!("corpus\trecords\tnote\n{id}\t{records}\tthe committed tier\n")
     }
 
     /// The corpus list the docs print is what a recount of the corpus gives.
@@ -2368,7 +1876,7 @@ mod tests {
         let held = std::fs::read_to_string(table_path("corpora.tsv")).expect("corpora.tsv");
         assert_eq!(
             held,
-            corpus_list(&held),
+            corpus_list(),
             "corpora.tsv isn't what its recount gives: count it again with GRIPPO_FP_OUT"
         );
     }
@@ -2378,7 +1886,7 @@ mod tests {
     #[ignore = "a count run: GRIPPO_FP_OUT=corpora.tsv writes crates/grippo/src/sub/core/fp/corpora.tsv"]
     fn by_hand_count_the_corpus() {
         let path = table_path("corpora.tsv");
-        let text = corpus_list(&std::fs::read_to_string(&path).unwrap_or_default());
+        let text = corpus_list();
         println!("corpora.tsv:\n{text}");
         if std::env::var("GRIPPO_FP_OUT")
             .is_ok_and(|v| v.split(',').any(|f| f == "corpora.tsv" || f == "all"))
@@ -2398,7 +1906,8 @@ mod tests {
     fn a_corpus_id_names_its_tiers() {
         let id = corpus_id(CorpusSet::Committed);
         assert!(id.starts_with("t1@") && id.len() == 3 + 64, "{id}");
-        if local_tier_present() {
+        let here = |s: &corpus::Source| s.files.iter().all(|f| corpus::load(s, f).is_some());
+        if MANIFEST.iter().all(here) {
             assert!(corpus_id(CorpusSet::WithLocal).starts_with("t1+t2@"));
         }
     }

@@ -13,17 +13,11 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) mod address;
 pub mod cost;
 #[doc(hidden)]
 pub mod dialect;
 mod error;
-#[cfg(any(
-    feature = "format-ndjson",
-    feature = "framing",
-    feature = "json",
-    feature = "record",
-    feature = "xml"
-))]
 pub(crate) mod escape;
 pub mod fold;
 pub mod fp;
@@ -33,28 +27,32 @@ mod hint;
 pub mod lease;
 mod miss;
 pub mod number;
+mod own;
 pub mod path;
 #[cfg(feature = "strmatch")]
 pub(crate) mod rare;
+pub mod score;
 #[cfg(any(feature = "record", feature = "xml"))]
 pub(crate) mod siblings;
 #[cfg(any(
     feature = "format-ndjson",
     feature = "framing",
     feature = "json",
-    feature = "record"
+    feature = "record",
+    feature = "xml"
 ))]
 pub(crate) mod space;
 #[cfg(feature = "strmatch")]
 pub(crate) mod terminal;
 #[doc(hidden)]
 pub mod tier;
-mod value;
+pub(crate) mod value;
 
 pub use dialect::Dialect;
 pub use error::{Classify, ErrorClass};
 pub use hint::Hint;
 pub use miss::Miss;
+pub use own::CustomPart;
 pub use tier::{Tier, TierCounts};
 pub use value::{Kind, Value};
 

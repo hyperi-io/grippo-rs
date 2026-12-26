@@ -239,7 +239,7 @@ fn error_rows() -> Vec<Row> {
             "regex not allowed",
             "matches(a, \"x\")",
             Options::default(),
-            Want::Diags(vec![at(0..15, 1, 1, "matches(), which runs only with")]),
+            Want::Diags(vec![at(0..7, 1, 1, "matches(), which runs only with")]),
         ),
         row(
             "bare has without root_presence",
@@ -499,6 +499,7 @@ fn a_position_becomes_a_span_a_line_and_a_character_column() {
     ];
     for (name, text, error, span, line, col, msg) in table {
         let unread = Unread::Errors {
+            written: Vec::new(),
             source: text.to_owned(),
             errors: cel::ParseErrors {
                 errors: vec![error],
@@ -713,6 +714,7 @@ fn each_parser_gives_one_answer_and_the_route_is_the_one_asserted() {
         routed("a.all(x, x > 0)", Route::Pratt, Route::Pratt),
         routed("a.existsOne(x, x > 1)", Route::Pratt, Route::Antlr),
         routed("a.all(x, y, x > y)", Route::Pratt, Route::Antlr),
+        routed("a.all(x, x in {1: 1, 2: 2})", Route::Pratt, Route::Pratt),
         routed("a.`b-c` == 1", Route::Pratt, Route::Antlr),
         routed(&long_sum, Route::Antlr, Route::Antlr),
         routed("a == 0X1F", Route::Antlr, Route::Antlr),

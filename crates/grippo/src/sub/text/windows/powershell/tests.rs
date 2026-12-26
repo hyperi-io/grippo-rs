@@ -11,8 +11,8 @@ use std::borrow::Cow;
 use proptest::prelude::*;
 
 use super::{args, normalized};
-use crate::sub::text::shared_tests::corpus::for_each_record_of;
 use crate::sub::text::windows::argv;
+use crate::sub::text::windows::tests::corpus_command_lines;
 
 const EN_DASH: char = '\u{2013}';
 const EM_DASH: char = '\u{2014}';
@@ -108,13 +108,27 @@ fn a_backtick_escapes_the_next_character() {
         ("a`nb", "a\nb"),
         ("a`tb`0", "a\tb\0"),
         ("`$x", "$x"),
-        ("tail`", "tail"),
+        ("tail`", "tail`"),
+        ("\"open`", "open`"),
         ("\"a`nb\"", "a\nb"),
     ];
     for (text, want) in rows {
         assert_eq!(values(text), [want], "{text:?}");
     }
     assert_eq!(raw("a` b c"), ["a` b", "c"]);
+    // A tick that starts a word escapes its first character.
+    assert_eq!(values("`nfoo x"), ["\nfoo", "x"]);
+    assert_eq!(raw("`'a b"), ["`'a", "b"]);
+    // Between words it joins two lines, and inside one it takes the break.
+    for tick in ["`\n", "`\r\n", "`\r", "` \n", "`\n`\n", "`\n  `\t"] {
+        let text = format!("-Password {tick}  hunter2 {tick}-Port 1 {tick}");
+        assert_eq!(
+            values(&text),
+            ["-Password", "hunter2", "-Port", "1"],
+            "{tick:?}"
+        );
+    }
+    assert_eq!(values("a`\nb `"), ["a\nb"]);
 }
 
 #[test]
@@ -176,33 +190,11 @@ fn plain_words_borrow() {
     assert_eq!(owned, [false, true]);
 }
 
-/// Each line of the Sysmon and Security 4688 command lines of a PowerShell host.
-fn powershell_lines() -> Vec<String> {
-    let mut lines = Vec::new();
-    for_each_record_of(&["xml-lines"], |r| {
-        let text = String::from_utf8_lossy(r.bytes);
-        let mut rest: &str = &text;
-        let tag = "Name='CommandLine'>";
-        while let Some(at) = rest.find(tag) {
-            rest = &rest[at + tag.len()..];
-            let end = rest.find("</Data>").unwrap_or(rest.len());
-            let line = rest[..end].replace("&gt;", ">").replace("&amp;", "&");
-            if line.to_ascii_lowercase().contains("powershell") {
-                lines.push(line);
-            }
-        }
-        if let Some(line) = text.strip_prefix("\tProcess Command Line:\t")
-            && line.to_ascii_lowercase().contains("powershell")
-        {
-            lines.push(line.trim_end_matches(['\r', '\n']).to_owned());
-        }
-    });
-    lines
-}
-
 /// What holds for any text: the words are ordered spans on char boundaries
-/// with only white space between them, and a borrowed value is the span.
+/// with only white space and joined lines between them, and a borrowed value is
+/// the span.
 fn check_text(text: &str) {
+    let between = |c: char| c == '`' || super::is_break(c);
     let spans: Vec<_> = args(text).collect();
     let mut end = 0;
     for span in &spans {
@@ -212,14 +204,14 @@ fn check_text(text: &str) {
         );
         assert!(
             text.get(end..span.start)
-                .is_some_and(|gap| gap.chars().all(super::is_break))
+                .is_some_and(|gap| gap.chars().all(between))
         );
         assert!(text.get(span.clone()).is_some(), "{text:?}: {span:?}");
         end = span.end;
     }
     assert!(
         text.get(end..)
-            .is_some_and(|rest| rest.chars().all(super::is_break))
+            .is_some_and(|rest| rest.chars().all(between))
     );
     let words: Vec<_> = normalized(text).collect();
     assert_eq!(
@@ -235,7 +227,8 @@ fn check_text(text: &str) {
 
 #[test]
 fn real_powershell_command_lines() {
-    let lines = powershell_lines();
+    let mut lines = corpus_command_lines();
+    lines.retain(|line| line.to_ascii_lowercase().contains("powershell"));
     assert!(
         lines.len() >= 20,
         "{} PowerShell command lines",

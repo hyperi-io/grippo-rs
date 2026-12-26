@@ -19,6 +19,8 @@ use super::*;
 /// The prefixes every table path is read with.
 const PREFIXES: &[(&str, &str)] = &[("e", "urn:e"), ("f", "urn:f"), ("g", "urn:g")];
 
+const MANY_PREFIXES: &[u8] = br#"<r xmlns:p="urn:f" xmlns:a="1" xmlns:b="1" xmlns:c="1" xmlns:d="1" xmlns:g="1" xmlns:h="1" xmlns:i="1" xmlns:j="1" xmlns:k="1" xmlns:l="1" xmlns:m="1" xmlns:n="1" xmlns:o="1" xmlns:q="1" xmlns:s="1" xmlns:t="1"><s xmlns:p="urn:e"><p:a>1</p:a></s><p:b>2</p:b></r>"#;
+
 /// A slot as a comparable answer, its offsets aside.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Want {
@@ -335,6 +337,19 @@ fn cases() -> Vec<(&'static [u8], &'static str, Want)> {
         (br"<r><a><![CDATA[]]></a></r>", "r.a", empty("")),
         (br"<r><a>&#32;&#x9;</a></r>", "r.a", empty(" \t")),
         (br"<r><a>&#32;x</a></r>", "r.a", text(" x")),
+        // Past 16 declarations, an inner one still hides an outer one, and only
+        // inside its element.
+        (MANY_PREFIXES, "r.s.e:a", text("1")),
+        (MANY_PREFIXES, "r.f:b", text("2")),
+        (MANY_PREFIXES, "r.s.f:a", field(2)),
+        // A reference in CDATA is the characters it's written in.
+        (br"<r><a><![CDATA[&#32;]]></a></r>", "r.a", text("&#32;")),
+        (br"<r><a><![CDATA[&#32;]]></a></r>", "r.a.b", wrong(2)),
+        (
+            b"<r><a>&#00000000000000000000000000000000000065;</a></r>",
+            "r.a",
+            text("A"),
+        ),
         // Entities and line ends.
         (
             br"<r><a>&#65;&#x42;&#x0043;&lt;&gt;&apos;&quot;&amp;</a></r>",
@@ -518,16 +533,15 @@ fn table_read_together() {
         );
         let values = paths.read_with(doc, &mut slots);
         assert_eq!(values.len(), mine.len());
+        let whole = std::str::from_utf8(doc).is_ok_and(|d| Document::parse(d).is_ok());
         for ((_, text, expected), got) in mine.iter().zip(values.iter()) {
             // A fault later in the document can only turn an answer into Malformed.
             let got = want(got);
             assert!(
-                got == *expected || got == BAD,
+                got == *expected || (got == BAD && !whole),
                 "{text}: {got:?}, alone {expected:?}"
             );
         }
-        let event = doc == EVENT;
-        assert!(!event || values.iter().all(|s| s != Slot::Malformed));
     }
 }
 
@@ -633,7 +647,9 @@ fn found_values_borrow_when_they_can() {
 #[test]
 fn path_text_is_checked() {
     let syntax = |at| move |e: &XmlPathError| matches!(e, XmlPathError::Syntax { offset: a, .. } if *a == at);
+    let deep = vec!["a"; MAX_STEPS + 1].join(".");
     let cases: &[(&str, &dyn Fn(&XmlPathError) -> bool)] = &[
+        (&deep, &syntax(2 * MAX_STEPS)),
         ("", &|e| *e == XmlPathError::Empty),
         ("a..b", &syntax(2)),
         (".a", &syntax(0)),
@@ -675,6 +691,12 @@ fn path_text_is_checked() {
         XmlPath::parse("a[0]").unwrap(),
         XmlPath::parse("a").unwrap()
     );
+    let deepest = &deep[2..];
+    let doc = ["<a>".repeat(MAX_STEPS), "</a>".repeat(MAX_STEPS)].concat();
+    let paths = Paths::new([XmlPath::parse(deepest).unwrap()]);
+    let mut slots = Slots::new();
+    let values = paths.read_with(doc.as_bytes(), &mut slots);
+    assert_eq!(values.get(0).map(want), Some(empty("")));
     assert!(XmlPath::parse("xml:a@xml:lang").is_ok());
     assert!(XmlPath::parse_prefixed("p:a.b", &[("p", "urn:p")]).is_ok());
 }
@@ -749,7 +771,7 @@ fn item(element: impl Strategy<Value = El>) -> impl Strategy<Value = Item> {
         3 => element.prop_map(Item::El),
         2 => prop::sample::select(&["x", " ", "\n  ", "a &amp; b", "&lt;t&gt;", "&#32;", "1"][..])
             .prop_map(Item::Text),
-        1 => prop::sample::select(&["", " ", "c <d> &"][..]).prop_map(Item::Cdata),
+        1 => prop::sample::select(&["", " ", "c <d> &", "&#32;"][..]).prop_map(Item::Cdata),
         1 => Just(Item::Comment),
         1 => Just(Item::Pi),
     ]

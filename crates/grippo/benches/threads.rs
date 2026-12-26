@@ -40,8 +40,15 @@
     reason = "a grok pattern names its captures in braces"
 )]
 
+#[path = "common/sinks.rs"]
+mod sinks;
+
+#[cfg(feature = "metrics")]
+use std::collections::HashMap;
 use std::hint::black_box;
 use std::sync::mpsc;
+#[cfg(feature = "metrics")]
+use std::sync::{Arc, Mutex, atomic::AtomicU64};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -49,33 +56,17 @@ use criterion::measurement::WallTime;
 use criterion::{BenchmarkGroup, Criterion, criterion_group, criterion_main};
 use grippo::format::Formats;
 use grippo::grok::Grok;
-use grippo::parse::{
-    FieldSink, FieldValue, ParsePlan, ParseStatus, Parsed, Parser, ScanScratch, SinkMark,
-};
+use grippo::parse::{ParsePlan, ParseStatus, Parsed, Parser, ScanScratch};
 use grippo::scrub::{Report, ScrubScratch, Scrubber};
-use grippo::strmatch::{StrMatcher, Tier};
+use grippo::strmatch::{StrMatcher, StrMatcherSet, Tier};
+use sinks::Count;
 
 type Group<'a> = BenchmarkGroup<'a, WallTime>;
 
-/// Counts field bytes so no arm pays for storing them.
-#[derive(Default)]
-struct Count(usize);
-
-impl<'a> FieldSink<'a> for Count {
-    fn field(&mut self, _name: &str, value: FieldValue<'a>) {
-        self.0 += value.bytes.len();
-    }
-    fn push_prefix(&mut self, _prefix: &str) {}
-    fn pop_prefix(&mut self) {}
-    fn mark(&self) -> SinkMark {
-        SinkMark(0)
-    }
-    fn rollback(&mut self, _mark: SinkMark) {}
-}
-
-/// Keeps each counter as one atomic every thread adds to.
+/// Keeps each counter as one atomic that every thread and engine adds to.
 #[cfg(feature = "metrics")]
-struct Atomics;
+#[derive(Default)]
+struct Atomics(Mutex<HashMap<metrics::Key, Arc<AtomicU64>>>);
 
 #[cfg(feature = "metrics")]
 impl metrics::Recorder for Atomics {
@@ -100,9 +91,9 @@ impl metrics::Recorder for Atomics {
         _: metrics::SharedString,
     ) {
     }
-    fn register_counter(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
-        let count = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        metrics::Counter::from_arc(count)
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let mut held = self.0.lock().unwrap();
+        metrics::Counter::from_arc(Arc::clone(held.entry(key.clone()).or_default()))
     }
     fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
         metrics::Gauge::noop()
@@ -119,6 +110,7 @@ impl metrics::Recorder for Atomics {
 const SYSLOG_CEF: &[u8] = b"<34>1 2026-11-27T13:55:36.123Z web-01 app 1234 ID47 - \
     CEF:0|Acme|Gate|1.0|100|Login|5|src=10.0.0.1 dst=10.0.0.2 suser=alice msg=ok";
 
+// The access line is after Apache's example: <https://httpd.apache.org/docs/2.4/logs.html>.
 const ACCESS: &[u8] = br#"127.0.0.1 - frank [10/Oct/2000:13:55:36 -0700] "GET /apache_pb.gif HTTP/1.0" 200 2326 "http://www.example.com/start.html" "Mozilla/4.08 [en] (Win98; I ;Nav)""#;
 
 const FLOW: &[u8] = b"10.0.0.1:443 -> 10.0.0.2:51234 tcp";
@@ -146,7 +138,7 @@ const HEAD_START: Duration = Duration::from_millis(2);
 /// One bench at `threads` threads, kept alive for all of it, so a worker
 /// that owns a pool's fast slot keeps it as a long-lived thread would. Each
 /// sample runs `iters` records on every worker from one start time, and
-/// takes the slowest worker's time. `worker` builds one thread's record
+/// takes the time from that start to the last worker's end. `worker` builds one thread's record
 /// routine, with the scratch it keeps.
 ///
 /// A worker waits on a clock and never on a peer, and answers on a channel
@@ -169,11 +161,10 @@ where
                         while Instant::now() < start {
                             std::hint::spin_loop();
                         }
-                        let began = Instant::now();
                         for _ in 0..iters {
                             record();
                         }
-                        if done.send(began.elapsed()).is_err() {
+                        if done.send(start.elapsed()).is_err() {
                             return;
                         }
                     }
@@ -358,53 +349,78 @@ fn scrub_arms(c: &mut Criterion, counts: &[usize]) {
     }
 }
 
-/// A Regex-tier matcher's `is_match` and `find` on a hit, the per-record test
-/// a rules engine runs.
-fn strmatch_arms(c: &mut Criterion, counts: &[usize]) {
-    let pattern = r"user=\w+ action=(login|logout)";
-    let line: &[u8] = b"2026-11-28T11:02:07.123Z INFO web03 request_id=req_abc123 user=alice action=login src=10.0.0.1";
-    // A matcher no thread has searched, checked on a twin, so the first worker
-    // to search it owns its pool's fast slot as an application's would.
-    let matcher = || {
-        let twin = StrMatcher::new(pattern).unwrap();
-        assert_eq!(twin.tier(), Tier::Regex);
-        assert!(twin.is_match(line));
-        StrMatcher::new(pattern).unwrap()
-    };
-    for (name, find) in [("is_match", false), ("find", true)] {
-        let record = move |m: &StrMatcher| {
-            if find {
-                black_box(m.find(black_box(line)));
-            } else {
-                black_box(m.is_match(black_box(line)));
-            }
-        };
-        let mut g = c.benchmark_group(format!("threads/strmatch_{name}"));
-        for &threads in counts {
-            let shared = matcher();
-            scaled(&mut g, "shared", threads, || || record(&shared));
-            // Searched first on this thread, which then owns the fast slot.
-            let warm = matcher();
-            record(&warm);
-            scaled(&mut g, "shared_warm", threads, || || record(&warm));
-            scaled(&mut g, "own", threads, || {
-                let own = matcher();
-                move || record(&own)
-            });
-            // The regex crate's own pool, the control.
-            let regex = &regex::bytes::Regex::new(pattern).unwrap();
-            scaled(&mut g, "regex", threads, move || {
-                move || {
-                    if find {
-                        black_box(regex.find(black_box(line)));
-                    } else {
-                        black_box(regex.is_match(black_box(line)));
-                    }
-                }
-            });
-        }
-        g.finish();
+/// A search shared by the threads, beside the regex crate's. `matcher` builds
+/// one no thread has searched, so the first worker to search it owns its pool's
+/// fast slot as an application's would.
+fn search_arms<M: Sync, R: Sync>(
+    c: &mut Criterion,
+    counts: &[usize],
+    name: &str,
+    matcher: impl Fn() -> M + Sync,
+    record: impl Fn(&M) -> bool + Copy + Sync,
+    (regex, by_regex): (&R, impl Fn(&R) -> bool + Copy + Sync),
+) {
+    let mut g = c.benchmark_group(format!("threads/{name}"));
+    for &threads in counts {
+        let shared = matcher();
+        scaled(&mut g, "shared", threads, || {
+            || _ = black_box(record(&shared))
+        });
+        // Searched first on this thread, which then owns the fast slot.
+        let warm = matcher();
+        assert_eq!(record(&warm), by_regex(regex), "{name}");
+        scaled(&mut g, "shared_warm", threads, || {
+            || _ = black_box(record(&warm))
+        });
+        scaled(&mut g, "own", threads, || {
+            let own = matcher();
+            move || _ = black_box(record(&own))
+        });
+        scaled(&mut g, "regex", threads, || {
+            || _ = black_box(by_regex(regex))
+        });
     }
+    g.finish();
+}
+
+/// A Regex-tier matcher's `is_match` and `find` on a hit, the per-record test
+/// a rules engine runs, and a set's `is_match` on a line none of it matches.
+fn strmatch_arms(c: &mut Criterion, counts: &[usize]) {
+    let line: &[u8] = b"2026-11-28T11:02:07.123Z INFO web03 request_id=req_abc123 user=alice action=login src=10.0.0.1";
+    let pattern = r"user=\w+ action=(login|logout)";
+    let matcher = || {
+        let matcher = StrMatcher::new(pattern).unwrap();
+        assert_eq!(matcher.tier(), Tier::Regex);
+        matcher
+    };
+    let regex = &regex::bytes::Regex::new(pattern).unwrap();
+    assert!(regex.is_match(line), "the arms time a hit");
+    let hit = |m: &StrMatcher| m.is_match(black_box(line));
+    let by_regex = |r: &regex::bytes::Regex| r.is_match(black_box(line));
+    search_arms(
+        c,
+        counts,
+        "strmatch_is_match",
+        matcher,
+        hit,
+        (regex, by_regex),
+    );
+    let hit = |m: &StrMatcher| m.find(black_box(line)).is_some();
+    let by_regex = |r: &regex::bytes::Regex| r.find(black_box(line)).is_some();
+    search_arms(c, counts, "strmatch_find", matcher, hit, (regex, by_regex));
+
+    let patterns = [
+        r"python-requests/\d+\.\d+",
+        r"curl/[78]\.\d+",
+        r"\.\./\.\./",
+        r"status=5\d\d",
+    ];
+    let set = || StrMatcherSet::new(patterns).unwrap();
+    let regex = &regex::bytes::RegexSet::new(patterns).unwrap();
+    assert!(!regex.is_match(line), "the set's arms time a miss");
+    let hit = |m: &StrMatcherSet| m.is_match(black_box(line));
+    let by_regex = |r: &regex::bytes::RegexSet| r.is_match(black_box(line));
+    search_arms(c, counts, "strmatch_set", set, hit, (regex, by_regex));
 }
 
 fn bench(c: &mut Criterion) {
@@ -414,7 +430,7 @@ fn bench(c: &mut Criterion) {
     scrub_arms(c, &counts);
     #[cfg(feature = "metrics")]
     {
-        metrics::set_global_recorder(Atomics).unwrap();
+        metrics::set_global_recorder(Atomics::default()).unwrap();
         parse_arms(c, &counts, "_counted");
     }
 }

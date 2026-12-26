@@ -67,9 +67,16 @@
 // Generated code names this crate `::grippo`, as it would from outside.
 extern crate self as grippo;
 
+// A build with either feature and no engine that logs or counts leaves its crate unused.
+#[cfg(feature = "metrics")]
+use metrics as _;
+#[cfg(feature = "tracing")]
+use tracing as _;
+
 // These features turn every other one on, so a build with all of them reports dead code.
 #[cfg_attr(
     not(all(
+        feature = "check",
         feature = "compose",
         feature = "convert",
         feature = "domain",
@@ -82,6 +89,7 @@ extern crate self as grippo;
         feature = "macros",
         feature = "metrics",
         feature = "parse-both-paths",
+        feature = "regex",
         feature = "schemars",
         feature = "scrub-json",
         feature = "scrub-phone",
@@ -114,13 +122,19 @@ pub mod fp {
         Basis, FpEstimate, Method, NO_THRESHOLD, all, definition_hash, of, of_in,
     };
 }
-pub use crate::sub::core::{Classify, Dialect, ErrorClass, Hint, Kind, Tier, TierCounts, Value};
+/// Whether a primitive earns its place, as a score out of 10.
+pub mod score {
+    pub use crate::sub::core::score::{FLOOR, Job, PASS, Score, all, of};
+}
+pub use crate::sub::core::{
+    Classify, CustomPart, Dialect, ErrorClass, Hint, Kind, Tier, TierCounts, Value,
+};
 
 /// Regex patterns, run on the cheapest engine that gives the same answer.
 #[cfg(feature = "strmatch")]
 pub mod strmatch {
     pub use crate::sub::strmatch::strmatch::{
-        BacktrackLimitError, BuildError, Captures, Dialect, FindIter, LiteralSet,
+        BacktrackLimitError, BuildError, Captures, Dialect, FindIter, Hold, LiteralSet,
         LiteralSetBuilder, MAX_ALL_OF, MAX_VERIFY, Match, OnBelowMin, ReplaceError, ReplaceSyntax,
         Replacement, SetMatch, Signature, SignatureBuilder, SignatureError, SignatureMatch,
         SignatureScratch, SignatureSet, Specificity, StrMatcher, StrMatcherBuilder, StrMatcherSet,
@@ -133,12 +147,18 @@ pub mod strmatch {
 #[cfg(feature = "strmatch")]
 pub use crate::strmatch::LiteralSet;
 
+#[cfg(feature = "regex")]
+#[doc(inline)]
+pub use crate::sub::strmatch::strmatch::drop_in as regex;
+
 #[cfg(feature = "parse")]
 pub mod parse;
 
 /// Field parsers for the common grok patterns.
 #[cfg(feature = "field")]
 pub mod field {
+    #[cfg(feature = "semver")]
+    pub use crate::sub::field::field::SEMVER;
     pub use crate::sub::field::field::{Edge, FIELDS, Field, Scan, checked, field, validator};
 }
 
@@ -172,6 +192,18 @@ pub mod grok {
         Capture, Compiled, Dialect, Expanded, Filter, Grok, GrokBuildError, GrokBuilder,
         GrokConfig, GrokError, Library, MAX_CAPTURES, Span, date_pattern, expand,
     };
+}
+
+/// The checks grippo's own fields pass, for a field or a CEL function of your
+/// own, called from your own tests.
+///
+/// [`check::field`] holds a field to its regex. With `expr-cel` on as well,
+/// `check::function` holds a CEL function to its examples.
+#[cfg(feature = "check")]
+pub mod check {
+    #[cfg(feature = "expr-cel")]
+    pub use crate::sub::check::function;
+    pub use crate::sub::check::{Report, field};
 }
 
 /// Typed primitives composed into a parser, with no pattern text.
@@ -245,8 +277,8 @@ pub mod __private {
     pub use crate::sub::field::field::ByteClass;
     #[cfg(feature = "grok")]
     pub use crate::sub::grok::__private::{
-        Class, Compiled, FIELDS, Op, Scan, Steps, UNSET, Walk, find, fuel, memchr, memmem, ops,
-        pair, pay_read, scan, settle,
+        Class, Compiled, FIELDS, Op, Scan, Steps, UNSET, Walk, find, memchr, memmem, ops, pair,
+        pay_read, scan, settle,
     };
     #[cfg(feature = "grok-meter")]
     pub use crate::sub::grok::__private::{meter_matched, meter_read, meter_reset};
@@ -349,12 +381,12 @@ pub mod scrub {
     #[cfg(all(feature = "record", feature = "xml"))]
     pub use crate::sub::scrub::scrub::XmlBytes;
     pub use crate::sub::scrub::scrub::{
-        AllowMarker, AllowlistConfig, BUNDLED, CommandSpec, Entry, FIELD_RULE, FindKind, Finding,
-        GITLEAKS, HASH_ALGORITHM, HashKey, Layer, Layers, LogFp, MIN_HASH_KEY, PII_REGIONS,
-        PII_RULES, PiiConfig, PolicyBuilder, Redaction, Report, RuleConfig, RuleId, RuleList,
-        RuleSpec, Scrub, ScrubError, ScrubRules, ScrubRulesBuilder, ScrubScratch, Scrubber,
-        SkipReason, SkipTarget, Skipped, Strictness, TextBytes, UnknownLogFp, UnknownRule, field,
-        known_rules, rule_token,
+        AllowMarker, AllowlistConfig, BUNDLED, CheckDigit, CommandSpec, Entry, FIELD_RULE,
+        FindKind, Finding, GITLEAKS, HASH_ALGORITHM, HashKey, Layer, Layers, LogFp, MIN_HASH_KEY,
+        NumberCheck, PII_REGIONS, PII_RULES, PiiConfig, PolicyBuilder, Redaction, Report,
+        RuleConfig, RuleId, RuleList, RuleSpec, Scrub, ScrubError, ScrubRules, ScrubRulesBuilder,
+        ScrubScratch, Scrubber, SkipReason, SkipTarget, Skipped, Strictness, TextBytes,
+        UnknownLogFp, UnknownRule, field, known_rules, rule_token,
     };
 }
 
@@ -375,7 +407,7 @@ pub mod number {
 pub mod path {
     pub use crate::sub::core::path::{
         MAX_DOTTED_PARTS, Path, PathError, PathStep, after_key, below, canonical, first_key,
-        key_part, keys, needs_quotes, push_key,
+        key_part, keys, needs_quotes, push_key, same_bytes,
     };
 }
 /// CEL filter expressions lowered to prefix, suffix, substring, exact and
@@ -391,7 +423,7 @@ pub mod expr {
     };
     #[cfg(feature = "expr-cel")]
     pub use crate::sub::expr::expr::{
-        Diag, Literal, Node, NodeKind, Operator, Stats, check, parse,
+        CallError, Diag, FunctionError, Literal, Node, NodeKind, Operator, Stats, check, parse,
     };
 }
 /// Raw JSON bytes read with no value tree: many field paths in one pass,
@@ -418,8 +450,8 @@ pub mod record {
         MAX_LAYERS, Source, SourceAt,
     };
     pub use crate::sub::record::record::{
-        Found, Json, Kind, Line, LiteralRowSet, Miss, Node, Reads, ReadsBuilder, Record, Slot,
-        Stage, Walk,
+        Found, Json, Kind, Line, LiteralRowSet, Miss, Node, PlainLiteral, Reads, ReadsBuilder,
+        Record, Slot, Stage, Walk,
     };
     #[cfg(feature = "xml")]
     pub use crate::sub::record::record::{Xml, XmlAt};
@@ -430,7 +462,7 @@ pub mod record {
 pub mod convert {
     pub use crate::sub::text::convert::{
         ConvertError, IntSyntax, IpText, Width, bool, float, int, ip, java, narrow, parse_bool,
-        parse_float, parse_int, parse_int_as, parse_ip, truncate,
+        parse_bool_words, parse_float, parse_int, parse_int_as, parse_ip, truncate,
     };
 }
 /// A host name split at its public suffix from the list psl compiles in:
@@ -442,9 +474,14 @@ pub mod domain {
         Case, DomainRules, DomainSplit, NameIsSuffix, SuffixKind, TrailingDot, split, split_with,
     };
 }
-/// A log line made safe to print as one line.
+/// Text cleaned and filled in: white space, line breaks, code names and `${NAME}`.
 pub mod text {
     pub use crate::sub::text::line::escape_line_breaks;
+    pub use crate::sub::text::names::{
+        name_words, to_camel_case, to_kebab_case, to_pascal_case, to_snake_case,
+    };
+    pub use crate::sub::text::space::collapse_whitespace;
+    pub use crate::sub::text::vars::expand_vars;
 }
 /// The text of an HTML fragment with its markup removed.
 #[cfg(feature = "html")]

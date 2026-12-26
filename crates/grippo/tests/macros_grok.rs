@@ -190,6 +190,61 @@ fn compiled_patterns_give_the_regex_fields() {
     }
 }
 
+/// A `\b` between a blank and a word always holds, so the code leaves it out.
+#[test]
+fn a_boundary_after_a_blank_compiles() {
+    let parser = grippo_macros::grok!("^x %{VPC_FLOW_V2}$");
+    let line = b"x 2 123 eni 10.0.0.1 10.0.0.2 1 2 6 3 4 5 6 ACCEPT OK";
+    assert_eq!(parser.steps(line), Steps::Matched);
+    assert_eq!(by_code(parser, line), by_regex("^x %{VPC_FLOW_V2}$", line));
+}
+
+/// A stock `WORD`, `HOSTNAME` or `IPV6` scan asked right after a byte that
+/// isn't UTF-8 matches where its regex doesn't. Compiled code that reaches one
+/// there leaves the line to the regex.
+#[test]
+fn a_scan_after_a_byte_that_is_not_utf8_never_decides() {
+    let parsers = [
+        ("^[^ ]%{WORD:v}", grippo_macros::grok!("^[^ ]%{WORD:v}")),
+        ("^[^ ]%{WORD:v}!$", grippo_macros::grok!("^[^ ]%{WORD:v}!$")),
+        (
+            "^[^ ]%{HOSTNAME:v} ",
+            grippo_macros::grok!("^[^ ]%{HOSTNAME:v} "),
+        ),
+        ("^[^ ]%{IPV6:v} ", grippo_macros::grok!("^[^ ]%{IPV6:v} ")),
+        (
+            "^[^a-z]*%{WORD:v} ",
+            grippo_macros::grok!("^[^a-z]*%{WORD:v} "),
+        ),
+        (
+            "^(?:-|[^ ])%{WORD:v} ",
+            grippo_macros::grok!("^(?:-|[^ ])%{WORD:v} "),
+        ),
+    ];
+    let lines: [&[u8]; 6] = [
+        b"\x80ab y",
+        b"\x80ab!",
+        b"\xffab.cd y",
+        b"\x80:: y",
+        b"\xc3:: y",
+        b"\xffab",
+    ];
+    for (pattern, parser) in parsers {
+        let clean = parser.steps(b"-ab y");
+        let decided = matches!(clean, Steps::Matched | Steps::NoMatch);
+        assert!(decided, "{pattern}: {clean:?}");
+        for line in lines {
+            let text = line.escape_ascii();
+            assert_eq!(parser.steps(line), Steps::Unsure, "{pattern} on {text}");
+            assert_eq!(
+                by_code(parser, line),
+                by_regex(pattern, line),
+                "{pattern} on {text}"
+            );
+        }
+    }
+}
+
 /// Runs that overlap give back every end to the next, so on a line that
 /// fails late the generated code would try every split: the work grows with
 /// the line to a power of the runs. It spends a budget and leaves the line to
@@ -254,6 +309,49 @@ fn a_compiled_loop_over_a_long_line_leaves_the_regex_to_decide() {
         assert_eq!(code, regex, "{pattern}");
         assert!(code.is_some(), "{pattern}");
     }
+    // A branch that fails closes its passes, so the next has the whole cap.
+    let either =
+        grippo_macros::grok!("^(?:(?:abcdefghijklmnopqrst)+aX|(?:abcdefghijklmnopqrst)+aY)$");
+    let line = "abcdefghijklmnopqrst".repeat(70) + "aY";
+    assert_eq!(either.steps(line.as_bytes()), Steps::Matched);
+    // The passes of a second loop open inside those of the first.
+    let two = grippo_macros::grok!("^(?:ab)+ab(?:cd)+cd$");
+    let line = |n| "ab".repeat(n) + &"cd".repeat(n);
+    assert_eq!(two.steps(line(60).as_bytes()), Steps::Matched);
+    assert_eq!(two.steps(line(100).as_bytes()), Steps::Unsure);
+    assert_eq!(by_code(two, line(100).as_bytes()), Some(Vec::new()));
+}
+
+/// Rust reads a binding as a constant where one of that name is in scope.
+#[test]
+#[allow(
+    dead_code,
+    non_upper_case_globals,
+    reason = "the names the macros bind"
+)]
+fn a_callers_constants_change_no_match() {
+    const b: u8 = b'x';
+    const at: usize = 0;
+    const c: usize = 0;
+    const e: usize = 0;
+    const end: usize = 0;
+    const h: &[u8] = b"";
+    const i: usize = 0;
+    const m: usize = 0;
+    const n: usize = 0;
+    const p: usize = 0;
+    const s: usize = 0;
+    const w: usize = 0;
+    let parsers = [
+        ("^[a-z]+$", grippo_macros::grok!("^[a-z]+$")),
+        ("^[a-z]+c$", grippo_macros::grok!("^[a-z]+c$")),
+        ("^.*?c$", grippo_macros::grok!("^.*?c$")),
+    ];
+    for (pattern, parser) in parsers {
+        assert_eq!(parser.steps(b"abc"), Steps::Matched, "{pattern}");
+    }
+    assert!(grippo_macros::pattern!("abc|abd").is_match(b"abc"));
+    assert!(grippo_macros::glob!("*.log").is_match(b"app.log"));
 }
 
 /// A lazy run inside a repeated group ends at the first literal it reaches,
@@ -298,6 +396,23 @@ fn a_pass_that_misses_after_a_lazy_run_agrees_with_the_regex() {
                 String::from_utf8_lossy(line)
             );
         }
+    }
+}
+
+/// `grok!` reads an inline definition as the builder does, one that names no
+/// field included.
+#[test]
+fn a_compiled_inline_definition_is_the_one_written() {
+    let named = grippo_macros::grok!("^%{GREEDYDATA:x=abc}$");
+    let bare = grippo_macros::grok!("^%{GREEDYDATA:=abc}$");
+    assert_eq!(
+        by_code(named, b"abc"),
+        Some(vec![("x".to_owned(), b"abc".to_vec())])
+    );
+    assert_eq!(by_code(bare, b"abc"), Some(Vec::new()));
+    for parser in [named, bare] {
+        assert_eq!(by_code(parser, b"xyz"), None);
+        assert_eq!(parser.steps(b"xyz"), Steps::NoMatch);
     }
 }
 
@@ -395,6 +510,27 @@ fn compiled_code_counts_the_records_it_decides() {
     assert_eq!(counted, 3, "{:?}", sums.read());
 }
 
+/// A pattern under the tier asked for is warned about, and counted as a regex fallback only where a
+/// regex engine runs it.
+#[cfg(feature = "metrics")]
+#[test]
+fn the_fallback_counter_counts_regex_matchers_alone() {
+    use grippo::strmatch::{OnBelowMin, StrMatcher, Tier};
+
+    for (pattern, min, counted) in [
+        ("AKIA", Tier::Byte, 0),
+        ("AKIA", Tier::Literal, 0),
+        (r"\bword\b.*x", Tier::Byte, 1),
+    ] {
+        let sums = Sums::default();
+        metrics::with_local_recorder(&sums, || {
+            let warned = StrMatcher::builder().on_below_min(OnBelowMin::Warn);
+            warned.min_tier(min).build(pattern).unwrap();
+        });
+        assert_eq!(sums.read().values().sum::<u64>(), counted, "{pattern}");
+    }
+}
+
 /// Pieces lines are built from: each pattern's own literals and fields, and
 /// bytes that land on their boundaries.
 fn pieces() -> Vec<&'static str> {
@@ -441,6 +577,7 @@ const HITS: [&str; 11] = [
     "key=12 the rest;",
     "10.1.2.3:443 GET /",
     "12-up",
+    // AWS's example: <https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-access-logs.html>.
     concat!(
         "http 2018-07-02T22:23:00.186641Z app/my-loadbalancer/50dc6c495c0c9188 ",
         "192.168.131.39:2817 10.0.0.1:80 0.000 0.001 0.000 200 200 34 366 ",

@@ -131,6 +131,53 @@ fn mounting_looks_at_each_name_a_bounded_number_of_times() {
         let looked = under_calls() - before;
         assert!(mounted.is_ok(), "{layout}: {mounted:?}");
         assert!(looked <= 20 * n, "{layout}: {looked} looks at {n} names");
+
+        // Each object in the object replaced whole.
+        let mut edits = Vec::new();
+        record
+            .walk(|node| {
+                if node.depth == 1 && node.kind == Kind::Map {
+                    edits.push((super::spot(record, node.at).unwrap(), b"m".to_vec()));
+                }
+            })
+            .unwrap();
+        let (mut fields, left) = (fields.clone(), n - edits.len());
+        let replaced = edits.len();
+        let before = under_calls();
+        assert!(super::names_after(&fields, &edits).is_ok());
+        super::write_strings(&mut fields, edits).unwrap();
+        let looked = under_calls() - before;
+        assert!(looked <= 20 * n, "{layout}: {looked} looks at {n} names");
+        assert_eq!(
+            fields.len(),
+            replaced + if replaced == 0 { left } else { 0 }
+        );
+    }
+}
+
+/// An edit that can't be written leaves the fields as they were, whatever is
+/// beside it, and the names it would leave aren't given either.
+#[test]
+fn a_bad_edit_leaves_every_field_as_it_was() {
+    use super::{Spot, names_after, write_strings};
+
+    let mut fields = Fields::new();
+    fields.field("a", FieldValue::borrowed(b"kept", Hint::Text));
+    fields.field("j", FieldValue::borrowed(br#"{"k":"kept"}"#, Hint::Json));
+    let inside = |span| Spot::Inside { field: 1, span };
+    for (bad, named) in [
+        (Spot::One(9), false),
+        (Spot::Many(9), false),
+        (Spot::Object { witness: 9, len: 1 }, false),
+        // Past the field, touching the edit beside it.
+        (inside(11..90), true),
+    ] {
+        let edits = [Spot::One(0), inside(5..11), bad.clone()].map(|spot| (spot, b"m".to_vec()));
+        assert_eq!(names_after(&fields, &edits).is_ok(), named, "{bad:?}");
+        let wrote = write_strings(&mut fields, edits.to_vec());
+        assert_eq!(wrote, Err(Miss::Malformed), "{bad:?}");
+        assert_eq!(fields.bytes_at(0), Some(&b"kept"[..]), "{bad:?}");
+        assert_eq!(fields.bytes_at(1), Some(&br#"{"k":"kept"}"#[..]), "{bad:?}");
     }
 }
 
@@ -399,7 +446,17 @@ fn an_empty_or_bracketed_key_walks_finds_and_writes_as_keys_reads_it() {
     use Kind::{List, Map, Str};
     type Walked = &'static [(usize, Option<&'static str>, Kind)];
     type Found = &'static [(&'static [&'static str], &'static str)];
-    let rows: [(&[&str], Walked, Found); 3] = [
+    let rows: [(&[&str], Walked, Found); 4] = [
+        (
+            &["a..x", r#"a.["x"]"#],
+            &[
+                (0, Some("a"), Map),
+                (1, Some(""), Map),
+                (2, Some("x"), Str),
+                (1, Some("x"), Str),
+            ],
+            &[(&["a", ""], r#"{"x":"v"}"#), (&["a", "x"], "v")],
+        ),
         (
             &[".", r#"[""]."#],
             &[
@@ -474,7 +531,7 @@ fn a_plain_first_key_read_by_bytes_relates_as_by_keys() {
     ];
     let paths: [&[&str]; 4] = [&["a"], &["a", "b"], &["a", "x.y"], &["ab"]];
     for path in paths {
-        assert!(super::plain_key(path[0]), "{path:?}");
+        assert!(!super::needs_quotes(path[0]), "{path:?}");
         for name in names {
             if name.starts_with('[') {
                 continue;
@@ -486,7 +543,7 @@ fn a_plain_first_key_read_by_bytes_relates_as_by_keys() {
             );
         }
     }
-    assert!(!super::plain_key("x.y") && !super::plain_key("") && !super::plain_key("a[0]"));
+    assert!(super::needs_quotes("x.y") && super::needs_quotes("") && super::needs_quotes("a[0]"));
 }
 
 /// The paths a set of names reaches: each name's own keys, and every prefix
@@ -507,22 +564,33 @@ fn paths_near(names: &[String]) -> Vec<Vec<String>> {
     paths
 }
 
-/// `find_all` against `find`, path by path, for the paths near `names`.
+/// `find_all` against `find`, path by path, for the paths near `names`, with no field, every other
+/// field and every field holding JSON.
 fn find_all_reads_as_find_does(names: &[String]) -> Result<(), TestCaseError> {
-    let fields = fields_of(names.iter().cloned());
-    let record = &fields;
     let mut builder = crate::sub::record::record::Reads::builder();
     for path in paths_near(names) {
         builder.path(&path);
     }
     let reads = builder.build();
-    let mut got = vec![None; reads.len()];
-    record.find_all(&reads, |i, found| {
-        assert!(got[i].is_none(), "slot {i} given twice");
-        got[i] = Some(found);
-    });
-    for (i, path) in reads.paths().enumerate() {
-        prop_assert_eq!(got[i], Some(record.find(path)), "{:?} {:?}", names, path);
+    for json in [|_| false, |i| i % 2 == 0, |i| i % 2 == 1, |_| true] as [fn(usize) -> bool; 4] {
+        let mut fields = Fields::new();
+        for (i, name) in names.iter().enumerate() {
+            let value: (&[u8], Hint) = if json(i) {
+                (br#"{"b":{"c":1},"k":2,"z":3}"#, Hint::Json)
+            } else {
+                (b"v", Hint::Text)
+            };
+            fields.field(name, FieldValue::borrowed(value.0, value.1));
+        }
+        let record = &fields;
+        let mut got = vec![None; reads.len()];
+        record.find_all(&reads, |i, found| {
+            assert!(got[i].is_none(), "slot {i} given twice");
+            got[i] = Some(found);
+        });
+        for (i, path) in reads.paths().enumerate() {
+            prop_assert_eq!(got[i], Some(record.find(path)), "{:?} {:?}", names, path);
+        }
     }
     Ok(())
 }

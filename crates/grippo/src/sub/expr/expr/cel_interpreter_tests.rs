@@ -464,6 +464,7 @@ fn named_cases_agree_with_cel() {
         json!({"f": null}),
         json!({"f": 9_007_199_254_740_993_u64}),
         json!({"f": "a\u{0061}"}),
+        json!({"f": "a\u{e9}a"}),
         json!({"a": {}}),
         json!({"a": {"b": null}}),
         json!({"a": []}),
@@ -497,6 +498,9 @@ fn named_cases_agree_with_cel() {
         "true && f == 1",
         r#"matches(f, "^1")"#,
         r#"!matches(f, "^1") || matches(a.x, "2$")"#,
+        // The one match in "a\u{e9}a" is between the two bytes of its middle character.
+        r#"matches(f, "(?-u:\\B)")"#,
+        r#"f.matches("(?-u:\\B)")"#,
     ];
     for text in exprs {
         for rec in &records {
@@ -717,7 +721,17 @@ fn as_cel(v: &Value<'_>) -> cel::Value {
         Value::Bool(b) => cel::Value::Bool(*b),
         Value::Null => cel::Value::Null,
         Value::List(text) | Value::Map(text) => {
-            json_to_cel(&serde_json::from_str(text).unwrap_or(Json::Null))
+            let json: Json = serde_json::from_str(text).unwrap_or_else(|e| panic!("{v:?}: {e}"));
+            let list = matches!(v, Value::List(_));
+            assert!(
+                if list {
+                    json.is_array()
+                } else {
+                    json.is_object()
+                },
+                "{v:?}"
+            );
+            json_to_cel(&json)
         }
     }
 }
@@ -730,10 +744,9 @@ fn agree_value_with(text: &str, record: &Json, options: &Options) -> Result<(), 
     let program = ValueProgram::compile_with(text, options)
         .map_err(|r| TestCaseError::fail(format!("{text}: {r}")))?;
     let bytes = serde_json::to_vec(record).map_err(|e| TestCaseError::fail(e.to_string()))?;
-    let ours = program.eval(&bytes).ok().map(|v| as_cel(&v));
+    let ours = program.eval(&bytes).map(|v| as_cel(&v));
     let lazy = program
         .eval_record(Lazy(crate::sub::expr::record::Json::new(&bytes)))
-        .ok()
         .map(|v| as_cel(&v));
     prop_assert_eq!(
         &lazy,
@@ -756,7 +769,7 @@ fn agree_value_with(text: &str, record: &Json, options: &Options) -> Result<(), 
             record
         );
     }
-    prop_assert_eq!(ours, cel_value(text, record), "{} on {}", text, record);
+    prop_assert_eq!(ours.ok(), cel_value(text, record), "{} on {}", text, record);
     Ok(())
 }
 
@@ -1351,7 +1364,7 @@ fn cel_refuses_for_depth(text: &str) -> bool {
     cel::parser::Parser::new()
         .max_recursion_depth(limit)
         .parse(text)
-        .is_err_and(|e| e.errors.iter().any(|e| e.msg.contains("Recursion limit")))
+        .is_err_and(|e| e.errors.iter().any(super::program::past_depth))
 }
 
 /// The chain count is a lower bound on the levels cel's parser nests: every
@@ -1648,6 +1661,28 @@ fn long_logic_chains_run_on_a_small_stack() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// `text` without the backticks around its quoted names. One inside a string stays.
+fn unquoted(text: &str) -> String {
+    use super::lex::{self, Tok};
+
+    let mut plain = text.to_owned();
+    let tokens = lex::lex(text).tokens;
+    let quoted = tokens.iter().filter(|t| matches!(t.tok, Tok::Quoted(_)));
+    for token in quoted.rev() {
+        plain.remove(token.span.end - 1);
+        plain.remove(token.span.start);
+    }
+    plain
+}
+
+#[test]
+fn only_a_quoted_name_loses_its_backticks() {
+    assert_eq!(
+        unquoted(r#"`a-b` == size("`") && x.`c` == '`d`'"#),
+        r#"a-b == size("`") && x.c == '`d`'"#
+    );
+}
+
 /// Every single-line expression of the CEL conformance suite that grippo
 /// compiles gives cel's answer on an empty record, wherever cel's answer is
 /// a bool or an error. Counted per file, a hit when grippo compiled it.
@@ -1668,19 +1703,19 @@ fn conformance_expressions_agree_with_cel() {
         };
         tally.count("cel", r, ours.is_some());
         let Some(ours) = ours else { return };
-        // cel's own panic is cel's bug, not a finding against grippo.
+        // cel's own panic is cel's bug, not a finding against grippo. cel-rust
+        // has no backticks, and each name these lines quote is a plain path too.
+        let plain = unquoted(text);
         let theirs = std::panic::catch_unwind(|| {
-            let program = cel::Program::compile(text).ok()?;
+            let program = cel::Program::compile(&plain).map_err(|e| e.to_string())?;
             match program.execute(&cel::Context::default()) {
-                Ok(cel::Value::Bool(b)) => Some(Some(b)),
-                Ok(_) => None,
-                Err(_) => Some(None),
+                Ok(cel::Value::Bool(b)) => Ok(Some(b)),
+                Ok(other) => Err(format!("{other:?}")),
+                Err(_) => Ok(None),
             }
-        })
-        .ok()
-        .flatten();
-        if let Some(theirs) = theirs
-            && ours != theirs
+        });
+        if let Ok(theirs) = theirs
+            && theirs != Ok(ours)
         {
             tally.problem("cel", r, &format!("ours {ours:?}, cel {theirs:?}"));
         }
@@ -1825,6 +1860,17 @@ fn a_list_plus_a_map_is_an_error_as_cel_gives() {
     assert_eq!(program.eval(bytes), Err(super::EvalError::TypeMismatch));
 }
 
+/// A sum of arrays is compact where the arrays hold spaces.
+#[test]
+fn a_sum_of_spaced_arrays_is_one_compact_array() {
+    let bytes = br#"{"a":[ 1 ],"b":[2 ],"c":[ 3]}"#;
+    for (text, want) in [("a + b", "[1,2]"), ("a + b + c", "[1,2,3]")] {
+        let program = ValueProgram::compile(text).expect(text);
+        let want = Ok(super::Value::List(want.into()));
+        assert_eq!(program.eval(bytes), want, "{text}");
+    }
+}
+
 /// A chain of operators nests one level each, and cel compiles no more than 96
 /// levels. Each shape gives cel's answer on both sides of that limit.
 #[test]
@@ -1873,6 +1919,8 @@ fn operator_nesting_compiles_as_cel_compiles() {
 /// `a`, so a record keyed `a.x` answers it, under `Options::dotted_root_keys`.
 #[test]
 fn a_root_key_holding_a_dot_reads_as_a_qualified_name() {
+    use super::EvalError;
+
     let a = [
         None,
         Some(json!({})),
@@ -1929,6 +1977,32 @@ fn a_root_key_holding_a_dot_reads_as_a_qualified_name() {
     assert_eq!(rows, 560);
     let both = br#"{"a.x": 1, "a": {"x": 2}}"#;
     assert!(Program::compile("a.x == 2").expect("lowers").matches(both));
+
+    // A root key that's there and malformed is what `a.x` reads, never the field behind it.
+    let malformed = Outcome::Error(EvalError::Malformed);
+    let record = br#"{"a": {"x": {"y": 1}}, "a.x": tru}"#;
+    for (text, want) in [
+        ("a.x.y == 1", malformed),
+        ("a.x == 1 || a.x.y == 1", malformed),
+        ("a.x == 1", malformed),
+        ("has(a.x.y)", malformed),
+        ("has(a.x)", Outcome::True),
+        (r#"a["x"].y == 1"#, Outcome::True),
+    ] {
+        let mut builder = crate::sub::expr::record::Reads::builder();
+        let staged = Program::compile_in(text, &options, &mut builder).expect(text);
+        let reads = builder.build();
+        let mut frame = vec![None; reads.len()];
+        let mut stage = reads.stage(crate::sub::expr::record::Json::new(record), &mut frame);
+        assert_eq!(staged.eval_in(&mut stage), want, "{text} staged");
+        let lowered = Program::compile_with(text, &options).expect(text);
+        assert_eq!(lowered.eval(record), want, "{text}");
+        #[cfg(feature = "expr-cel")]
+        {
+            let cel = Program::compile_cel(text, &options).expect(text);
+            assert_eq!(cel.eval(record), want, "{text} on cel");
+        }
+    }
 }
 
 /// Nested forms at every depth to 120 compile where cel's compile, and fail
@@ -2449,8 +2523,8 @@ fn the_fallback_refuses_what_cel_refuses() {
     let program = Program::compile_with("[1].exists(v, has(x))", &options).expect("presence");
     assert_eq!(program.eval(br#"{"x":1}"#), Outcome::True);
     assert_eq!(program.eval(br#"{"y":1}"#), Outcome::False);
-    // The variable is as long as `has(x)` and keeps its line break, so cel's
-    // error past it points where it would in the text.
+    // cel reads a longer text, and its error past `has(x)` still points where
+    // it would in the caller's.
     let refused = Program::compile_with("has(x)\n || 1 +", &options).expect_err("ends early");
     let plain = Program::compile_with("abcdef\n || 1 +", &options).expect_err("ends early");
     assert_eq!(refused.span(), plain.span());
@@ -2549,7 +2623,7 @@ fn the_fallback_runs_time_two_variable_and_type_forms() {
             for (key, field) in &map {
                 let named = key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
                     && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    && !super::parse::RESERVED.contains(&key.as_str());
+                    && !super::parse::reserved(key);
                 if !named {
                     continue;
                 }
@@ -3081,7 +3155,7 @@ fn texts_on_fields(records: &[Vec<u8>]) -> Vec<String> {
             .next()
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
             && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && !super::parse::RESERVED.contains(&k.as_str())
+            && !super::parse::reserved(k)
     };
     let object = records
         .iter()
@@ -3189,6 +3263,8 @@ fn a_refused_value_gives_cels_value() {
 #[cfg(feature = "expr-cel")]
 #[test]
 fn a_set_runs_refused_rows_on_cel() {
+    use super::Engine;
+
     let options = Options {
         fallback: super::Fallback::Cel,
         ..Options::default()
@@ -3210,6 +3286,9 @@ fn a_set_runs_refused_rows_on_cel() {
         let at = lead.len();
         let texts: Vec<&str> = lead.iter().map(String::as_str).chain(rows).collect();
         let set = ProgramSet::compile(&texts, &options).expect("compiles");
+        assert_eq!(set.engine(), Engine::Cel, "behind {at}");
+        let lowered = ProgramSet::compile(lead, &options).expect("compiles");
+        assert_eq!(lowered.engine(), Engine::Lowered, "{at} that lower");
         assert_eq!(
             set.refused().iter().map(|(i, _)| *i).collect::<Vec<_>>(),
             [at + 3]
@@ -3288,7 +3367,7 @@ fn routing_rows(records: &[Vec<u8>]) -> Vec<String> {
                 .next()
                 .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !super::parse::RESERVED.contains(&key.as_str());
+                && !super::parse::reserved(key);
             if let (true, Json::String(s)) = (ident, value) {
                 let literal = serde_json::to_string(s).expect("a string serialises");
                 rows.push(format!("{key} == {literal}"));
@@ -3502,6 +3581,21 @@ fn firsts(
     ]
 }
 
+/// `matching` asks the `==` row before `has()` and `first` asks it after, and a
+/// broken record read a path at a time gives both one answer.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn has_reads_alike_before_and_after_another_filter() {
+    let texts = [r#"!(a == "" || has(a.x))"#, r#"a.x == "q""#].map(str::to_owned);
+    let json = b"{\"a\":{},\xa2b\":1}";
+    for options in every_option() {
+        let set = ProgramSet::compile(&texts, &options).expect("the texts lower");
+        for (want, got) in firsts(&set, &texts, &options, json) {
+            assert_eq!(got, want, "{options:?}");
+        }
+    }
+}
+
 #[cfg(feature = "expr-cel")]
 mod first_props {
     use proptest::prelude::*;
@@ -3517,7 +3611,9 @@ mod first_props {
         /// `first` gives what `matching` lists first for random filter sets
         /// under every option, on generated records with dotted root keys and on
         /// corpus records, each cut short or with a byte changed, with and without
-        /// 64 root-key probes ahead to use up the probe budget.
+        /// 64 root-key probes ahead to use up the probe budget. `matches`, which
+        /// stops early, holds where `eval` is true for each filter and for all of
+        /// them joined by `&&` and by `||`.
         #[test]
         fn a_sets_first_is_its_first_match_on_mutated_records(
             texts in prop::collection::vec(prop_oneof![3 => equals(), 2 => presence_expr()], 1..20),
@@ -3534,6 +3630,7 @@ mod first_props {
             } else {
                 Vec::new()
             };
+            let joined = [" && ", " || "].map(|op| texts.join(op));
             all.extend(texts);
             let set = ProgramSet::compile(&all, &options);
             prop_assume!(set.is_ok());
@@ -3553,6 +3650,12 @@ mod first_props {
             }
             for (want, got) in firsts(&set, &all, &options, &json) {
                 prop_assert_eq!(got, want, "{:?} on {}", all, String::from_utf8_lossy(&json));
+            }
+            for text in all.iter().chain(&joined) {
+                if let Ok(p) = Program::compile_with(text, &options) {
+                    let on = String::from_utf8_lossy(&json);
+                    prop_assert_eq!(p.matches(&json), p.eval(&json) == Outcome::True, "{} on {}", text, on);
+                }
             }
             let alone: Vec<Option<Outcome>> = all
                 .iter()
@@ -3574,7 +3677,6 @@ mod first_props {
     }
 }
 
-/// `first` reads a field as `matching` does where reading it alone would
 /// What each of `texts` matches alone on `json` under `options`, and what a
 /// set of them lists through `matching`, a stage and `first`.
 #[cfg(feature = "expr-cel")]
@@ -4468,7 +4570,7 @@ fn a_root_key_probed_and_read_is_read_once() {
                 v.is_string()
                     && k.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
                     && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    && !super::parse::RESERVED.contains(&k.as_str())
+                    && !super::parse::reserved(k)
             }) else {
                 continue;
             };
@@ -4561,7 +4663,7 @@ fn literal_rows_match_what_a_set_of_the_same_rows_matches() {
                 for (key, value) in map {
                     let ident = key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
                         && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        && !super::parse::RESERVED.contains(&key.as_str());
+                        && !super::parse::reserved(key);
                     let room = keys.contains(key) || keys.len() < super::MAX_SET_FIELDS;
                     if let (true, true, Json::String(s)) = (ident, room, value) {
                         keys.insert(key.clone());
@@ -5150,6 +5252,8 @@ fn root_presence_filters_read_each_key_once() {
         ("absent", many("has(grippo_absent)"), 1),
         ("present", many("!has(x)"), 1),
         ("distinct absent", distinct, 8),
+        ("member absent", many("has(x.grippo_absent)"), 1),
+        ("member of an absent root", many("has(grippo_absent.y)"), 1),
         ("keyed", keyed, 1),
         ("has then ==, present", pair("!has(x)", r#"x == "no""#), 1),
         ("== then has, present", pair(r#"x == "no""#, "!has(x)"), 1),
@@ -5261,8 +5365,8 @@ fn value_reads_suffice(text: &str, record: &Json, options: &Options) -> usize {
         let paths: Vec<&[String]> = program.reads().collect();
         let cut = serde_json::to_vec(&projected(record, &paths)).expect("serialises");
         assert_eq!(
-            program.eval(&cut).ok().map(|v| as_cel(&v)),
-            program.eval(&full).ok().map(|v| as_cel(&v)),
+            program.eval(&cut).map(|v| as_cel(&v)),
+            program.eval(&full).map(|v| as_cel(&v)),
             "value {text} on {record} cut to {paths:?} on {:?}",
             program.engine()
         );
@@ -5381,7 +5485,9 @@ fn reads_lists_each_path_once_and_stops_at_a_computed_index() {
     }
     let mut dotted = classifier_options();
     dotted.dotted_root_keys = true;
-    let rows: [(&str, &[&[&str]]); 3] = [
+    let rows: [(&str, &[&[&str]]); 5] = [
+        ("has(a.b)", &[&["a", "b"]]),
+        ("has(a.b) && a.b == 1", &[&["a", "b"], &["a.b"]]),
         ("a.b == 1", &[&["a.b"], &["a", "b"]]),
         ("a.b.c == 1", &[&["a.b.c"], &["a.b"], &["a", "b", "c"]]),
         (
@@ -5497,31 +5603,113 @@ fn check_and_names_refuse_long_text_and_read_deep_runs() {
     }
 }
 
-/// Past the variables `has()` of a root is written as, the fallback refuses
-/// the text as a `Limit` that says why, where it read the rest as written.
+/// Text with more `has()` tests of a root or backtick-quoted names than three
+/// bytes can number compiles, checks and lists its fields, on either engine.
 #[cfg(feature = "expr-cel")]
 #[test]
-fn too_many_root_has_tests_are_a_limit() {
-    use crate::sub::core::ErrorClass;
-
+fn any_number_of_root_tests_and_quoted_names_run() {
     use super::Fallback;
 
     let options = Options::default()
         .with_root_presence(true)
         .with_fallback(Fallback::Cel);
-    let tests = |n: usize| {
-        (0..n)
-            .map(|i| format!("has(f{i})"))
-            .collect::<Vec<String>>()
-            .join(" || ")
+    let ors = |n: usize, term: &dyn Fn(usize) -> String| {
+        (0..n).map(term).collect::<Vec<String>>().join(" || ")
     };
-    let over = tests(1_297);
-    let diags = super::check(&over, &options).unwrap_err();
-    assert_eq!(diags.len(), 1, "{diags:?}");
-    assert!(diags[0].msg.contains("1,296"), "{diags:?}");
-    let refused = Program::compile_with(&format!("({over}) && 1 + a == 2"), &options).unwrap_err();
-    assert_eq!(refused.class(), ErrorClass::Limit);
-    assert!(super::check(&tests(1_200), &options).is_ok());
+    for (text, fields) in [
+        (ors(1_297, &|_| "has(a)".to_owned()), 1),
+        (ors(1_297, &|_| "`a` == 2".to_owned()), 1),
+        (
+            format!("({}) && 1 + a == 2", ors(1_297, &|i| format!("has(f{i})"))),
+            1_298,
+        ),
+        (
+            format!(
+                "({}) && 1 + a == 2",
+                ors(1_297, &|i| format!("`f{i}` == 1"))
+            ),
+            1_298,
+        ),
+    ] {
+        let head = &text[..24];
+        super::check(&text, &options).unwrap_or_else(|e| panic!("{head}: {e:?}"));
+        let program =
+            Program::compile_with(&text, &options).unwrap_or_else(|e| panic!("{head}: {e}"));
+        assert_eq!(program.reads().len(), fields, "{head}");
+        assert_eq!(
+            super::names(&text).expect(head).fields.len(),
+            fields,
+            "{head}"
+        );
+        let last = br#"{"f1296":1,"a":1}"#;
+        let want = if text.starts_with('`') {
+            Outcome::False
+        } else {
+            Outcome::True
+        };
+        assert_eq!(program.eval(last), want, "{head}");
+    }
+}
+
+/// Writing a quoted name as a variable makes text longer. Past cel's length
+/// limit on the caller's text it keeps the environment's macros.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn a_rewrite_past_the_length_limit_still_reads_every_macro() {
+    use super::Fallback;
+
+    let options = Options::default().with_fallback(Fallback::Cel);
+    let text = format!(r#"`a` == "{}" || m.all(k, v, v > 0)"#, "x".repeat(99_965));
+    assert_eq!(text.len(), 99_996);
+    let program = Program::compile_with(&text, &options).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(program.eval(br#"{"a":"no","m":{"x":1}}"#), Outcome::True);
+    let checked = super::check(&text, &options).expect("checks");
+    assert_eq!(checked.max_comprehension_depth, 1);
+}
+
+/// A name written as a variable stays a word of its own beside `in`, and what cel
+/// says of the text around it is placed in the text as written.
+#[cfg(feature = "expr-cel")]
+#[test]
+fn a_quoted_name_joins_no_word_beside_it() {
+    use super::Fallback;
+
+    let options = Options::default()
+        .with_root_presence(true)
+        .with_fallback(Fallback::Cel);
+    let record = br#"{"x":1,"xs":[1],"_0000000000":7}"#;
+    for (text, nodes, want) in [
+        ("1 in`xs`", 3, Outcome::True),
+        ("`x`in[1]", 4, Outcome::True),
+        ("has(x)in[true]", 4, Outcome::True),
+        ("`x` + _0000000000 == 8", 5, Outcome::True),
+    ] {
+        let got = super::check(text, &options).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+        assert_eq!(got.nodes, nodes, "{text}");
+        for program in [
+            Program::compile_with(text, &options),
+            Program::compile_cel(text, &options),
+        ] {
+            assert_eq!(program.expect(text).eval(record), want, "{text}");
+        }
+    }
+    for (text, at) in [
+        ("`a-b` == 1 && && x", "&&"),
+        ("`a-b` == 1 && `c` # x", "#"),
+        ("has(\n a ) + `b` c", "c"),
+    ] {
+        let refusal = Program::compile_with(text, &options).expect_err(text);
+        assert_eq!(&text[refusal.span()], &at[..1], "{text}: {refusal}");
+        assert_eq!(refusal.span().start, text.rfind(at).expect(at), "{text}");
+    }
+    let text = "`a-b` == has(c) || `d`.f(g(`e`))";
+    let names = super::names(text).expect(text);
+    let calls: Vec<(&str, &str)> = names
+        .calls
+        .iter()
+        .map(|c| (c.name, &text[c.span.clone()]))
+        .collect();
+    assert_eq!(calls, [("has", "has"), ("f", "f"), ("g", "g")]);
 }
 
 /// A JSON list in a field read through an `ndjson` layer answers as cel

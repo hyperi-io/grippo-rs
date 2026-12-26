@@ -14,6 +14,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::types::{PyAnyMethods, PyBytes, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
 
+use crate::arguments::named;
 use crate::errors::{classed, guarded};
 use crate::framing::bytes_of;
 use crate::gil::detached;
@@ -70,22 +71,17 @@ impl Decoder {
             config.skip_whitespace = skip_whitespace;
             config.charset = charset;
             if let Some(p) = prefix {
-                let mut chars = p.chars();
-                config.prefix = match (chars.next(), chars.next()) {
-                    (Some(c), None) => Some(c),
-                    _ => return Err(PyValueError::new_err("prefix is one character")),
-                };
+                let one = p.parse::<char>();
+                let one = one.map_err(|_| PyValueError::new_err("prefix is one character"))?;
+                config.prefix = Some(one);
             }
-            config.escaped = match escaped {
-                None => None,
-                Some("controls") => Some(Escaped::Controls),
-                Some("controls_and_high") => Some(Escaped::ControlsAndHigh),
-                Some(other) => {
-                    return Err(PyValueError::new_err(format!(
-                        "escaped is controls or controls_and_high, not {other:?}"
-                    )));
-                }
-            };
+            let words = [
+                ("controls", Escaped::Controls),
+                ("controls_and_high", Escaped::ControlsAndHigh),
+            ];
+            config.escaped = escaped
+                .map(|word| named(&words, "escaped", word))
+                .transpose()?;
             RustDecoder::from_config(name, &config)
                 .map(|inner| Self { inner })
                 .map_err(|e| PyValueError::new_err(e.to_string()))

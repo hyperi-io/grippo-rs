@@ -9,8 +9,6 @@
 //! `grippo.path`: a field path in grippo's grammar, and the helpers a parser's
 //! field names are read with.
 
-use std::hash::{Hash, Hasher};
-
 use grippo::path::{
     MAX_DOTTED_PARTS, Path as RustPath, PathError, PathStep, after_key, below, canonical,
     first_key, key_part, keys, needs_quotes, push_key,
@@ -22,6 +20,7 @@ use pyo3::{
     wrap_pyfunction,
 };
 
+use crate::arguments::strings;
 use crate::errors::guarded;
 
 /// Add `Path` and the path helpers to the module.
@@ -42,17 +41,23 @@ fn invalid(error: &PathError) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
-/// One field path.
-#[pyclass(frozen, eq, hash, module = "grippo.path")]
-#[derive(PartialEq, Eq)]
-pub struct Path {
-    inner: RustPath,
+/// The path `text` spells in grippo's grammar, or split at each `.` when `dots_only`.
+pub(crate) fn path_of(text: &str, dots_only: bool) -> PyResult<RustPath> {
+    let bad = |why: &dyn std::fmt::Display| PyValueError::new_err(format!("path {text:?}: {why}"));
+    if !dots_only {
+        return RustPath::parse(text).map_err(|e| bad(&e));
+    }
+    if text.split('.').any(str::is_empty) {
+        return Err(bad(&"an empty segment"));
+    }
+    RustPath::from_keys(text.split('.')).map_err(|e| bad(&e))
 }
 
-impl Hash for Path {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.inner.to_string().hash(state);
-    }
+/// One field path.
+#[pyclass(frozen, eq, hash, module = "grippo.path")]
+#[derive(PartialEq, Eq, Hash)]
+pub struct Path {
+    inner: RustPath,
 }
 
 impl Path {
@@ -91,17 +96,8 @@ impl Path {
     #[staticmethod]
     fn from_keys(keys: &Bound<'_, PyAny>) -> PyResult<Self> {
         guarded(|| {
-            // One `str` would read as its characters, each a key.
-            if keys.is_instance_of::<PyString>() {
-                return Err(pyo3::exceptions::PyTypeError::new_err(
-                    "keys is a sequence of str, not one str",
-                ));
-            }
-            let mut found: Vec<String> = Vec::new();
-            for key in keys.try_iter()? {
-                found.push(key?.extract::<String>()?);
-            }
-            let inner = RustPath::from_keys(found).map_err(|e| invalid(&e))?;
+            let keys = strings(keys, "keys is a sequence of str, not one str")?;
+            let inner = RustPath::from_keys(keys).map_err(|e| invalid(&e))?;
             Ok(Self { inner })
         })
     }

@@ -36,14 +36,21 @@ use crate::sub::core::{ErrorClass, Tier, cost};
 use crate::sub::signature::signature::Signature;
 
 pub use edit::{EditSink, FieldEdits};
+#[cfg(test)]
+pub(crate) use fields::tests::{scoped_fields, walk_scopes};
 pub use fields::{FieldBuffers, Fields};
 pub use sink::{FieldSink, PrefixStack, Scope, SinkMark};
-#[cfg(test)]
-pub(crate) use sink::{scoped_fields, walk_scopes};
 
 /// Format names a parser can't take: the chain's own words.
 #[doc(hidden)]
 pub const RESERVED: [&str; 5] = ["auto", "each", "field", "raw", "reject"];
+
+/// Whether `name` is of a format `auto` takes only where a plan's `candidates`
+/// lists it. These signatures read every JSON record for a key that few hold,
+/// so a plan that doesn't ask for them doesn't pay it.
+pub(crate) fn opt_in(name: &str) -> bool {
+    matches!(format_of(name), "beats" | "hec")
+}
 
 /// Whether counters reach a recorder. Batching keys off this, not a
 /// dependent crate's own `metrics` feature, so it holds in any mix of them.
@@ -101,7 +108,7 @@ impl ParserCounts {
             self.held.resize_with(slot + 1, || None);
         }
         match &mut self.held[slot] {
-            Some((_, owed)) => *owed += n,
+            Some((_, owed)) => *owed = owed.saturating_add(n),
             empty => *empty = Some((counter.clone(), n)),
         }
     }
@@ -246,7 +253,8 @@ pub enum Parsed {
         format: Option<&'static str>,
     },
     /// Decoded its input into bytes it owns, such as base64 text or a gzip
-    /// stream: they are the next hop's input. It wrote no field.
+    /// stream: they are the next hop's input. Where [`Parser::decodes`] is
+    /// false it wrote its fields too, as HEC does for an escaped `event`.
     Decoded(Decoded),
 }
 
@@ -343,7 +351,8 @@ pub enum FrameError {
 ///
 /// The contract every implementation keeps, and the driver relies on:
 /// - `NoMatch` means nothing was written to the sink.
-/// - A span the parser accepts is never one its signature rules out.
+/// - A span the parser accepts is never one its signature rules out, unless
+///   [`Parser::gated_by_signature`] is `false`.
 /// - A `Body` span lies within the input. A `Decoded` body is bytes it owns.
 /// - Every prefix it pushes is popped before it returns, on an error too.
 /// - Its work is at most proportional to its input, or for a decoder to its
@@ -487,7 +496,7 @@ pub trait Parser: Send + Sync {
 #[inline]
 #[doc(hidden)]
 pub fn without_trailing_cr(bytes: &[u8]) -> &[u8] {
-    &bytes[..bytes.iter().rposition(|&b| b != b'\r').map_or(0, |i| i + 1)]
+    trim_end_by(bytes, b"\r")
 }
 
 /// `bytes` without the run of bytes in `strip` that ends it: the line end a
@@ -579,7 +588,8 @@ impl ResolveError {
     pub fn bad_name(name: &str) -> Self {
         match name.split_once(':') {
             Some((format, instance))
-                if instance.contains('.') && valid_parser_name(&format!("{format}:x")) =>
+                if instance.contains('.')
+                    && valid_parser_name(&format!("{format}:{}", instance.replace('.', ""))) =>
             {
                 Self::DottedInstance(name.to_owned())
             }

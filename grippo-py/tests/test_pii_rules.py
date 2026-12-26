@@ -57,6 +57,26 @@ def test_a_region_runs_only_once_named() -> None:
             Scrubber(regions=regions)
 
 
+def test_a_check_of_your_own_is_data() -> None:
+    def scrubber(call: str, rule: str) -> Scrubber:
+        weighted = "{ weights = [9, 8, 7, 6, 5, 4, 3, 2, 10], modulus = 11 }"
+        return Scrubber(
+            grippo.BUNDLED_CONFIG
+            + f'[[pii.{call}]]\nid = "{rule}"\ndigits = [9]\nwords = ["bsn"]\n'
+            f"check = {{ weighted = {weighted} }}"
+        )
+
+    # The last fails the weighted sum.
+    text = "order 111222333, BSN 111222333, BSN 111222334"
+    for call, rule in (("add", "nl-bsn"), ("replace", "au-tfn")):
+        out, _ = scrubber(call, rule).scrub_text(text)
+        masked = f"[{rule_token(rule)}_REDACTED]"
+        assert out == f"order 111222333, BSN {masked}, BSN 111222334"
+    for call, rule in (("add", "au-tfn"), ("replace", "nl-bsn")):
+        with pytest.raises(ValueError, match=rule):
+            scrubber(call, rule)
+
+
 @pytest.mark.parametrize("rule", [*PII_RULES, *AU])
 def test_each_pii_rule_masks_its_published_samples(rule: str) -> None:
     section, kind = SECTIONS.get(rule) or AU[rule]

@@ -45,7 +45,7 @@ use grippo::parse::{FieldSink, FieldValue, Hint, Parser};
 use grippo::path::key_part;
 use grippo_testkit::corpus;
 use instr::{Arm, Iteration};
-use json_text::JsonText;
+use json_text::{JsonText, float_field};
 use rmpv::{Integer, Value, ValueRef};
 
 const fn is_map(bytes: &[u8]) -> bool {
@@ -116,17 +116,6 @@ fn maps() -> Vec<Vec<u8>> {
     maps
 }
 
-fn float(name: &str, f: f64, out: &mut dyn FieldSink<'_>) {
-    if f.is_finite() {
-        out.number(name, Number::Float(f));
-    } else {
-        out.field(
-            name,
-            FieldValue::owned(f.to_string().into_bytes(), Hint::Text),
-        );
-    }
-}
-
 fn integer(n: Integer) -> Number {
     n.as_i64().map_or_else(
         || Number::from_u64(n.as_u64().unwrap_or_default()),
@@ -156,10 +145,7 @@ fn json(out: &mut JsonText, value: ValueRef<'_>) {
         ValueRef::String(s) => out.string(s.as_bytes()),
         ValueRef::Binary(b) | ValueRef::Ext(_, b) => out.string(b),
         ValueRef::Array(items) => out.array(items, json),
-        ValueRef::Map(entries) => out.object(
-            entries.into_iter().map(|(k, v)| (key(&k).into_owned(), v)),
-            json,
-        ),
+        ValueRef::Map(entries) => out.object(entries.into_iter().map(|(k, v)| (key(&k), v)), json),
     }
 }
 
@@ -228,8 +214,8 @@ fn walk<'a>(
                     out.field(name, FieldValue::borrowed(text, Hint::Bool));
                 }
                 ValueRef::Integer(n) => out.number(name, integer(n)),
-                ValueRef::F32(f) => float(name, f64::from(f), out),
-                ValueRef::F64(f) => float(name, f, out),
+                ValueRef::F32(f) => float_field(name, f64::from(f), out),
+                ValueRef::F64(f) => float_field(name, f, out),
                 ValueRef::String(s) => {
                     let value = s.into_str().map_or_else(
                         || FieldValue::owned(s.into_bytes(), Hint::Text),
@@ -267,6 +253,7 @@ fn same_fields() {
 }
 
 fn main() -> ExitCode {
+    corpus::committed_only();
     same_fields();
     let arms = vec![
         Arm::new("grippo", || {

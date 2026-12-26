@@ -13,7 +13,9 @@ use crate::sub::signature::signature::SignatureError;
 impl Classify for SignatureError {
     fn class(&self) -> ErrorClass {
         match self {
-            Self::EmptyLiteral | Self::VerifyWithoutLiteral => ErrorClass::Malformed,
+            Self::EmptyLiteral | Self::VerifyWithoutLiteral | Self::CheckedWithLiteral => {
+                ErrorClass::Malformed
+            }
             Self::TooManyAllOf { .. } | Self::TooMany { .. } | Self::Automaton { .. } => {
                 ErrorClass::Limit
             }
@@ -39,6 +41,7 @@ mod tests {
             (automaton, ErrorClass::Limit),
             (SignatureError::EmptyLiteral, ErrorClass::Malformed),
             (SignatureError::VerifyWithoutLiteral, ErrorClass::Malformed),
+            (SignatureError::CheckedWithLiteral, ErrorClass::Malformed),
             (
                 SignatureError::TooManyAllOf { got: 9, max: 8 },
                 ErrorClass::Limit,

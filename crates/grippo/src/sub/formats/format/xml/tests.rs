@@ -9,7 +9,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::sub::parser::parse::fields::FieldByField;
+use crate::sub::parser::parse::fields::tests::FieldByField;
 use crate::sub::parser::parse::{FieldBuffers, Fields, SinkMark};
 
 type Rows = Vec<(String, String)>;
@@ -706,7 +706,21 @@ fn many_repeats_renamed_out_cost_linear_work() {
             vec![(1, "q.a".to_owned()), (2, format!("q{}", ".d".repeat(n)))],
         )
     };
-    for (what, case, most) in [("siblings", siblings, 10), ("keys", deep_name, 1)] {
+    // One element name of many dots waits below each, then short repeats follow it.
+    let long_name: Case = |n| {
+        let mut doc = String::from("<r>");
+        let long = format!("a{}", ".".repeat(n));
+        for name in [&*long, &*long].into_iter().chain(vec!["b"; n]) {
+            write!(doc, "<{name}><x>1</x><y>2</y></{name}>").unwrap();
+        }
+        doc.push_str("</r>");
+        (doc, (0..n + 2).map(|i| (2 * i, "q".to_owned())).collect())
+    };
+    for (what, case, most, holds) in [
+        ("siblings", siblings, 10, false),
+        ("keys", deep_name, 1, false),
+        ("dots", long_name, 10, true),
+    ] {
         let work = |n: usize| {
             let (doc, renames) = case(n);
             let mut fields = Fields::new();
@@ -716,7 +730,12 @@ fn many_repeats_renamed_out_cost_linear_work() {
                 fields.rename(*i, to);
             }
             REPEAT_WORK.with(|work| work.set(0));
-            assert!(fields.repeat_starts().iter().all(|&(.., held)| !held));
+            assert!(
+                fields
+                    .repeat_starts()
+                    .iter()
+                    .all(|&(.., held)| held == holds)
+            );
             let mut copy = Fields::new();
             fields.write_to(&mut copy);
             REPEAT_WORK.with(std::cell::Cell::get)

@@ -31,7 +31,7 @@ use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 
 use crate::sub::field::field::{Scan, field};
 use crate::sub::field::steps::decimal;
-use kernel::Kernel;
+use kernel::{Count, Kernel, gate_uint};
 
 #[cfg(test)]
 mod answers;
@@ -103,8 +103,8 @@ pub enum TimeFormat {
     /// A strptime format read exactly as chrono 0.4.45 reads it, from
     /// [`TimeFormat::strptime`] with [`StrptimeDialect::Chrono`].
     Chrono(ChronoFormat),
-    /// A TAI64N label, `@` and 24 hex digits, as daemontools and runit write
-    /// it. The label counts from 2^62 plus the 10 seconds TAI was ahead of UTC
+    /// A TAI64N label, 24 hex digits after the `@` that daemontools and runit
+    /// write, which may be left off. The label counts from 2^62 plus the 10 seconds TAI was ahead of UTC
     /// in 1970, and later leap seconds aren't in it.
     Tai64n,
 }
@@ -252,7 +252,7 @@ pub struct Stamp {
     /// `None` when the text named none and [`TimeDefaults::zone`] placed it.
     pub offset: Option<Offset>,
     /// The offset in force at the instant, whichever zone placed it: the text's, or
-    /// [`TimeDefaults::zone`]'s at that instant. [`render`] in `TimeZone::fixed` of it writes
+    /// [`TimeDefaults::zone`]'s at that instant. [`render()`] in `TimeZone::fixed` of it writes
     /// the local time the stamp was read as.
     pub effective: Offset,
     /// Where the zone that placed the instant came from.
@@ -338,7 +338,7 @@ impl Stamp {
     }
 
     /// The zone to write the stamp in its text's own offset: that offset as
-    /// a fixed zone, or `zone` for a text that named none. [`render`] in it
+    /// a fixed zone, or `zone` for a text that named none. [`render()`] in it
     /// writes `2026-11-30T10:00:00+10:00` back as it came. [`Stamp::effective`]
     /// is the offset whichever zone placed the stamp.
     #[must_use]
@@ -376,7 +376,7 @@ pub fn parse(
             | EpochUnit::Micros
             | EpochUnit::Nanos
             | EpochUnit::Auto),
-        ) => read_epoch(input, *unit, defaults),
+        ) => read_epoch(input, *unit),
         _ => parse_other(format, input, defaults),
     }
 }
@@ -415,7 +415,7 @@ fn parse_other(
             | EpochUnit::Micros
             | EpochUnit::Nanos
             | EpochUnit::Auto),
-        ) => read_epoch(input, *unit, defaults),
+        ) => read_epoch(input, *unit),
         TimeFormat::Epoch(unit) => read_linear(input, *unit),
         TimeFormat::MsJsonDate => ms_json_date(input),
         TimeFormat::Tai64n => read_tai64n(input),
@@ -454,51 +454,35 @@ fn read_filetime(input: &[u8]) -> Result<Stamp, TimeError> {
 }
 
 #[inline(never)]
-fn read_epoch(input: &[u8], unit: EpochUnit, defaults: &TimeDefaults) -> Result<Stamp, TimeError> {
+fn read_epoch(input: &[u8], unit: EpochUnit) -> Result<Stamp, TimeError> {
     let Some(head) = kernel::head_lanes(input) else {
-        return epoch_general(input, unit, defaults);
+        return epoch_general(input, unit);
     };
     if let Some(at) = kernel::count_text(head, input, unit) {
         return Ok(Stamp::counted(at));
     }
-    epoch_fraction(head, input, unit, defaults)
+    epoch_fraction(head, input, unit)
 }
 
 /// [`read_epoch`] for a count of 8 digits or more that isn't 8 to 16 digits to the end: a fraction,
 /// which the fraction kernel reads from the head word [`read_epoch`] has checked, and every other
 /// text, which [`epoch_general`] reads.
 #[inline(never)]
-fn epoch_fraction(
-    head: u64,
-    input: &[u8],
-    unit: EpochUnit,
-    defaults: &TimeDefaults,
-) -> Result<Stamp, TimeError> {
+fn epoch_fraction(head: u64, input: &[u8], unit: EpochUnit) -> Result<Stamp, TimeError> {
     if let Some(at) = kernel::count_fraction(head, input, unit) {
         return Ok(Stamp::counted(at));
     }
-    epoch_general(input, unit, defaults)
+    epoch_general(input, unit)
 }
 
-/// [`read_epoch`] for the text the count kernel leaves: a fraction of a shape the fraction kernel
-/// leaves, a `+`, an exponent, a count of other lengths and every error. It is a call of its own so
-/// the kernel's path keeps no registers for it.
+/// [`read_epoch`] for the text the first two kernels leave: a count of any other length, a `+`, an
+/// exponent and every error. It is a call of its own so the kernel's path keeps no registers for it.
 #[inline(never)]
-fn epoch_general(
-    input: &[u8],
-    unit: EpochUnit,
-    defaults: &TimeDefaults,
-) -> Result<Stamp, TimeError> {
-    if let Some(at) = kernel::count_text_fraction(input, unit) {
+fn epoch_general(input: &[u8], unit: EpochUnit) -> Result<Stamp, TimeError> {
+    if let Some(at) = kernel::count_decimal(input, unit) {
         return Ok(Stamp::counted(at));
     }
-    match epoch(input, unit) {
-        Ok(at) => Ok(Stamp::counted(at)),
-        Err(err @ TimeError::Shape(_)) => {
-            epoch_text(&TimeFormat::Epoch(unit), input, defaults, err)
-        }
-        Err(err) => Err(err),
-    }
+    read_linear(input, unit)
 }
 
 #[inline(never)]
@@ -521,218 +505,107 @@ fn read_tai64n(input: &[u8]) -> Result<Stamp, TimeError> {
 ///
 /// As [`parse`], and [`TimeError::Shape`] for a bool, a null, a list or a map,
 /// and for a float too long to print in 32 bytes.
-#[inline]
-pub fn parse_value(
-    format: &TimeFormat,
-    value: &Value<'_>,
-    defaults: &TimeDefaults,
-) -> Result<Stamp, TimeError> {
-    read_value(format, value, defaults, |text| {
-        parse_at(format, text, defaults)
-    })
-}
-
-/// [`parse_value`], where `read` reads the text a value is read as. An integer is tested for first,
-/// and a number under an epoch format is read here by a test and jiff's constructor where its unit
-/// is one of three (seconds, milliseconds or microseconds for a count, seconds or milliseconds for
-/// a float). Every other number leaves by a call that takes the number itself, so a caller that
-/// built the value for this call keeps none of it in memory.
 #[allow(
     clippy::inline_always,
     reason = "a count is a test and a constructor, and a call that stays costs more than both"
 )]
 #[inline(always)]
+pub fn parse_value(
+    format: &TimeFormat,
+    value: &Value<'_>,
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    if let TimeFormat::Epoch(unit) = format
+        && let Some(at) = kernel::whole_value(*unit, value)
+    {
+        return Ok(Stamp::counted(at));
+    }
+    std::hint::cold_path();
+    parse_held(format, Held::of(value), defaults)
+}
+
+/// A value in two registers, so a caller that built it for one read keeps none of it in memory.
+#[derive(Clone, Copy)]
+enum Held<'a> {
+    Int(i64),
+    UInt(u64),
+    /// A float's bits, as a payload of two register kinds goes through memory.
+    Float(u64),
+    Other(&'a Value<'a>),
+}
+
+impl<'a> Held<'a> {
+    #[inline]
+    const fn of(value: &'a Value<'a>) -> Self {
+        match *value {
+            Value::Int(n) => Self::Int(n),
+            Value::UInt(n) => Self::UInt(n),
+            Value::Float(f) => Self::Float(f.to_bits()),
+            _ => Self::Other(value),
+        }
+    }
+
+    /// What `read` makes of the value.
+    #[inline]
+    fn with<R>(self, read: impl FnOnce(&Value<'_>) -> R) -> R {
+        let number = match self {
+            Self::Int(n) => Value::Int(n),
+            Self::UInt(n) => Value::UInt(n),
+            Self::Float(bits) => Value::Float(f64::from_bits(bits)),
+            Self::Other(value) => return read(value),
+        };
+        read(&number)
+    }
+}
+
+/// [`parse_value`] of all that isn't a count its kernel settles. One call for every miss, so the
+/// registers saved around it are saved on that path alone.
+#[inline(never)]
+fn parse_held(
+    format: &TimeFormat,
+    held: Held<'_>,
+    defaults: &TimeDefaults,
+) -> Result<Stamp, TimeError> {
+    if let Held::Other(Value::Str(text)) = held {
+        return parse_at(format, text.as_bytes(), defaults);
+    }
+    held.with(|value| {
+        read_value(format, value, defaults, |text| {
+            parse_at(format, text, defaults)
+        })
+    })
+}
+
+/// `value` in `format`, where `read` reads the text it is read as.
+#[inline]
 fn read_value(
     format: &TimeFormat,
     value: &Value<'_>,
     defaults: &TimeDefaults,
     read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
 ) -> Result<Stamp, TimeError> {
-    if let Value::Int(n) = *value {
-        if let TimeFormat::Epoch(unit) = format {
-            if let Some(at) = kernel::whole_int(*unit, n) {
-                return Ok(Stamp::counted(at));
-            }
-            return int_slow(*unit, n, defaults);
-        }
-        return int_general(format, n, defaults, read);
+    if let TimeFormat::Epoch(unit) = format
+        && let Some(at) = kernel::count_value(*unit, value)
+    {
+        return Ok(Stamp::counted(at));
     }
-    // Without the hint the kinds become one jump table, which costs an integer eight instructions.
-    std::hint::cold_path();
-    match *value {
-        Value::UInt(n) => {
-            if let TimeFormat::Epoch(unit) = format {
-                if let Some(at) = kernel::whole_uint(*unit, n) {
-                    return Ok(Stamp::counted(at));
-                }
-                return uint_slow(*unit, n, defaults);
-            }
-            uint_general(format, n, defaults, read)
-        }
-        Value::Float(f) => {
-            if let TimeFormat::Epoch(unit) = format
-                && let Some(at) = kernel::whole_float(*unit, f)
-            {
-                return Ok(Stamp::counted(at));
-            }
-            float_miss(format, f, defaults, read)
-        }
-        Value::Str(ref text) => {
-            if let TimeFormat::Epoch(unit) = format
-                && let Some(at) = gate_text(*unit, text.as_bytes())
-            {
-                return Ok(Stamp::counted(at));
-            }
-            value_general(format, value, defaults, read)
-        }
-        _ => value_general(format, value, defaults, read),
+    value_general(format, value, defaults, read)
+}
+
+/// The digits of a count as text, by the number they spell and the gate of a number.
+#[inline]
+fn gate_digits(count: Count, input: &[u8]) -> Option<Timestamp> {
+    if matches!(count, Count::None) {
+        return None;
     }
-}
-
-/// [`read_value`] of a float its kernel leaves, under any format: one call site where two would
-/// each set up their own arguments.
-#[inline(never)]
-fn float_miss(
-    format: &TimeFormat,
-    f: f64,
-    defaults: &TimeDefaults,
-    read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
-) -> Result<Stamp, TimeError> {
-    if matches!(format, TimeFormat::Epoch(_)) {
-        return float_slow(format, f, defaults);
-    }
-    float_general(format, f, defaults, read)
-}
-
-/// [`value_general`] of an integer under a format that isn't a count.
-#[inline(never)]
-fn int_general(
-    format: &TimeFormat,
-    n: i64,
-    defaults: &TimeDefaults,
-    read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
-) -> Result<Stamp, TimeError> {
-    value_general(format, &Value::Int(n), defaults, read)
-}
-
-/// [`int_general`] for an unsigned integer.
-#[inline(never)]
-fn uint_general(
-    format: &TimeFormat,
-    n: u64,
-    defaults: &TimeDefaults,
-    read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
-) -> Result<Stamp, TimeError> {
-    value_general(format, &Value::UInt(n), defaults, read)
-}
-
-/// [`int_general`] for a float.
-#[inline(never)]
-fn float_general(
-    format: &TimeFormat,
-    f: f64,
-    defaults: &TimeDefaults,
-    read: impl FnOnce(&[u8]) -> Result<Stamp, TimeError>,
-) -> Result<Stamp, TimeError> {
-    value_general(format, &Value::Float(f), defaults, read)
-}
-
-/// The instant of the digits `input` of a count under `unit`: the number they spell, read by a call
-/// that returns in two registers, then the test and constructor of a number of that unit. A unit
-/// the typed count has no arm for is left, with no digits read, to the reader of its text.
-#[allow(
-    clippy::inline_always,
-    reason = "a call and the test of a typed count, and a call that stays costs more than both"
-)]
-#[inline(always)]
-fn gate_text(unit: EpochUnit, input: &[u8]) -> Option<Timestamp> {
-    match unit {
-        EpochUnit::Seconds => kernel::whole_uint(EpochUnit::Seconds, count_of(input)?),
-        EpochUnit::Millis => {
-            std::hint::cold_path();
-            kernel::whole_uint(EpochUnit::Millis, count_of(input)?)
-        }
-        EpochUnit::Micros => {
-            std::hint::cold_path();
-            kernel::whole_uint(EpochUnit::Micros, count_of(input)?)
-        }
-        _ => {
-            std::hint::cold_path();
-            None
-        }
-    }
+    gate_uint(count, count_of(input)?)
 }
 
 /// The number `input` spells where it is 8 to 16 digits. A call of its own that returns in two
 /// registers, so every reader of text shares one copy of the digit kernel.
 #[inline(never)]
-pub(super) fn count_of(input: &[u8]) -> Option<u64> {
+fn count_of(input: &[u8]) -> Option<u64> {
     kernel::digits_8_16(kernel::head_lanes(input)?, input)
-}
-
-/// The count kernel's answer for a number under an epoch unit, or [`value_general`]'s where it
-/// leaves the number. The three readers below are calls of their own so each is a jump from
-/// [`read_value`] and none pays for the registers another saves.
-#[allow(
-    clippy::inline_always,
-    reason = "a call that stays costs more than the test it wraps, and each caller is a jump"
-)]
-#[inline(always)]
-fn counted_or_general(
-    at: Option<Timestamp>,
-    format: &TimeFormat,
-    value: &Value<'_>,
-    defaults: &TimeDefaults,
-) -> Result<Stamp, TimeError> {
-    let Some(at) = at else {
-        return value_text(format, value, defaults);
-    };
-    Ok(Stamp::counted(at))
-}
-
-/// [`value_general`] reading the text with [`parse`]. Three arguments and a result slot, so the
-/// readers above leave to it by a jump and hold no frame.
-#[inline(never)]
-fn value_text(
-    format: &TimeFormat,
-    value: &Value<'_>,
-    defaults: &TimeDefaults,
-) -> Result<Stamp, TimeError> {
-    value_general(format, value, defaults, |text| {
-        parse_at(format, text, defaults)
-    })
-}
-
-/// The unit of an epoch format, for a reader [`read_value`] reaches under one alone.
-fn unit_of(format: &TimeFormat) -> EpochUnit {
-    let TimeFormat::Epoch(unit) = format else {
-        unreachable!("invariant: read_value leaves a number here under an epoch format alone");
-    };
-    *unit
-}
-
-// Each takes the number itself, so a caller whose inline test settles the number keeps no value in
-// memory for a call it doesn't make.
-#[inline(never)]
-fn int_slow(unit: EpochUnit, n: i64, defaults: &TimeDefaults) -> Result<Stamp, TimeError> {
-    kernel::count_int(unit, n).map_or_else(
-        || epoch_count(n < 0, n.unsigned_abs(), unit, defaults),
-        |at| Ok(Stamp::counted(at)),
-    )
-}
-
-#[inline(never)]
-fn uint_slow(unit: EpochUnit, n: u64, defaults: &TimeDefaults) -> Result<Stamp, TimeError> {
-    kernel::count_uint(unit, n).map_or_else(
-        || epoch_count(false, n, unit, defaults),
-        |at| Ok(Stamp::counted(at)),
-    )
-}
-
-#[inline(never)]
-fn float_slow(format: &TimeFormat, f: f64, defaults: &TimeDefaults) -> Result<Stamp, TimeError> {
-    let at = kernel::count_float(unit_of(format), f);
-    counted_or_general(at, format, &Value::Float(f), defaults)
 }
 
 /// [`read_value`] where the count kernel leaves the value to this: any other format, a Windows
@@ -883,6 +756,11 @@ fn whole(name: &'static str, label: &'static str, input: &[u8]) -> Result<(), Ti
 /// ASCII digits as a number. The caller has checked they are digits.
 fn num(digits: &[u8]) -> i64 {
     decimal(digits)
+}
+
+/// [`run`] that stops at `most` digits.
+fn run_of(h: &[u8], i: usize, most: usize) -> usize {
+    run(&h[..h.len().min(i.saturating_add(most))], i)
 }
 
 fn run(h: &[u8], i: usize) -> usize {
@@ -1304,8 +1182,23 @@ fn year_for(
     month: i8,
     day: i8,
 ) -> Result<i16, TimeError> {
-    d.year
-        .map_or_else(|| year_from_now(d, zone, month, day), Ok)
+    d.year.map_or_else(
+        || {
+            year_from_now(d, zone, |year| {
+                jiff::civil::Date::new(year, month, day).ok()
+            })
+        },
+        Ok,
+    )
+}
+
+/// [`year_for`] for a date written as its day of the year.
+fn year_for_day(d: &TimeDefaults, zone: Option<TextZone<'_>>, day: i16) -> Result<i16, TimeError> {
+    let date = |year| {
+        let first = jiff::civil::Date::new(year, 1, 1).ok()?;
+        first.with().day_of_year(day).build().ok()
+    };
+    d.year.map_or_else(|| year_from_now(d, zone, date), Ok)
 }
 
 /// [`year_for`] where the defaults hold no year, kept out of line so a read with one stays short.
@@ -1313,12 +1206,11 @@ fn year_for(
 fn year_from_now(
     d: &TimeDefaults,
     zone: Option<TextZone<'_>>,
-    month: i8,
-    day: i8,
+    date: impl Fn(i16) -> Option<jiff::civil::Date>,
 ) -> Result<i16, TimeError> {
     let now = today(d, zone, d.now.ok_or(TimeError::NoYear)?);
     match d.year_rule {
-        YearRule::Nearest => Ok(nearest_year(now, month, day)),
+        YearRule::Nearest => Ok(nearest_year(now, date)),
         YearRule::ThisYear => Ok(now.year()),
     }
 }
@@ -1333,72 +1225,25 @@ fn today(d: &TimeDefaults, zone: Option<TextZone<'_>>, now: Timestamp) -> jiff::
     }
 }
 
-/// The year that puts month and day nearest `now`, the earlier of two
-/// equally near. A date a year lacks, February 29 in a common one, is not a
-/// candidate, so the search reaches the leap years either side.
-fn nearest_year(now: jiff::civil::Date, month: i8, day: i8) -> i16 {
+/// The year that puts `date` nearest `now`, the earlier of two equally near.
+/// A year either side is enough unless none of the three has the date, February 29
+/// in a common one, and then the search reaches the leap years past them.
+fn nearest_year(now: jiff::civil::Date, date: impl Fn(i16) -> Option<jiff::civil::Date>) -> i16 {
     let here = now.year();
-    (here - 8..=here + 8)
-        .filter_map(|year| {
-            let date = jiff::civil::Date::new(year, month, day).ok()?;
-            let days = now.until(date).ok()?.get_days();
-            Some((i64::from(days).abs(), year))
-        })
-        .min()
+    let nearest = |reach| {
+        (here - reach..=here + reach)
+            .filter_map(|year| {
+                let days = now.until(date(year)?).ok()?.get_days();
+                Some((days.abs(), year))
+            })
+            .min()
+    };
+    nearest(1)
+        .or_else(|| nearest(8))
         .map_or(here, |(_, year)| year)
 }
 
-fn epoch(h: &[u8], unit: EpochUnit) -> Result<Timestamp, TimeError> {
-    let neg = h.first() == Some(&b'-');
-    let s = usize::from(neg);
-    let mut mag = 0_u64;
-    let mut e = s;
-    while let Some(&b) = h.get(e)
-        && b.is_ascii_digit()
-        && e - s < 19
-    {
-        mag = mag * 10 + u64::from(b - b'0');
-        e += 1;
-    }
-    let whole_digits = e - s + run(h, e);
-    e = s + whole_digits;
-    let mut frac_digits: &[u8] = &[];
-    if h.get(e) == Some(&b'.') {
-        let f = run(h, e + 1);
-        frac_digits = &h[e + 1..e + 1 + f];
-        e += 1 + f;
-    }
-    if whole_digits == 0 || e != h.len() || whole_digits > 30 {
-        return Err(TimeError::Shape("an epoch timestamp"));
-    }
-    if whole_digits > 19 {
-        return epoch_wide(&h[s..s + whole_digits], frac_digits, unit, neg);
-    }
-    let scale = scale(unit, neg, mag)?;
-    let kept = &frac_digits[..frac_digits.len().min(9 - scale)];
-    let frac = num(kept).unsigned_abs() * POW10[9 - scale - kept.len()];
-    unix(neg, mag, scale, frac)
-}
-
-/// A count written with a leading `+` or an exponent, read as the plain decimal it stands for.
-/// `err` is what the text read as before the rewrite.
-#[cold]
-#[inline(never)]
-fn epoch_text(
-    format: &TimeFormat,
-    h: &[u8],
-    d: &TimeDefaults,
-    err: TimeError,
-) -> Result<Stamp, TimeError> {
-    let mut buf = [0; epoch::PLAIN_MAX];
-    match epoch::plain(h, &mut buf) {
-        Some(plain) if plain != h => parse_at(format, plain, d),
-        _ => Err(err),
-    }
-}
-
-/// The typed form of [`epoch`] and the Windows units: an integer count,
-/// its sign apart, read as its printed digits read.
+/// An integer count, its sign apart, read as its printed digits read.
 fn epoch_count(neg: bool, mag: u64, unit: EpochUnit, d: &TimeDefaults) -> Result<Stamp, TimeError> {
     let ticks = |label| {
         if neg {
@@ -1412,11 +1257,6 @@ fn epoch_count(neg: bool, mag: u64, unit: EpochUnit, d: &TimeDefaults) -> Result
             "a FILETIME tick count",
         )?)?)),
         EpochUnit::DotNetTicks => dotnet_at(ticks("a .NET tick count")?, d),
-        EpochUnit::Seconds
-        | EpochUnit::Millis
-        | EpochUnit::Micros
-        | EpochUnit::Nanos
-        | EpochUnit::Auto => Ok(Stamp::counted(unix(neg, mag, scale(unit, neg, mag)?, 0)?)),
         _ => Ok(Stamp::counted(epoch::linear_count(neg, mag, unit)?)),
     }
 }
@@ -1435,81 +1275,6 @@ const POW10: [u64; 10] = [
     1_000_000_000,
 ];
 
-/// The digits of a second a count of `mag` in `unit` is: 0 for seconds, 3,
-/// 6 or 9 for the finer units, with [`EpochUnit::Auto`] sized by `mag`.
-fn scale(unit: EpochUnit, neg: bool, mag: u64) -> Result<usize, TimeError> {
-    if !matches!(
-        unit,
-        EpochUnit::Seconds
-            | EpochUnit::Millis
-            | EpochUnit::Micros
-            | EpochUnit::Nanos
-            | EpochUnit::Auto
-    ) {
-        unreachable!("invariant: parse reads the other units apart");
-    }
-    kernel::second_digits(unit, neg, mag).ok_or(TimeError::UnitNeeded)
-}
-
-/// `mag` units of `scale` digits and `frac` nanoseconds, negated when `neg`.
-fn unix(neg: bool, mag: u64, scale: usize, frac: u64) -> Result<Timestamp, TimeError> {
-    let (second, sub) = match scale {
-        0 => (mag, 0),
-        3 => (mag / 1_000, mag % 1_000 * 1_000_000),
-        6 => (mag / 1_000_000, mag % 1_000_000 * 1_000),
-        _ => (mag / 1_000_000_000, mag % 1_000_000_000),
-    };
-    // Past i64 is past jiff's range, so the saturated value fails as it would.
-    let second = i64::try_from(second).unwrap_or(i64::MAX);
-    let nanos = i32::try_from(sub + frac).unwrap_or(i32::MAX);
-    let (second, nanos) = if neg {
-        (-second, -nanos)
-    } else {
-        (second, nanos)
-    };
-    Timestamp::new(second, nanos).map_err(TimeError::instant)
-}
-
-/// [`epoch`] in 128-bit nanoseconds, for any count of whole digits.
-fn epoch_wide(
-    digits: &[u8],
-    frac_digits: &[u8],
-    unit: EpochUnit,
-    neg: bool,
-) -> Result<Timestamp, TimeError> {
-    let whole = num_wide(digits);
-    let scale: u32 = match unit {
-        EpochUnit::Seconds => 9,
-        EpochUnit::Millis => 6,
-        EpochUnit::Micros => 3,
-        EpochUnit::Auto if whole <= 1_000_000_000_000 => 9,
-        EpochUnit::Auto if whole <= 1_000_000_000_000_000 => 6,
-        EpochUnit::Auto
-            if !neg
-                && (i128::from(EIGHTEEN_DIGITS)..1_000_000_000_000_000_000).contains(&whole) =>
-        {
-            return Err(TimeError::UnitNeeded);
-        }
-        EpochUnit::Auto if whole <= 1_000_000_000_000_000_000 => 3,
-        EpochUnit::Nanos | EpochUnit::Auto => 0,
-        EpochUnit::FileTime
-        | EpochUnit::DotNetTicks
-        | EpochUnit::WebKit
-        | EpochUnit::Cocoa
-        | EpochUnit::HfsPlus
-        | EpochUnit::Excel1904
-        | EpochUnit::JulianDay
-        | EpochUnit::ModifiedJulianDay
-        | EpochUnit::OleDate => unreachable!("invariant: parse reads the other units apart"),
-    };
-    let mut ns = whole.saturating_mul(10_i128.pow(scale));
-    let kept = &frac_digits[..frac_digits.len().min(scale as usize)];
-    let frac = num_wide(kept);
-    let pad = scale - u32::try_from(kept.len()).unwrap_or(scale);
-    ns = ns.saturating_add(frac * 10_i128.pow(pad));
-    Timestamp::from_nanosecond(if neg { -ns } else { ns }).map_err(TimeError::instant)
-}
-
 /// The smallest 18-digit count. Under [`EpochUnit::Auto`] it reads as
 /// microseconds and lands in year 5138, the size a Windows tick count has.
 const EIGHTEEN_DIGITS: u64 = 100_000_000_000_000_000;
@@ -1526,7 +1291,7 @@ fn windows_ticks(h: &[u8], label: &'static str) -> Result<i128, TimeError> {
     if h.is_empty() || h.len() > 20 || !h.iter().all(u8::is_ascii_digit) {
         return Err(TimeError::Shape(label));
     }
-    let count = num_wide(h);
+    let count: i128 = decimal(h);
     if count > i128::from(u64::MAX) {
         return Err(TimeError::Shape(label));
     }
@@ -1578,7 +1343,7 @@ fn ms_json_date(h: &[u8]) -> Result<Stamp, TimeError> {
     if digits == 0 || digits > 20 {
         return Err(shape());
     }
-    let ms = num_wide(&inner[usize::from(neg)..at]);
+    let ms: i128 = decimal(&inner[usize::from(neg)..at]);
     let off = match &inner[at..] {
         [] => None,
         zone @ [b'+' | b'-', _, _, _, _] if digits_at(zone, 1, 4) => {
@@ -1589,12 +1354,6 @@ fn ms_json_date(h: &[u8]) -> Result<Stamp, TimeError> {
     let ns = (if neg { -ms } else { ms }) * 1_000_000;
     let at = Timestamp::from_nanosecond(ns).map_err(TimeError::instant)?;
     Ok(off.map_or_else(|| Stamp::counted(at), |off| Stamp::zoned(at, off)))
-}
-
-/// ASCII digits as a number, in 128 bits for up to 20 of them. The caller
-/// has checked they are digits.
-fn num_wide(digits: &[u8]) -> i128 {
-    decimal(digits)
 }
 
 /// The TAI64 label of 1970-01-01T00:00:00Z.

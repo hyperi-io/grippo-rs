@@ -12,7 +12,9 @@
 //! - `grippo`: one `Grok` holding the list, every line.
 //! - `each`: one `Grok` a pattern, tried in list order, every line.
 //! - `regex`: each pattern's regex in list order until one matches, every line.
-//! - `grippo-miss`, `each-miss` and `regex-miss`: the same over the lines none
+//! - `regex-set`: a `RegexSet` of the list picks the first pattern that matches, and that
+//!   pattern's regex reads its captures, every line.
+//! - `grippo-miss`, `each-miss`, `regex-miss` and `regex-set-miss`: the same over the lines none
 //!   matches.
 //!
 //! And the stock `^%{SYSLOG5424LINE}$`, against its regex:
@@ -32,6 +34,14 @@
 //! And each pattern of `benches/grok.rs` alone on one line, as its Criterion
 //! rows run it: `<case>-hit`, `<case>-late_miss` and `<case>-other`, with
 //! `-regex` the regex crate on the expanded text.
+//!
+//! And `list-<case>` beside `apart-<case>`: a list of patterns in one `Grok`, and the
+//! same patterns a `Grok` each, over 20,000 access log lines or the sshd sample. Both give
+//! the earliest match and its fields, and setup holds them to fancy-regex. Formats that all
+//! start at one place on a line are tried apart until one matches. `ten-short`'s patterns
+//! start anywhere, so apart it asks each and keeps the earliest by the field `at`, which
+//! both arms write. Both read 1,000 lines before the count. A list no slower than its
+//! patterns apart is the bar.
 //!
 //! And the cold arms, each a build from the pattern text and one line, as a
 //! short-lived job runs it. `cold-list` builds the three sshd patterns and parses
@@ -61,7 +71,7 @@
 
 use grippo::field::Edge;
 use grippo::grok::{Dialect, Grok, Library, expand};
-use grippo::parse::{Parsed, Parser};
+use grippo::parse::{FieldSink, FieldValue, Hint, Parsed, Parser, SinkMark};
 use grippo_testkit::corpus;
 use regex::bytes::{CaptureLocations, Regex};
 #[path = "common/cold.rs"]
@@ -74,6 +84,7 @@ mod grok_cases;
 mod instr;
 
 use std::process::ExitCode;
+use std::sync::LazyLock;
 
 use count::{Collect, Count};
 use grok_cases::{CASES, OTHER};
@@ -181,6 +192,23 @@ fn regex(misses: bool) -> Iteration {
             }
         }
         0
+    })
+}
+
+/// [`regex`] with a set to pick the pattern.
+fn regex_set(misses: bool) -> Iteration {
+    let mut regexes = regexes();
+    let texts: Vec<String> = regexes.iter().map(|(r, _)| r.as_str().to_owned()).collect();
+    let set = regex::bytes::RegexSet::new(&texts).unwrap();
+    let lines = lines(misses);
+    Box::new(move |i| {
+        let line = &lines[i % lines.len()];
+        let Some(n) = set.matches(line).iter().next() else {
+            return 0;
+        };
+        let (regex, caps) = &mut regexes[n];
+        regex.captures_read(caps, line).unwrap();
+        group_bytes(caps, 1..caps.len()) + n as u64 + 1
     })
 }
 
@@ -347,6 +375,192 @@ fn single(pattern: &'static str, line: &'static [u8]) -> Iteration {
     })
 }
 
+const SYSLOG_FAILED: &str =
+    "%{SYSLOGBASE} Failed password for %{USER:user} from %{IP:src} port %{INT:port}";
+const SYSLOG_ACCEPTED: &str =
+    "%{SYSLOGBASE} Accepted %{WORD:method} for %{USER:user} from %{IP:src}";
+const ISO: &str = "%{TIMESTAMP_ISO8601:time} %{LOGLEVEL:level} %{GREEDYDATA:message}";
+const COMBINED: &str = "%{COMBINEDAPACHELOG}";
+const COMMON: &str = "%{COMMONAPACHELOG}";
+
+/// The lines of a list case.
+#[derive(Clone, Copy)]
+enum Feed {
+    /// NASA's web log of July 1995, in the common log format.
+    Access,
+    /// [`Feed::Access`] with a tag before each line, so no match starts at 0.
+    Tagged,
+    /// [`Feed::Tagged`] in the combined log format.
+    Combined,
+    /// Loghub's OpenSSH sample.
+    Ssh,
+}
+
+/// Lists of patterns, with the lines each reads.
+const LISTS: [(&str, &[&str], Feed); 9] = [
+    (
+        "five",
+        &[SYSLOG_FAILED, SYSLOG_ACCEPTED, ISO, COMBINED, COMMON],
+        Feed::Access,
+    ),
+    (
+        "five-tagged",
+        &[SYSLOG_FAILED, SYSLOG_ACCEPTED, ISO, COMBINED, COMMON],
+        Feed::Tagged,
+    ),
+    ("access", &[COMBINED, COMMON], Feed::Access),
+    ("access-tagged", &[COMBINED, COMMON], Feed::Combined),
+    ("iso-access", &[ISO, COMBINED, COMMON], Feed::Access),
+    (
+        "none-match",
+        &[SYSLOG_FAILED, SYSLOG_ACCEPTED, ISO],
+        Feed::Access,
+    ),
+    (
+        "syslog",
+        &[
+            SYSLOG_FAILED,
+            SYSLOG_ACCEPTED,
+            "%{SYSLOGBASE} Invalid user %{USER:user} from %{IP:src}",
+            "%{SYSLOGBASE} Received disconnect from %{IP:src}: %{GREEDYDATA:message}",
+            "%{SYSLOGLINE}",
+        ],
+        Feed::Ssh,
+    ),
+    (
+        "ten-short",
+        &[
+            "(?<at>user=%{USER:user})",
+            "(?<at>%{UUID:id})",
+            "(?<at>%{MAC:mac})",
+            "(?<at>%{EMAILADDRESS:mail})",
+            "(?<at>port %{INT:port})",
+            "(?<at>%{LOGLEVEL:level}:)",
+            "(?<at>%{IPV4:src})",
+            "(?<at>%{QS:quoted})",
+            "(?<at>%{URIPATH:path})",
+            "(?<at>%{WORD:key}=%{INT:value})",
+        ],
+        Feed::Ssh,
+    ),
+    (
+        "one-on-regex",
+        &["(?:%{INT:n},)+x", COMBINED, COMMON],
+        Feed::Access,
+    ),
+];
+
+fn feed(feed: Feed) -> &'static [Vec<u8>] {
+    let nasa = ("nasa-http", "NASA_access_log_Jul95.gz");
+    let ((id, path), tag, end) = match feed {
+        Feed::Access => (nasa, "", ""),
+        Feed::Tagged => (nasa, "<web-1> ", ""),
+        Feed::Combined => (nasa, "<web-1> ", r#" "-" "Mozilla/4.0""#),
+        Feed::Ssh => (("loghub-2k", "OpenSSH/OpenSSH_2k.log"), "", ""),
+    };
+    let bytes = corpus::file_bytes(id, path);
+    let lines: Vec<Vec<u8>> = corpus::lines(&bytes)
+        .map(|(_, line)| [tag.as_bytes(), line, end.as_bytes()].concat())
+        .collect();
+    assert!(lines.len() >= 2_000, "{path} holds {} lines", lines.len());
+    Vec::leak(lines)
+}
+
+/// The bytes of the fields of `line`, and where the field `at` starts.
+struct Placed<'l> {
+    line: &'l [u8],
+    bytes: Count,
+    at: usize,
+}
+
+impl<'a> FieldSink<'a> for Placed<'_> {
+    fn field(&mut self, name: &str, value: FieldValue<'a>) {
+        if name == "at" {
+            self.at = value.bytes.as_ptr().addr() - self.line.as_ptr().addr();
+        }
+        self.bytes.field(name, value);
+    }
+    fn field_copy(&mut self, name: &str, bytes: &[u8], hint: Hint) {
+        self.bytes.field_copy(name, bytes, hint);
+    }
+    fn push_prefix(&mut self, _prefix: &str) {}
+    fn pop_prefix(&mut self) {}
+    fn mark(&self) -> SinkMark {
+        self.bytes.mark()
+    }
+    fn rollback(&mut self, _mark: SinkMark) {}
+}
+
+/// `patterns` as one list, or a `Grok` each: the pattern that matches a line first, a tie to
+/// the one listed first, and the bytes of its fields.
+fn reader(patterns: &[&str], apart: bool) -> impl Fn(&[u8]) -> Option<(usize, u64)> {
+    let list = |patterns: &[&str]| {
+        let all = Grok::builder("list");
+        let all = patterns.iter().fold(all, |b, p| b.pattern(*p));
+        all.build().unwrap()
+    };
+    let size = if apart { 1 } else { patterns.len() };
+    let groks: Vec<Grok> = patterns.chunks(size).map(list).collect();
+    move |line| {
+        let mut best: Option<(usize, usize, u64)> = None;
+        for (n, grok) in groks.iter().enumerate() {
+            let (bytes, at) = (Count::default(), 0);
+            let mut out = Placed { line, bytes, at };
+            if let Some(won) = grok.parse_indexed(line, &mut out).unwrap()
+                && best.is_none_or(|(at, ..)| out.at < at)
+            {
+                best = Some((out.at, n + won, out.bytes.0));
+                if out.at == 0 {
+                    break;
+                }
+            }
+        }
+        best.map(|(_, won, bytes)| (won, bytes))
+    }
+}
+
+/// `patterns` over `from`'s lines through [`reader`]. Setup holds one line in 97 to the
+/// pattern fancy-regex finds a match of first, and each arm's fields to the other's.
+fn list_case(patterns: &'static [&'static str], from: Feed, apart: bool) -> Iteration {
+    let library = Library::default();
+    let regexes: Vec<fancy_regex::Regex> = patterns
+        .iter()
+        .map(|p| fancy_regex::Regex::new(&expand(p, &library, Dialect::Rust).unwrap().regex))
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let lines = feed(from);
+    let (one, each) = (reader(patterns, false), reader(patterns, true));
+    for line in lines.iter().step_by(97) {
+        let text = std::str::from_utf8(line).unwrap();
+        let starts = regexes.iter().enumerate().filter_map(|(n, regex)| {
+            let start = regex.find(text).unwrap()?.start();
+            Some((start, n))
+        });
+        let (won, want) = (one(line), starts.min().map(|(_, n)| n));
+        assert_eq!(won.map(|(n, _)| n), want, "{patterns:?} on {text:?}");
+        assert_eq!(won, each(line), "{patterns:?} apart on {text:?}");
+    }
+    let run = reader(patterns, apart);
+    for line in &lines[..1_000] {
+        run(line);
+    }
+    Box::new(move |i| {
+        let won = run(&lines[i % lines.len()]);
+        won.map_or(0, |(won, bytes)| won as u64 + 1 + bytes)
+    })
+}
+
+/// The `list-*` and `apart-*` arms.
+fn list_arms(arms: &mut Vec<Arm>) {
+    for (name, patterns, from) in LISTS {
+        for (how, apart) in [("list", false), ("apart", true)] {
+            arms.push(Arm::new(format!("{how}-{name}"), move || {
+                list_case(patterns, from, apart)
+            }));
+        }
+    }
+}
+
 /// The bytes of `regex`'s `named` groups on `line` and one for the match, 0 for a miss.
 fn named_bytes(regex: &Regex, named: &[usize], caps: &mut CaptureLocations, line: &[u8]) -> u64 {
     let matched = regex.captures_read(caps, line);
@@ -401,6 +615,15 @@ fn line_with(id: &str, path: &str, needles: &[&[u8]]) -> &'static [u8] {
         .to_vec();
     Vec::leak(line)
 }
+
+/// The line `cold-list` reads, looked up when an arm runs, as `list` needs no fetched log.
+static COLD_SSHD: LazyLock<&[u8]> = LazyLock::new(|| {
+    line_with(
+        "loghub-2k",
+        "OpenSSH/OpenSSH_2k.log",
+        &[b"Failed password for", b" port "],
+    )
+});
 
 /// The regex text each of `patterns` expands to, as a developer would paste it in.
 fn expanded(patterns: &[&str]) -> Vec<&'static str> {
@@ -471,15 +694,10 @@ fn regex_fields(patterns: &[&str], line: &[u8]) -> Option<(Vec<(String, Vec<u8>)
 /// as its config, so the expansion is not in the count, and setup holds each `-regex` arm to
 /// grok's field names and bytes. Setup holds each grok arm to its regex arm's answer.
 fn cold_arms(arms: &mut Vec<Arm>) {
-    let sshd = line_with(
-        "loghub-2k",
-        "OpenSSH/OpenSSH_2k.log",
-        &[b"Failed password for", b" port "],
-    );
     let syslog = line_with("own-syslog", "5424/sshd.log", &[b"sshd"]);
     let list = move || {
         let mut out = Count::default();
-        let won = grok().parse_indexed(sshd, &mut out).unwrap();
+        let won = grok().parse_indexed(&COLD_SSHD, &mut out).unwrap();
         out.0 + won.expect("a pattern matches") as u64 + 1
     };
     let stock = move || {
@@ -489,19 +707,19 @@ fn cold_arms(arms: &mut Vec<Arm>) {
         out.0 + won.expect("the line matches") as u64 + 1
     };
     let want = cold::want(move || {
-        let ours = grok_fields(&grok(), sshd);
-        let theirs = regex_fields(&PATTERNS, sshd).expect("a pattern matches the line");
+        let ours = grok_fields(&grok(), &COLD_SSHD);
+        let theirs = regex_fields(&PATTERNS, &COLD_SSHD).expect("a pattern matches the line");
         assert_eq!(ours, theirs, "cold-list");
         list()
     });
     let theirs = cold::want(move || {
         let texts = expanded(&PATTERNS);
-        build_and_search(&texts, sshd).expect("a pattern matches the line")
+        build_and_search(&texts, &COLD_SSHD).expect("a pattern matches the line")
     });
     cold::push(arms, "cold-list", Some(theirs), list);
     cold::push_with(arms, "cold-list-regex", Some(want), move || {
         let texts = expanded(&PATTERNS);
-        Box::new(move || build_and_search(&texts, sshd).expect("a pattern matches the line"))
+        Box::new(move || build_and_search(&texts, &COLD_SSHD).expect("a pattern matches the line"))
     });
     let want = cold::want(move || {
         let grok = Grok::builder("rfc5424").pattern(RFC5424).build().unwrap();
@@ -553,23 +771,23 @@ fn cold_stray_arms(arms: &mut Vec<Arm>) {
 }
 
 /// A corpus file and how many of its first lines a `cold-foreign-*` arm reads.
-type Feed = (&'static str, &'static str, usize);
+type Foreign = (&'static str, &'static str, usize);
 
-const ACCESS: Feed = ("own-httpd", "access.log", 32);
-const COMMON: Feed = ("own-httpd", "access-common.log", 32);
-const ERROR: Feed = ("own-httpd", "error.log", 32);
-const SSHD: Feed = ("own-syslog", "file/sshd.log", 32);
-const NAMED: Feed = ("own-syslog", "file/named.log", 32);
-const JSON: Feed = ("own-nginx", "access.json", 32);
+const ACCESS: Foreign = ("own-httpd", "access.log", 32);
+const COMMON_LOG: Foreign = ("own-httpd", "access-common.log", 32);
+const ERROR: Foreign = ("own-httpd", "error.log", 32);
+const SSHD: Foreign = ("own-syslog", "file/sshd.log", 32);
+const NAMED: Foreign = ("own-syslog", "file/named.log", 32);
+const JSON: Foreign = ("own-nginx", "access.json", 32);
 
 /// Big stock patterns, each over 128 real lines of other products' logs, none of which it
 /// matches. The first try runs for the first 32 misses, the 33rd line is the first its regex is
 /// asked about, and the needs tables are built once 40 lines have asked, at the 73rd.
-const FOREIGN: [(&str, &str, [Feed; 4]); 5] = [
+const FOREIGN: [(&str, &str, [Foreign; 4]); 5] = [
     (
         "cold-foreign-syslogline",
         "^%{SYSLOGLINE}$",
-        [ACCESS, ERROR, JSON, COMMON],
+        [ACCESS, ERROR, JSON, COMMON_LOG],
     ),
     (
         "cold-foreign-combinedapache",
@@ -594,7 +812,7 @@ const FOREIGN: [(&str, &str, [Feed; 4]); 5] = [
 ];
 
 /// The first lines of each of `feeds`, in order.
-fn foreign_lines(feeds: &[Feed]) -> &'static [Vec<u8>] {
+fn foreign_lines(feeds: &[Foreign]) -> &'static [Vec<u8>] {
     let lines: Vec<Vec<u8>> = feeds
         .iter()
         .flat_map(|&(id, path, take)| {
@@ -659,6 +877,8 @@ fn main() -> ExitCode {
         Arm::new("grippo-miss", || grippo(true)),
         Arm::new("each-miss", || each(true)),
         Arm::new("regex-miss", || regex(true)),
+        Arm::new("regex-set", || regex_set(false)),
+        Arm::new("regex-set-miss", || regex_set(true)),
         Arm::new("rfc5424", || rfc5424(false)),
         Arm::new("regex-5424", || regex_5424(false)),
         Arm::new("rfc5424-sd", || rfc5424(true)),
@@ -671,5 +891,6 @@ fn main() -> ExitCode {
     cold_stray_arms(&mut arms);
     foreign_arms(&mut arms);
     single_arms(&mut arms);
+    list_arms(&mut arms);
     instr::run("instr_grok_list", &arms)
 }

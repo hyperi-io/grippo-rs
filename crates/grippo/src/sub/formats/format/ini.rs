@@ -24,11 +24,19 @@
 //!   as written: nothing reads the host's environment.
 //!
 //! A key holding `.`, `[`, `]` or `"` is written quoted, as
-//! [`crate::path`] reads it. A value is borrowed unless an escape was undone.
-//! A document that fails anywhere writes nothing.
+//! [`crate::path`] reads it. The last of a repeated key wins. `ini` copies
+//! each value, and the other two borrow one unless an escape was undone. A
+//! document that fails anywhere writes nothing.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
+use memchr::{memchr, memchr_iter};
+
+use super::NameBudget;
+use crate::sub::core::escape::{quote_end, undo_by};
+use crate::sub::core::hex;
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Scope};
@@ -154,20 +162,90 @@ impl Parser for Ini {
             reason: "text that isn't UTF-8",
         })?;
         out.input_text(text);
-        let mark = out.mark();
-        let read = match self.dialect {
-            IniSyntax::Ini => ini(text, out),
-            IniSyntax::Properties => properties(text, out),
-            IniSyntax::Dotenv => dotenv(text, out),
-        };
-        if read.is_err() {
-            out.rollback(mark);
+        match self.dialect {
+            IniSyntax::Ini => ini(text, out)?,
+            IniSyntax::Properties => last_of_each(text, properties, out)?,
+            IniSyntax::Dotenv => last_of_each(text, dotenv, out)?,
         }
-        read.map(|()| Parsed::Done)
+        Ok(Parsed::Done)
     }
 }
 
+/// Takes a file's keys and values, in its order.
+type Each<'e, 'a> = &'e mut dyn FnMut(Cow<'a, str>, Cow<'a, [u8]>);
+
+/// The most keys [`last_of_each`] compares without a table.
+const FEW: usize = 64;
+
+/// Writes what `read` finds in `text`, a repeated key where it stands last. Few files repeat one,
+/// so the pairs are written as they come and taken back when a key's hash says one may have.
+fn last_of_each<'a>(
+    text: &'a str,
+    read: fn(&'a str, Each<'_, 'a>) -> Result<(), ParseError>,
+    out: &mut dyn FieldSink<'a>,
+) -> Result<(), ParseError> {
+    let hint = Hint::Text;
+    let (mark, mut again) = (out.mark(), false);
+    let (mut hashes, mut keys) = ([0; FEW], 0);
+    let direct = read(text, &mut |key, bytes| {
+        let mut hash = DefaultHasher::new();
+        key.hash(&mut hash);
+        again |= keys == FEW || hashes[..keys].contains(&hash.finish());
+        if !again {
+            hashes[keys] = hash.finish();
+            keys += 1;
+            out.field(&key_part(key), FieldValue { bytes, hint });
+        }
+    });
+    if direct.is_err() || again {
+        out.rollback(mark);
+    }
+    direct?;
+    if again {
+        let mut pairs = Vec::new();
+        read(text, &mut |key, bytes| pairs.push((key, bytes)))?;
+        let mut seen = HashSet::with_capacity(pairs.len());
+        pairs.reverse();
+        pairs.retain(|(key, _)| seen.insert(key.clone()));
+        for (key, bytes) in pairs.into_iter().rev() {
+            out.field(&key_part(key), FieldValue { bytes, hint });
+        }
+    }
+    Ok(())
+}
+
+/// Whether the section names `text` has each key written under come to no more than it allows.
+/// configparser hashes a name for each key too, so this is settled before it reads.
+fn names_fit(text: &str) -> bool {
+    let budget = NameBudget::new(text.len());
+    let (mut rest, mut longest) = (text.as_bytes(), 0);
+    while let Some(at) = memchr(b'[', rest) {
+        let line = &rest[at..];
+        let len = memchr(b'\n', line).unwrap_or(line.len());
+        (rest, longest) = (&line[len..], longest.max(len));
+    }
+    // Few documents could pass it with their longest name on every line.
+    let lines = 1 + memchr_iter(b'\n', text.as_bytes()).count();
+    let (mut most, mut names, mut section) = (budget, budget, 0);
+    most.charge(longest.saturating_mul(lines))
+        || text.lines().all(|line| {
+            // As configparser reads a line, a comment ends it.
+            let line = line.trim();
+            let line = line
+                .find([';', '#'])
+                .map_or(line, |at| line[..at].trim_end());
+            let opens = line.starts_with('[');
+            section = if opens { line.len() } else { section };
+            opens || line.is_empty() || names.charge(section)
+        })
+}
+
 fn ini(text: &str, out: &mut dyn FieldSink<'_>) -> Result<(), ParseError> {
+    if !names_fit(text) {
+        return Err(ParseError::Limit {
+            what: "field names longer in total than the document allows",
+        });
+    }
     let mut reader = configparser::ini::Ini::new_cs();
     reader.set_default_section(NO_SECTION);
     let sections = reader
@@ -255,7 +333,7 @@ fn continues(line: &str) -> bool {
     line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1
 }
 
-fn properties<'a>(text: &'a str, out: &mut dyn FieldSink<'a>) -> Result<(), ParseError> {
+fn properties<'a>(text: &'a str, each: Each<'_, 'a>) -> Result<(), ParseError> {
     for (line, at) in logical_lines(text) {
         let key_end = escaped_end(&line, |c| c == '=' || c == ':' || java_space(c));
         let after = line[key_end..].trim_start_matches(java_space);
@@ -265,13 +343,7 @@ fn properties<'a>(text: &'a str, out: &mut dyn FieldSink<'a>) -> Result<(), Pars
         let value_at = line.len() - value.len();
         let key = unescape_java(&line, 0..key_end, at)?;
         let value = unescape_java(&line, value_at..line.len(), at)?;
-        out.field(
-            &key_part(key),
-            FieldValue {
-                bytes: value_bytes(value),
-                hint: Hint::Text,
-            },
-        );
+        each(key, value_bytes(value));
     }
     Ok(())
 }
@@ -340,12 +412,10 @@ fn unescape_java<'a>(
     Ok(Cow::Owned(text))
 }
 
-/// Four hex digits as a number. `from_str_radix` alone also takes a leading `+`.
-fn four_hex(hex: &str) -> Option<u32> {
-    if hex.len() != 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    u32::from_str_radix(hex, 16).ok()
+/// Four hex digits as a number.
+fn four_hex(digits: &str) -> Option<u32> {
+    let digits: &[u8; 4] = digits.as_bytes().try_into().ok()?;
+    u32::try_from(hex::value(digits)?).ok()
 }
 
 fn value_bytes(value: Cow<'_, str>) -> Cow<'_, [u8]> {
@@ -363,7 +433,7 @@ fn dotenv_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
 }
 
-fn dotenv<'a>(text: &'a str, out: &mut dyn FieldSink<'a>) -> Result<(), ParseError> {
+fn dotenv<'a>(text: &'a str, each: Each<'_, 'a>) -> Result<(), ParseError> {
     let malformed = |offset, reason| ParseError::Malformed { offset, reason };
     let mut rest = text;
     while !rest.is_empty() {
@@ -388,39 +458,42 @@ fn dotenv<'a>(text: &'a str, out: &mut dyn FieldSink<'a>) -> Result<(), ParseErr
                 "a `.env` key of other than letters, digits, `_` and `.`",
             ));
         }
+        // A comment follows a blank, which may be the one after the `=`.
+        let comment = value
+            .as_bytes()
+            .windows(2)
+            .position(|pair| matches!(pair, [b' ' | b'\t', b'#']));
+        let bare = comment.map_or(value, |end| &value[..end]);
         let value = value.trim_start_matches([' ', '\t']);
         let value_at = text.len() - rest.len() + (line.len() - value.len());
         let (value, after) = if let Some(&quote @ (b'\'' | b'"')) = value.as_bytes().first() {
             quoted(text, value_at, quote)?
         } else {
-            let comment = value
-                .as_bytes()
-                .windows(2)
-                .position(|pair| matches!(pair, [b' ' | b'\t', b'#']));
-            let bare = comment.map_or(value, |end| &value[..end]);
-            (Cow::Borrowed(bare.trim_end()), next)
+            let bare = bare.trim_start_matches([' ', '\t']).trim_end();
+            (Cow::Borrowed(bare.as_bytes()), next)
         };
-        out.field(
-            &key_part(Cow::Borrowed(key)),
-            FieldValue {
-                bytes: value_bytes(value),
-                hint: Hint::Text,
-            },
-        );
+        each(Cow::Borrowed(key), value);
         rest = after;
     }
     Ok(())
 }
 
 /// The quoted `.env` value that opens at `at`, and the text after its line.
-fn quoted(text: &str, at: usize, quote: u8) -> Result<(Cow<'_, str>, &str), ParseError> {
+fn quoted(text: &str, at: usize, quote: u8) -> Result<(Cow<'_, [u8]>, &str), ParseError> {
     let malformed = |reason| ParseError::Malformed { offset: at, reason };
     let open = &text[at + 1..];
-    let close =
-        closing(open, quote).ok_or_else(|| malformed("a `.env` quote that isn't closed"))?;
-    let inner = &open[..close];
-    let value = if quote == b'"' && inner.contains('\\') {
-        Cow::Owned(unescape_dotenv(inner))
+    // A single-quoted value takes no escape.
+    let (close, escaped) = if quote == b'"' {
+        quote_end(open.as_bytes(), 0, quote, Some)
+    } else {
+        open.find(char::from(quote)).map(|close| (close, false))
+    }
+    .ok_or_else(|| malformed("a `.env` quote that isn't closed"))?;
+    let inner = &open.as_bytes()[..close];
+    let value = if escaped {
+        let mut out = Vec::with_capacity(inner.len());
+        undo_by(inner, dotenv_escape, &mut out);
+        Cow::Owned(out)
     } else {
         Cow::Borrowed(inner)
     };
@@ -432,42 +505,15 @@ fn quoted(text: &str, at: usize, quote: u8) -> Result<(Cow<'_, str>, &str), Pars
     Ok((value, next))
 }
 
-/// The offset of the quote that closes a value opened by `quote`, a `\`
-/// escaping the next byte inside double quotes.
-const fn closing(text: &str, quote: u8) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if quote == b'"' => i += 2,
-            b if b == quote => return Some(i),
-            _ => i += 1,
-        }
+/// The byte an escape in a double-quoted `.env` value stands for.
+const fn dotenv_escape(b: u8) -> Option<u8> {
+    match b {
+        b'n' => Some(b'\n'),
+        b'r' => Some(b'\r'),
+        b't' => Some(b'\t'),
+        b'\\' | b'"' | b'$' => Some(b),
+        _ => None,
     }
-    None
-}
-
-fn unescape_dotenv(inner: &str) -> String {
-    let mut text = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            text.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => text.push('\n'),
-            Some('r') => text.push('\r'),
-            Some('t') => text.push('\t'),
-            Some(c @ ('\\' | '"' | '$')) => text.push(c),
-            Some(other) => {
-                text.push('\\');
-                text.push(other);
-            }
-            None => text.push('\\'),
-        }
-    }
-    text
 }
 
 #[cfg(test)]
@@ -556,6 +602,27 @@ mod tests {
                 Ok(&[("outer.KEY", "foo")]),
             ),
             (
+                IniSyntax::Properties,
+                "mode=old\nport=1\nm\\u006fde=new\n",
+                Ok(&[("outer.port", "1"), ("outer.mode", "new")]),
+            ),
+            (
+                IniSyntax::Dotenv,
+                "A=1\nB=2\nA=\"3\"\n",
+                Ok(&[("outer.B", "2"), ("outer.A", "3")]),
+            ),
+            (
+                IniSyntax::Dotenv,
+                "A= # note\nB=\t# note\nC=#literal\nD= #\nE= x\n",
+                Ok(&[
+                    ("outer.A", ""),
+                    ("outer.B", ""),
+                    ("outer.C", "#literal"),
+                    ("outer.D", ""),
+                    ("outer.E", "x"),
+                ]),
+            ),
+            (
                 IniSyntax::Dotenv,
                 "# c\nexport HOST=web01\nPORT = 8080 # comment\nQ='$HOME \\n'\nD=\"a\\nb \\$X \\q\"\nM=\"one\ntwo\" # c\nE=\nexporter=1\nA.B=x#y\n",
                 Ok(&[
@@ -606,6 +673,71 @@ mod tests {
                 "{dialect:?}"
             );
             assert!(out.is_empty(), "{dialect:?}");
+        }
+    }
+
+    /// Each key is written under its section's name, so a long name over many keys is refused
+    /// before configparser reads it.
+    #[test]
+    fn a_long_section_name_over_many_keys_is_a_limit() {
+        let keys = "k=v\n".repeat(8192);
+        for (section, keyed, reads) in [
+            (100, "", true),
+            (32_768, "", false),
+            // A long name with no key of its own.
+            (32_768, "[s]\n", true),
+        ] {
+            let text = format!("[{}]\n{keyed}{keys}", "s".repeat(section));
+            let mut out = Fields::new();
+            let got = Ini::new(IniSyntax::Ini).parse(text.as_bytes(), &mut out);
+            let limit = matches!(got, Err(ParseError::Limit { .. }));
+            assert_eq!((got.is_ok(), limit), (reads, !reads), "{section}: {got:?}");
+            assert_eq!(out.len(), usize::from(reads), "{section}");
+        }
+        // A comment is no part of a name, after a section or on a line of its own.
+        for (text, fields) in [
+            (
+                format!("[app] ;{}\n{}", "=".repeat(193), "k=v\n".repeat(6000)),
+                1,
+            ),
+            (
+                format!("[app] #{}\n{}", "=".repeat(193), "k=v\n".repeat(6000)),
+                1,
+            ),
+            (
+                format!("[{}]\n{}", "s".repeat(200), "; note\n".repeat(10_000)),
+                0,
+            ),
+        ] {
+            let mut out = Fields::new();
+            let got = Ini::new(IniSyntax::Ini).parse(text.as_bytes(), &mut out);
+            assert!(got.is_ok(), "{got:?}");
+            assert_eq!(out.len(), fields);
+        }
+    }
+
+    /// Past the keys that are compared as they come, the last still wins.
+    #[test]
+    fn a_long_file_takes_the_last_of_a_repeated_key() {
+        for keys in [FEW - 1, FEW, FEW + 1, 1000] {
+            let mut want: Vec<(String, String)> = (0..keys)
+                .map(|n| (format!("outer.K{n}"), n.to_string()))
+                .collect();
+            let text = |rows: &[(String, String)]| -> String {
+                let line =
+                    |(k, v): &(String, String)| [&k["outer.".len()..], "=", v, "\n"].concat();
+                rows.iter().map(line).collect()
+            };
+            let (once, again) = (text(&want), text(&want) + "K0=last\n");
+            for (text, repeats) in [(once, false), (again, true)] {
+                if repeats {
+                    want.remove(0);
+                    want.push(("outer.K0".into(), "last".into()));
+                }
+                let rows = read(IniSyntax::Dotenv, &text).unwrap();
+                let got: Vec<_> = rows.into_iter().map(|r| (r.0, r.1)).collect();
+                assert_eq!(got, want, "{keys} {repeats}");
+            }
         }
     }
 

@@ -14,6 +14,7 @@ that already existed gives on the same input, so a mismatch names the file.
 
 import json
 import xml.etree.ElementTree as ET
+from enum import Enum
 from itertools import islice
 from pathlib import Path
 
@@ -669,6 +670,100 @@ def test_scrub_fields_scrubs_each_field_as_scrub_field_does(
         pytest.skip("the kv parser reads no record of this file into plain names")
 
 
+class Loud(float):
+    """A float that prints its class, as numpy's does."""
+
+    def __repr__(self) -> str:
+        return f"Loud({float(self)})"
+
+    __str__ = __repr__
+
+
+class Code(int, Enum):
+    """An int that prints its name."""
+
+    SMALL = 7
+    LARGE = 1 << 70
+
+
+def test_a_number_is_its_value_whatever_its_class_prints() -> None:
+    scrubber = grippo.Scrubber()
+    given = {"f": Loud(1.5), "c": Code.SMALL, "big": Code.LARGE, "nan": Loud("nan")}
+    out, _ = scrubber.scrub_fields(given)
+    assert out == {"f": 1.5, "c": 7, "big": 1 << 70, "nan": "nan"}
+    value, _ = scrubber.scrub_value({**given, Code.SMALL: 1, Loud(2.5): 1})
+    assert (value["f"], value["c"], value["big"]) == (1.5, 7, str(1 << 70))
+    assert (value["nan"], value["7"], value["2.5"]) == ("NaN", 1, 1)
+
+
+class Named(int, Enum):
+    """An int that prints a field's name."""
+
+    PASSWORD = 1
+    HEADERS = 2
+    NOTE = 3
+
+
+class NamedFloat(float):
+    """A float that prints a credential's name."""
+
+    def __str__(self) -> str:
+        return "api_key"
+
+
+SECRET = "hunter2hunter2"
+
+
+@pytest.mark.parametrize("key", [Named.PASSWORD, NamedFloat(2.5)])
+def test_a_number_that_prints_a_credentials_name_masks_its_value(key: float) -> None:
+    scrubber = grippo.Scrubber()
+    number = repr(float(key)) if isinstance(key, float) else str(int(key))
+    mask = scrubber.scrub_value({"password": SECRET})[0]["password"]
+    assert mask != SECRET
+    for value in (SECRET, 12345, [SECRET, 1], {"a": SECRET}):
+        want = scrubber.scrub_value({"password": value})[0]["password"]
+        assert SECRET not in repr(want)
+        for wrap in (lambda d: d, lambda d: {"a": [d]}, lambda d: [d]):
+            out, _ = scrubber.scrub_value(wrap({key: value, "b": 1}))
+            assert out == wrap({number: want, "b": 1})
+
+
+def test_a_number_that_is_a_credentials_name_masks_its_value() -> None:
+    scrubber = grippo.Scrubber(credential_terms=["3", "password"])
+    out, _ = scrubber.scrub_value({Named.NOTE: SECRET, 8.5: "a", 4: "b"})
+    mask = scrubber.scrub_value({"password": SECRET})[0]["password"]
+    assert mask != SECRET
+    assert out == {"3": mask, "8.5": "a", "4": "b"}
+
+
+class Silent(int):
+    """An int that prints nothing."""
+
+    def __str__(self) -> str:
+        return ""
+
+
+def test_a_number_that_prints_nothing_is_read_by_its_value() -> None:
+    record = {Silent(5): [("password", SECRET)], Silent(6): "a"}
+    out, _ = grippo.Scrubber().scrub_value(record)
+    assert out["5"][0][0] == "password"
+    assert SECRET not in repr(out)
+    assert out["6"] == "a"
+
+
+def test_two_keys_that_are_one_number_close_their_dict() -> None:
+    scrubber = grippo.Scrubber()
+    for pair in (
+        {Code.SMALL: 1, "7": 2},
+        {"7": 2, Code.SMALL: 1},
+        {Loud(2.5): 1, "2.5": 2},
+    ):
+        assert scrubber.scrub_value({"a": pair})[0] == {"a": "<duplicate keys>"}
+        out, report = scrubber.scrub_value(pair)
+        assert out == "<duplicate keys>"
+        assert report.stand_ins() == [("duplicate_keys", 1)]
+
+
 def test_scrub_fields_takes_a_mapping_or_pairs_and_answers_in_kind() -> None:
     scrubber = grippo.Scrubber()
     fields = {"user": "a", "password": "hunter2hunter2", "n": 3, "gone": None}
@@ -693,6 +788,17 @@ def test_scrub_fields_takes_a_mapping_or_pairs_and_answers_in_kind() -> None:
     for bad in ("text", b"bytes", 5, [1], [("a", 1, 2)]):
         with pytest.raises(TypeError):
             scrubber.scrub_fields(bad)  # type: ignore[arg-type]
+    rule = '[[rules]]\nid = "example"\nregex = "secret42"\n'
+    named = grippo.Scrubber(config=rule)
+    mask = "[CREDENTIAL_FIELD_REDACTED]"
+    assert named.scrub_fields({"secret42": None})[0] == {mask: None}
+    twice, report = named.scrub_fields([("secret42", None), ("secret42", None)])
+    assert twice == [(mask, None), (f"{mask}_2", None)]
+    assert report.changed
+    empty = {"password": None, "doc.a": None, "doc": ""}
+    same, quiet = named.scrub_fields(empty)
+    assert same == empty
+    assert not quiet.changed
     observed, seen = grippo.Scrubber(redaction="observe").scrub_fields(fields)
     assert observed == fields
     assert not seen.changed

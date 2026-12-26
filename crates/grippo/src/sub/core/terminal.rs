@@ -19,7 +19,6 @@ use memchr::memchr_iter;
 #[cfg(feature = "format-syslog")]
 use memchr::memrchr;
 
-/// The byte that opens a control sequence.
 pub(crate) const ESC: u8 = 0x1b;
 
 /// Whether `b` is a parameter byte of a control sequence, which come before
@@ -67,7 +66,6 @@ pub(crate) fn sequence_len(bytes: &[u8]) -> usize {
     }
 }
 
-/// `bytes` less the run of control sequences it opens with.
 #[inline]
 pub(crate) fn after_codes(mut bytes: &[u8]) -> &[u8] {
     loop {
@@ -116,65 +114,32 @@ pub(crate) fn stripped(bytes: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-/// Where byte `at` of the bytes [`stripped`] gives for `bytes` sits in `bytes`,
-/// past any codes in front of it.
+/// Each of `spans`, ranges in order of the bytes [`stripped`] keeps of `bytes`, as the range of
+/// `bytes` it came from. A sequence inside one stays inside, and one next to it stays out.
 #[cfg(any(feature = "format-leef", feature = "format-cef"))]
-pub(crate) fn unstripped_offset(bytes: &[u8], at: usize) -> usize {
-    let (mut from, mut kept) = (0, 0);
-    loop {
-        match code_len(&bytes[from..]) {
-            0 if kept == at || from >= bytes.len() => return from,
-            0 => {
-                from += 1;
-                kept += 1;
-            }
-            n => from += n,
+pub(crate) fn written(
+    bytes: &[u8],
+    spans: impl IntoIterator<Item = Range<usize>>,
+) -> Vec<Range<usize>> {
+    let mut codes = memchr_iter(ESC, bytes)
+        .map(|at| (at, code_len(&bytes[at..])))
+        .filter(|&(_, len)| len > 0)
+        .peekable();
+    let mut removed = 0;
+    // `kept` past the sequences before it, and with `next` past those that sit right at it.
+    let mut place = |kept: usize, next: bool| {
+        while let Some((_, len)) = codes.next_if(|&(at, _)| at < kept + removed + usize::from(next))
+        {
+            removed += len;
         }
-    }
-}
-
-/// Where the control sequences [`stripped`] takes out of some bytes sat, so a
-/// range of what it keeps maps back to the bytes it came from.
-#[cfg(any(feature = "format-leef", feature = "format-cef"))]
-pub(crate) struct Gaps {
-    /// For each sequence: the bytes kept before it, and the length of every
-    /// sequence up to and including it.
-    gaps: Vec<(usize, usize)>,
-}
-
-#[cfg(any(feature = "format-leef", feature = "format-cef"))]
-impl Gaps {
-    pub(crate) fn of(bytes: &[u8]) -> Self {
-        let mut gaps = Vec::new();
-        let mut removed = 0;
-        for at in memchr_iter(ESC, bytes) {
-            let len = code_len(&bytes[at..]);
-            if len > 0 {
-                gaps.push((at - removed, removed + len));
-                removed += len;
-            }
-        }
-        Self { gaps }
-    }
-
-    /// The length of the sequences before the first `kept` bytes, those that
-    /// sit exactly after them too when `inclusive`.
-    fn removed_before(&self, kept: usize, inclusive: bool) -> usize {
-        let before = self
-            .gaps
-            .partition_point(|&(at, _)| at < kept || (inclusive && at == kept));
-        before.checked_sub(1).map_or(0, |i| self.gaps[i].1)
-    }
-
-    /// `span` of the kept bytes as a range of the bytes they came from. A
-    /// sequence inside it stays inside, and one next to it stays out.
-    pub(crate) fn span(&self, span: Range<usize>) -> Range<usize> {
-        let end = span.end + self.removed_before(span.end, false);
-        if span.is_empty() {
-            return end..end;
-        }
-        span.start + self.removed_before(span.start, true)..end
-    }
+        kept + removed
+    };
+    let spans = spans.into_iter().map(|span| {
+        let start = (!span.is_empty()).then(|| place(span.start, true));
+        let end = place(span.end, false);
+        start.unwrap_or(end)..end
+    });
+    spans.collect()
 }
 
 /// `bytes` less the control sequences it ends with, and the line ends and NULs
@@ -245,7 +210,7 @@ mod tests {
 
     #[cfg(any(feature = "format-leef", feature = "format-cef"))]
     #[test]
-    fn stripping_takes_each_complete_code_and_maps_offsets_back() {
+    fn stripping_takes_each_complete_code() {
         let cases: &[(&[u8], Option<&[u8]>)] = &[
             (b"a\x1b[1mb\x1b[0m|c\x1b[K", Some(b"ab|c")),
             (b"\x1b[1m\x1b[2m", Some(b"")),
@@ -259,12 +224,6 @@ mod tests {
             let got = stripped(bytes);
             let at = String::from_utf8_lossy(bytes);
             assert_eq!(got.as_deref(), want, "{at:?}");
-            let Some(clean) = got else { continue };
-            for (kept, &byte) in clean.iter().enumerate() {
-                let from = unstripped_offset(bytes, kept);
-                assert_eq!(bytes[from], byte, "{at:?} at {kept}");
-            }
-            assert_eq!(unstripped_offset(bytes, clean.len()), bytes.len());
         }
     }
 
@@ -284,10 +243,11 @@ mod tests {
         for &bytes in cases {
             let at = String::from_utf8_lossy(bytes);
             let kept = stripped(bytes).unwrap_or_else(|| bytes.to_vec());
-            let gaps = Gaps::of(bytes);
             for start in 0..=kept.len() {
                 for end in start..=kept.len() {
-                    let span = gaps.span(start..end);
+                    let [ref span] = written(bytes, Some(start..end))[..] else {
+                        panic!("{at:?} {start}..{end}");
+                    };
                     let got = stripped(&bytes[span.clone()])
                         .unwrap_or_else(|| bytes[span.clone()].to_vec());
                     assert_eq!(got, kept[start..end], "{at:?} {start}..{end}");

@@ -38,17 +38,22 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::sub::core::lease::{Lease, Scratch};
-use crate::sub::core::space::skip_space;
+use crate::sub::core::number::{is_json_number, number_end};
+use crate::sub::core::space::{json_space, past_indent, scalar_byte, skip_space};
+pub(super) use crate::sub::core::value::kind_of;
 use crate::sub::kernel::kernel::quoted::{self, Escapes};
+use hashbrown::HashTable;
+use hashbrown::hash_table::Entry;
 use memchr::memchr;
 
 use super::{BLOCK, Classes, escapes, prefix_xor};
 pub use crate::sub::core::Kind;
 pub(super) use crate::sub::json::path::{Malformed, string_end, unescape};
-use crate::sub::json::path::{Path, Step, escapes_ok, same_bytes};
+use crate::sub::json::path::{Path, Step, escapes_ok, same_bytes, unescaped};
 
 /// The type of value a step reads into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,19 +77,6 @@ impl Holder {
             (self, kind),
             (Self::Object | Self::Either, Kind::Map) | (Self::Array | Self::Either, Kind::List)
         )
-    }
-}
-
-/// The type a value starting with `byte` has, if any.
-pub(super) const fn kind_of(byte: u8) -> Option<Kind> {
-    match byte {
-        b'{' => Some(Kind::Map),
-        b'[' => Some(Kind::List),
-        b'"' => Some(Kind::Str),
-        b't' | b'f' => Some(Kind::Bool),
-        b'n' => Some(Kind::Null),
-        b'-' | b'0'..=b'9' => Some(Kind::Number),
-        _ => None,
     }
 }
 
@@ -134,9 +126,8 @@ impl<'a> Raw<'a> {
         if memchr(b'\\', inner.as_bytes()).is_none() {
             return Some(Cow::Borrowed(inner));
         }
-        let mut out = Vec::with_capacity(inner.len());
-        unescape(inner.as_bytes(), |part| out.extend_from_slice(part)).ok()?;
-        String::from_utf8(out).ok().map(Cow::Owned)
+        let text = unescaped(inner.as_bytes()).ok()?;
+        String::from_utf8(text).ok().map(Cow::Owned)
     }
 }
 
@@ -186,9 +177,11 @@ pub struct Paths {
     /// The longest wanted key in bytes, as far as an escaped key is decoded.
     longest: usize,
     /// The slots each node leads to, itself included, for a read of some slots.
-    under: Vec<Wanted>,
+    under: Vec<SlotSet>,
+    /// The slots of `under` that reach each node by index.
+    by_index: Vec<SlotSet>,
     /// The slots a reading ends at each node.
-    ends: Vec<Wanted>,
+    ends: Vec<SlotSet>,
 }
 
 /// The slots of a [`Paths`] a read is wanted for, by position: the first 128 as
@@ -248,10 +241,41 @@ impl Wanted {
             }
         }
     }
+}
 
-    /// Whether the two share a slot, neither being every slot.
-    fn meets(&self, other: &Self) -> bool {
-        self.low & other.low != 0 || self.high.iter().zip(&other.high).any(|(a, b)| a & b != 0)
+/// The slots of a node: the first 128 as the bits of a word, and past them only
+/// the words that hold one, as most nodes of a large set lead to few.
+#[derive(Debug, Default, Clone)]
+struct SlotSet {
+    low: u128,
+    high: Vec<(usize, u128)>,
+}
+
+impl SlotSet {
+    /// Adds slot `i`, no lower than the last added.
+    fn insert(&mut self, i: usize) {
+        let Some(at) = i.checked_sub(128) else {
+            self.low |= 1 << i;
+            return;
+        };
+        let bit = 1 << (at % 128);
+        match self.high.last_mut() {
+            Some((word, bits)) if *word == at / 128 => *bits |= bit,
+            last => {
+                // Most sets hold one word, where a first push would make room for four.
+                if last.is_none() {
+                    self.high.reserve_exact(1);
+                }
+                self.high.push((at / 128, bit));
+            }
+        }
+    }
+
+    /// Whether `wanted`, some of the slots, names one of these.
+    fn meets(&self, wanted: &Wanted) -> bool {
+        self.low & wanted.low != 0
+            || (self.high.iter())
+                .any(|&(at, bits)| wanted.high.get(at).is_some_and(|word| word & bits != 0))
     }
 }
 
@@ -272,6 +296,8 @@ struct Node {
 struct Edge {
     key: Box<str>,
     node: usize,
+    /// The node it leaves, for the build.
+    parent: u32,
     /// The key holds a control character, which a record can only escape.
     control: bool,
 }
@@ -297,7 +323,14 @@ impl Paths {
             // No walk runs without a slot, so an empty set needs no key tree.
             return Self::default();
         }
-        let mut tree = Tree::default();
+        // A path adds a key as a rule, so the lists seldom grow.
+        let least = paths.size_hint().0;
+        let mut tree = Tree {
+            edges: Vec::with_capacity(least),
+            by_key: HashTable::with_capacity(least),
+            items: HashMap::default(),
+            wanted: vec![false],
+        };
         let slots = paths
             .map(|path| {
                 let (readings, plain) = path.readings();
@@ -352,39 +385,34 @@ impl Paths {
         slots: &'s mut Slots,
         wanted: &Wanted,
     ) -> Values<'s, 'a> {
-        let Slots { visits, key } = slots;
-        visits.clear();
-        visits.resize(self.nodes.len(), Visit::default());
-        if !self.slots.is_empty() {
-            if wanted.is_all() {
-                Walk::<false> {
-                    paths: self,
-                    json,
-                    at: 0,
-                    visits: visits.as_mut_slice(),
-                    key,
-                    depth: 0,
-                    mask: None,
-                }
-                .record();
-            } else if !wanted.is_empty() {
-                Walk::<true> {
-                    paths: self,
-                    json,
-                    at: 0,
-                    visits: visits.as_mut_slice(),
-                    key,
-                    depth: 0,
-                    mask: Some(wanted),
-                }
-                .record();
-            }
+        slots.visits.clear();
+        slots.visits.resize(self.nodes.len(), Visit::default());
+        if wanted.is_all() {
+            self.walk::<false>(json, slots, None);
+        } else if !wanted.is_empty() {
+            self.walk::<true>(json, slots, Some(wanted));
         }
         Values {
             paths: self,
-            visits: visits.as_slice(),
+            visits: &slots.visits,
             json,
         }
+    }
+
+    fn walk<const MASKED: bool>(&self, json: &[u8], slots: &mut Slots, mask: Option<&Wanted>) {
+        if self.is_empty() {
+            return;
+        }
+        Walk::<MASKED> {
+            paths: self,
+            json,
+            at: 0,
+            visits: &mut slots.visits,
+            key: &mut slots.key,
+            depth: 0,
+            mask,
+        }
+        .record();
     }
 
     /// [`Paths::read_some_with`] in the thread's own [`Slots`].
@@ -399,25 +427,16 @@ impl Paths {
     }
 }
 
-/// The key tree as it's built.
+/// The key tree as it's built: one list of edges and one table for the tree,
+/// as a node of a large set has few children and there are many nodes.
 struct Tree {
-    /// Each node's children by key, kept in [`by_length`] order.
-    children: Vec<Vec<(Box<str>, usize)>>,
-    items: Vec<Vec<(usize, usize)>>,
+    /// In the order they were made.
+    edges: Vec<Edge>,
+    /// The positions in `edges`, by parent and key.
+    by_key: HashTable<usize>,
+    /// Each child by parent, index and whether a key reaches it too.
+    items: HashMap<(usize, usize, bool), usize, ahash::RandomState>,
     wanted: Vec<bool>,
-    /// Whether each node is reached by index alone, not by key.
-    element: Vec<bool>,
-}
-
-impl Default for Tree {
-    fn default() -> Self {
-        Self {
-            children: vec![Vec::new()],
-            items: vec![Vec::new()],
-            wanted: vec![false],
-            element: vec![false],
-        }
-    }
 }
 
 impl Tree {
@@ -432,9 +451,7 @@ impl Tree {
                 Step::Index(i) => self.index(at, *i),
                 Step::Either(key, i) => {
                     let node = self.key(at, key);
-                    if !self.items[at].contains(&(*i, node)) {
-                        self.items[at].push((*i, node));
-                    }
+                    self.items.insert((at, *i, true), node);
                     node
                 }
             };
@@ -447,12 +464,25 @@ impl Tree {
 
     /// The child of `at` at `key`, added when it's new.
     fn key(&mut self, at: usize, key: &str) -> usize {
-        let children = &self.children[at];
-        match children.binary_search_by(|(k, _)| by_length(k.as_bytes(), key.as_bytes())) {
-            Ok(found) => children[found].1,
-            Err(place) => {
-                let node = self.push(false);
-                self.children[at].insert(place, (key.into(), node));
+        let (edges, hasher) = (&mut self.edges, self.items.hasher());
+        let parent = u32::try_from(at).unwrap_or(u32::MAX);
+        let place = self.by_key.entry(
+            hasher.hash_one((parent, key)),
+            |&e| edges[e].parent == parent && *edges[e].key == *key,
+            |&e| hasher.hash_one((edges[e].parent, &*edges[e].key)),
+        );
+        match place {
+            Entry::Occupied(found) => edges[*found.get()].node,
+            Entry::Vacant(place) => {
+                place.insert(edges.len());
+                let node = self.wanted.len();
+                edges.push(Edge {
+                    key: key.into(),
+                    node,
+                    parent,
+                    control: key.bytes().any(|b| b < 0x20),
+                });
+                self.wanted.push(false);
                 node
             }
         }
@@ -460,58 +490,57 @@ impl Tree {
 
     /// The child of `at` at index `i`, added when it's new.
     fn index(&mut self, at: usize, i: usize) -> usize {
-        let element = &self.element;
-        if let Some(&(_, node)) = self.items[at].iter().find(|&&(j, n)| j == i && element[n]) {
-            return node;
+        let new = self.wanted.len();
+        let node = *self.items.entry((at, i, false)).or_insert(new);
+        if node == new {
+            self.wanted.push(false);
         }
-        let node = self.push(true);
-        self.items[at].push((i, node));
         node
     }
 
-    fn push(&mut self, element: bool) -> usize {
-        self.children.push(Vec::new());
-        self.items.push(Vec::new());
-        self.wanted.push(false);
-        self.element.push(element);
-        self.children.len() - 1
-    }
-
     fn finish(self, slots: Vec<Plan>) -> Paths {
-        let mut nodes = Vec::with_capacity(self.children.len());
-        let mut edges = Vec::new();
-        let mut all_items = Vec::new();
-        let mut longest = 0;
-        for ((children, mut items), wanted) in
-            self.children.into_iter().zip(self.items).zip(self.wanted)
-        {
-            items.sort_unstable();
+        let mut edges = self.edges;
+        edges.sort_unstable_by(|a, b| {
+            (a.parent.cmp(&b.parent)).then_with(|| by_length(a.key.as_bytes(), b.key.as_bytes()))
+        });
+        let mut items: Vec<_> = self.items.into_iter().collect();
+        items.sort_unstable();
+        let mut nodes = Vec::with_capacity(self.wanted.len());
+        let (mut first, mut items_first) = (0, 0);
+        for (node, wanted) in self.wanted.into_iter().enumerate() {
+            let children = (edges[first..].iter())
+                .take_while(|edge| usize::try_from(edge.parent) == Ok(node))
+                .count();
+            let items_count = (items[items_first..].iter())
+                .take_while(|((at, ..), _)| *at == node)
+                .count();
             let direct = |key: &str| !key.bytes().any(|b| b < 0x20 || matches!(b, b'"' | b'\\'));
             nodes.push(Node {
-                first: edges.len(),
-                count: children.len(),
-                items_first: all_items.len(),
-                items_count: items.len(),
+                first,
+                count: children,
+                items_first,
+                items_count,
                 wanted,
-                linear: children.len() <= LINEAR && children.iter().all(|(key, _)| direct(key)),
+                linear: children <= LINEAR
+                    && (edges[first..first + children].iter()).all(|e| direct(&e.key)),
             });
-            all_items.extend(items);
-            for (key, node) in children {
-                longest = longest.max(key.len());
-                edges.push(Edge {
-                    control: key.bytes().any(|b| b < 0x20),
-                    key,
-                    node,
-                });
-            }
+            first += children;
+            items_first += items_count;
         }
-        let mut under = vec![Wanted::default(); nodes.len()];
+        let longest = edges.iter().map(|e| e.key.len()).max().unwrap_or(0);
+        let mut under = vec![SlotSet::default(); nodes.len()];
         let mut ends = under.clone();
+        // Only an array's elements ask it, so a set with no index has none.
+        let indexed = !items.is_empty();
+        let mut by_index = if indexed { under.clone() } else { Vec::new() };
         for (k, plan) in slots.iter().enumerate() {
             for chain in &plan.readings {
                 under[0].insert(k);
-                for &(node, _) in chain {
+                for &(node, holder) in chain {
                     under[node].insert(k);
+                    if indexed && holder != Holder::Object {
+                        by_index[node].insert(k);
+                    }
                 }
                 ends[chain.last().map_or(0, |&(node, _)| node)].insert(k);
             }
@@ -519,10 +548,14 @@ impl Tree {
         Paths {
             nodes,
             edges,
-            items: all_items,
+            items: items
+                .into_iter()
+                .map(|((_, i, _), node)| (i, node))
+                .collect(),
             slots,
             longest,
             under,
+            by_index,
             ends,
         }
     }
@@ -712,11 +745,8 @@ impl<'a> Values<'_, 'a> {
 pub(super) fn checked(kind: Kind, text: &[u8]) -> Option<&str> {
     let well_formed = match kind {
         Kind::Map | Kind::List => true,
-        Kind::Str => text
-            .strip_prefix(b"\"")
-            .and_then(|t| t.strip_suffix(b"\""))
-            .is_some_and(string_ok),
-        Kind::Number => number(text),
+        Kind::Str => checked_string(text, 0).is_some_and(|(end, _)| end == text.len()),
+        Kind::Number => is_json_number(text),
         Kind::Bool => text == b"true" || text == b"false",
         Kind::Null => text == b"null",
     };
@@ -724,23 +754,6 @@ pub(super) fn checked(kind: Kind, text: &[u8]) -> Option<&str> {
         return None;
     }
     quoted::text(text)
-}
-
-/// Whether a string's contents hold no control byte and only escapes JSON has.
-fn string_ok(mut inner: &[u8]) -> bool {
-    loop {
-        match quoted::stop_or_control(inner) {
-            None => return true,
-            Some(i) => match inner[i] {
-                b'\\' => {
-                    let rest = &inner[i..];
-                    return escapes_ok(rest) && rest.iter().all(|&b| b >= b' ');
-                }
-                b'"' => inner = &inner[i + 1..],
-                _ => return false,
-            },
-        }
-    }
 }
 
 /// The text of a string the walk scanned, once its escapes are checked from the first backslash
@@ -779,15 +792,33 @@ fn scan_string(json: &[u8], at: usize) -> Option<(usize, u32)> {
 /// than `depth` deep. Gives the offset of the first token that fails.
 pub(super) fn valid(json: &[u8], from: usize, to: usize, depth: usize) -> Result<(), usize> {
     let json = &json[..to];
-    let space = |at: usize| skip_space(json, at);
+    let end = whole_end::<false, true>(json, from, depth)?;
+    if end == json.len() { Ok(()) } else { Err(end) }
+}
+
+/// Whether `text` is one JSON value, as [`valid`] checks it, with white space
+/// around it.
+#[cfg(feature = "record")]
+pub(crate) fn valid_text(text: &str, depth: usize) -> bool {
+    let json = text.as_bytes();
+    whole_end::<true, true>(json, 0, depth).is_ok_and(|end| past_indent(json, end) == json.len())
+}
+
+/// The end of the JSON value from `at` on, checked as [`valid`] does, or the
+/// offset of the first token that fails. With `TEXT` the bytes are known to be
+/// UTF-8, and without `RANGE` a number may be past what an f64 holds.
+pub(crate) fn whole_end<const TEXT: bool, const RANGE: bool>(
+    json: &[u8],
+    at: usize,
+    depth: usize,
+) -> Result<usize, usize> {
     // One bit per open container, set for an object, innermost lowest.
     let mut open: u128 = 0;
     let mut n = 0;
-    let mut at = from;
+    let mut at = past_indent(json, at);
     loop {
-        at = space(at);
         match json.get(at) {
-            Some(b'"') => at = valid_string(json, at)?,
+            Some(b'"') => at = whole_string::<TEXT>(json, at)?,
             Some(&b @ (b'{' | b'[')) => {
                 if n >= depth.min(128) {
                     return Err(at);
@@ -795,48 +826,28 @@ pub(super) fn valid(json: &[u8], from: usize, to: usize, depth: usize) -> Result
                 let object = b == b'{';
                 open = (open << 1) | u128::from(object);
                 n += 1;
-                at = space(at + 1);
-                let empty = json.get(at) == Some(if object { &b'}' } else { &b']' });
-                if !empty {
+                at = past_indent(json, at + 1);
+                if json.get(at) != Some(if object { &b'}' } else { &b']' }) {
                     if object {
-                        at = valid_key(json, at, space)?;
+                        at = whole_key::<TEXT>(json, at)?;
                     }
                     continue;
                 }
-                at += 1;
-                open >>= 1;
-                n -= 1;
             }
-            Some(b't') if json[at..].starts_with(b"true") => at += 4,
-            Some(b'f') if json[at..].starts_with(b"false") => at += 5,
-            Some(b'n') if json[at..].starts_with(b"null") => at += 4,
-            Some(b'-' | b'0'..=b'9') => {
-                let len = json[at..]
-                    .iter()
-                    .position(|&b| {
-                        !(b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.' | b'e' | b'E'))
-                    })
-                    .unwrap_or(json.len() - at);
-                let text = &json[at..at + len];
-                if !number(text) || !in_range(text) {
-                    return Err(at);
-                }
-                at += len;
-            }
-            _ => return Err(at),
+            _ => at = whole_scalar::<RANGE>(json, at)?,
         }
         // Past a value: close what it ends, or take the comma to the next.
         loop {
             if n == 0 {
-                return if at == json.len() { Ok(()) } else { Err(at) };
+                return Ok(at);
             }
-            at = space(at);
+            at = past_indent(json, at);
             let object = open & 1 == 1;
             match json.get(at) {
                 Some(b',') => {
-                    at = space(at + 1);
+                    at = past_indent(json, at + 1);
                     if object {
-                        at = valid_key(json, at, space)?;
+                        at = whole_key::<TEXT>(json, at)?;
                     }
                     break;
                 }
@@ -851,6 +862,76 @@ pub(super) fn valid(json: &[u8], from: usize, to: usize, depth: usize) -> Result
     }
 }
 
+/// Where a member's value starts, past its key, checked, from the key's
+/// opening quote.
+fn whole_key<const TEXT: bool>(json: &[u8], at: usize) -> Result<usize, usize> {
+    if json.get(at) != Some(&b'"') {
+        return Err(at);
+    }
+    let colon = past_indent(json, whole_string::<TEXT>(json, at)?);
+    if json.get(colon) != Some(&b':') {
+        return Err(colon);
+    }
+    Ok(past_indent(json, colon + 1))
+}
+
+/// Past a checked string, from its opening quote.
+#[inline]
+fn whole_string<const TEXT: bool>(json: &[u8], at: usize) -> Result<usize, usize> {
+    let (end, _) = checked_string(json, at).ok_or(at)?;
+    if TEXT || quoted::text(&json[at..end]).is_some() {
+        Ok(end)
+    } else {
+        Err(at)
+    }
+}
+
+/// Past a checked number or literal.
+#[inline]
+fn whole_scalar<const RANGE: bool>(json: &[u8], at: usize) -> Result<usize, usize> {
+    let end = number_or_literal(json, at).ok_or(at)?;
+    let numeric = |b: &u8| matches!(b, b'0'..=b'9' | b'+' | b'-' | b'.' | b'e' | b'E');
+    // `01` and `1.2.3` fail where they start, not where a number in them ends.
+    let cut = json.get(end).is_some_and(numeric);
+    if numeric(&json[at]) && (cut || RANGE && !in_range(&json[at..end])) {
+        return Err(at);
+    }
+    Ok(end)
+}
+
+/// The offset past the string that opens at `at`, its escapes checked as the
+/// decoder checks them, and whether it holds one. A `\u` high surrogate must
+/// be followed by a `\u` low surrogate, and a low surrogate can't stand alone.
+#[inline]
+pub(crate) fn checked_string(json: &[u8], at: usize) -> Option<(usize, bool)> {
+    let text = json.get(at + 1..)?;
+    let stop = quoted::stop_or_control(text)?;
+    // Most strings hold no escape, and tracking one costs them.
+    if text[stop] == b'"' {
+        return Some((at + stop + 2, false));
+    }
+    let rest = &text[stop..];
+    let (quote, escapes) = quoted::string_end(rest)?;
+    if let Escapes::From(first) = escapes
+        && !escapes_ok(&rest[first..quote])
+    {
+        return None;
+    }
+    Some((at + stop + quote + 2, true))
+}
+
+/// The end of the number or literal at `at`, whatever follows it.
+#[inline]
+pub(crate) fn number_or_literal(json: &[u8], at: usize) -> Option<usize> {
+    match json.get(at)? {
+        b'-' | b'0'..=b'9' => number_end(json, at),
+        b't' if json[at..].starts_with(b"true") => Some(at + 4),
+        b'f' if json[at..].starts_with(b"false") => Some(at + 5),
+        b'n' if json[at..].starts_with(b"null") => Some(at + 4),
+        _ => None,
+    }
+}
+
 /// Whether a number `serde_json` reads as an f64 stays finite. An integer
 /// short of 309 digits is finite whatever type it lands in.
 pub fn in_range(text: &[u8]) -> bool {
@@ -860,61 +941,6 @@ pub fn in_range(text: &[u8]) -> bool {
             .ok()
             .and_then(|t| t.parse::<f64>().ok())
             .is_some_and(f64::is_finite)
-}
-
-/// Past a checked key and its colon, from the key's opening quote.
-fn valid_key(json: &[u8], at: usize, space: impl Fn(usize) -> usize) -> Result<usize, usize> {
-    if json.get(at) != Some(&b'"') {
-        return Err(at);
-    }
-    let colon = space(valid_string(json, at)?);
-    if json.get(colon) != Some(&b':') {
-        return Err(colon);
-    }
-    Ok(colon + 1)
-}
-
-/// Past a checked string, from its opening quote.
-fn valid_string(json: &[u8], at: usize) -> Result<usize, usize> {
-    let (end, _) = string_end(json, at + 1).map_err(|_| at)?;
-    let inner = &json[at + 1..end];
-    if std::str::from_utf8(inner).is_err() || unescape(inner, |_| {}).is_err() {
-        return Err(at);
-    }
-    Ok(end + 1)
-}
-
-/// Whether `text` is a number by JSON's grammar.
-fn number(text: &[u8]) -> bool {
-    let digits = |from: usize| {
-        text.get(from..)
-            .map_or(0, |t| t.iter().take_while(|b| b.is_ascii_digit()).count())
-    };
-    let mut at = usize::from(text.first() == Some(&b'-'));
-    match text.get(at) {
-        Some(b'0') => at += 1,
-        Some(b'1'..=b'9') => at += digits(at),
-        _ => return false,
-    }
-    if text.get(at) == Some(&b'.') {
-        let n = digits(at + 1);
-        if n == 0 {
-            return false;
-        }
-        at += 1 + n;
-    }
-    if matches!(text.get(at), Some(b'e' | b'E')) {
-        at += 1;
-        if matches!(text.get(at), Some(b'+' | b'-')) {
-            at += 1;
-        }
-        let n = digits(at);
-        if n == 0 {
-            return false;
-        }
-        at += n;
-    }
-    at == text.len()
 }
 
 /// A read in progress, of some slots where `MASKED` is set.
@@ -982,26 +1008,29 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
         self.visits[0].end = end;
     }
 
-    /// Whether `node` leads to a slot that is wanted.
+    /// Whether a wanted slot goes through `node`.
     #[inline]
     fn live(&self, node: usize) -> bool {
-        !MASKED
-            || self
-                .mask
-                .is_some_and(|mask| self.paths.under[node].meets(mask))
+        self.wants(&self.paths.under, node)
+    }
+
+    /// Whether a wanted slot goes through `node` as an array's element.
+    #[inline]
+    fn live_item(&self, node: usize) -> bool {
+        self.wants(&self.paths.by_index, node)
+    }
+
+    #[inline]
+    fn wants(&self, slots: &[SlotSet], node: usize) -> bool {
+        !MASKED || self.mask.is_some_and(|mask| slots[node].meets(mask))
     }
 
     /// Whether a wanted slot's reading ends at `node`, so its value's end is wanted.
     #[inline]
     fn ends_at(&self, node: usize) -> bool {
-        self.paths.nodes[node].wanted
-            && (!MASKED
-                || self
-                    .mask
-                    .is_some_and(|mask| self.paths.ends[node].meets(mask)))
+        self.paths.nodes[node].wanted && self.wants(&self.paths.ends, node)
     }
 
-    /// How many keys below `node` lead to a wanted slot.
     #[inline]
     fn live_edges(&self, node: usize) -> usize {
         let Node { first, count, .. } = self.paths.nodes[node];
@@ -1014,7 +1043,6 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             .count()
     }
 
-    /// How many indexes below `node` lead to a wanted slot.
     #[inline]
     fn live_items(&self, node: usize) -> usize {
         let Node {
@@ -1027,7 +1055,7 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
         }
         self.paths.items[items_first..items_first + items_count]
             .iter()
-            .filter(|&&(_, child)| self.live(child))
+            .filter(|&&(_, child)| self.live_item(child))
             .count()
     }
 
@@ -1163,10 +1191,8 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             _ => false,
         };
         let mut scan = None;
-        if walk {
-            if self.depth == WALK_DEPTH {
-                return Err(Malformed);
-            }
+        // Past the depth a value is passed and never closed, so what is below it reads malformed.
+        if walk && self.depth < WALK_DEPTH {
             // Set before the walk, so a key found inside keeps its answer past a later fault.
             self.visits[node].kind = Some(kind);
             self.at += 1;
@@ -1210,7 +1236,7 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
         } = paths.nodes[node];
         let items = &paths.items[items_first..items_first + items_count];
         // The last child that is read: past its index, the array's elements are passed over.
-        let last = items.iter().rposition(|&(_, child)| self.live(child));
+        let last = items.iter().rposition(|&(_, child)| self.live_item(child));
         self.space();
         if self.peek() == Some(b']') {
             self.at += 1;
@@ -1224,19 +1250,22 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
             while items.get(next).is_some_and(|&(index, _)| index == i) {
                 next += 1;
             }
-            let start = self.at;
+            let (start, depth) = (self.at, self.depth);
             let mut read = false;
-            let mut ended = true;
+            // The first child's fault waits until every child here has read what it can.
+            let mut ended = Ok(true);
             for (k, &(_, child)) in items.iter().enumerate().take(next).skip(from) {
-                if !self.live(child) {
+                if !self.live_item(child) {
                     continue;
                 }
                 read = true;
-                self.at = start;
+                (self.at, self.depth) = (start, depth);
                 // As in an object: the end is needed for its text, a later child, or this array's end.
                 let need = to_end || last.is_some_and(|last| k < last) || self.ends_at(child);
-                ended = self.value(child, need)?;
+                let read_to = self.value(child, need);
+                ended = ended.and(read_to);
             }
+            let ended = ended?;
             if !read {
                 self.skip()?;
             } else if last.is_none_or(|last| next > last) || !ended {
@@ -1258,7 +1287,6 @@ impl<const MASKED: bool> Walk<'_, '_, '_, MASKED> {
         }
     }
 
-    /// Passes a value nothing wants.
     fn skip(&mut self) -> Result<(), Malformed> {
         let kind = self.peek().and_then(kind_of).ok_or(Malformed)?;
         self.pass(kind)
@@ -1354,9 +1382,9 @@ static SCALAR: [u8; 256] = {
     let mut byte = 0_u8;
     loop {
         let at = byte as usize;
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.') {
+        if scalar_byte(byte) {
             table[at] = IN_SCALAR;
-        } else if matches!(byte, b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r') {
+        } else if json_space(byte) || matches!(byte, b',' | b'}' | b']') {
             table[at] = ENDS_SCALAR;
         }
         if byte == u8::MAX {
@@ -1368,13 +1396,10 @@ static SCALAR: [u8; 256] = {
 
 /// As [`value_end`], for a record that is the one value: a number or literal
 /// may run to the end of the input.
-fn root_end(json: &[u8], at: usize, kind: Kind) -> Result<usize, Malformed> {
+pub(super) fn root_end(json: &[u8], at: usize, kind: Kind) -> Result<usize, Malformed> {
     value_end(json, at, kind).or_else(|e| {
         let scalar = matches!(kind, Kind::Number | Kind::Bool | Kind::Null);
-        let bare = json[at..]
-            .iter()
-            .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
-        if scalar && bare {
+        if scalar && json[at..].iter().all(|&b| scalar_byte(b)) {
             Ok(json.len())
         } else {
             Err(e)
@@ -1406,17 +1431,7 @@ pub(super) fn close(json: &[u8], from: usize) -> Result<usize, Malformed> {
     if tail.is_empty() {
         return Err(Malformed);
     }
-    let classes = json.last_chunk::<BLOCK>().map_or_else(
-        || {
-            // A zero byte is in no class, so the padding changes nothing.
-            let mut padded = [0; BLOCK];
-            padded[..tail.len()].copy_from_slice(tail);
-            Classes::of(&padded)
-        },
-        // Re-read the last 64 bytes and shift out the ones before the tail.
-        |last| Classes::of(last).skip(BLOCK - tail.len()),
-    );
-    let bit = skip.block(classes)?.ok_or(Malformed)?;
+    let bit = skip.block(Classes::tail(json, tail))?.ok_or(Malformed)?;
     Ok(from + blocks.len() * BLOCK + bit + 1)
 }
 
