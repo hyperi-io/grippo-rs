@@ -25,7 +25,7 @@ Each figure is against 0.5.10, on the same input.
 
 The How fast tables rest on public logs, each pinned to its download so you can check them.
 
-Four costs went up. A `StrMatcherSet` takes 1.4 to 2.2 times the instructions to build, so build it once and keep it. Scrubbing a record with nothing to mask takes 2% to 5% more. Two of the grok lists we time take 7% and 8% more, and an sshd line that no pattern in the list matches takes 14% to 22% more.
+[This table](https://github.com/hyperi-io/grippo-rs/blob/main/docs/success-table.md) lists every bench row that costs over 2% more. These are the ones you may notice. A `StrMatcherSet` takes 1.4 to 2.2 times the instructions to build, so build it once and keep it. Scrubbing a record with nothing to mask takes 2% to 5% more. Two of the grok lists we time take 7% and 8% more, and an sshd line that no pattern in the list matches takes 14% to 22% more.
 
 ## Fixed
 

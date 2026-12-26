@@ -582,7 +582,7 @@ def syslog_lines() -> list[str]:
 
 
 def beats_records() -> list[str]:
-    """Return the beats records the scrub rows read."""
+    """Return the beats records of the JSON, CEL and scrub rows."""
     return sized(texts(["json"], keys=("filebeat-run1",)), 2000, 20000)
 
 
