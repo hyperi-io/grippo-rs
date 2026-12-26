@@ -24,6 +24,8 @@
 //! - `text-winpath`: `scrub_text_with` on the same line ending in a Windows path.
 //! - `text-json-escaped`: `scrub_text_with` on a JSON log line of about 256 B whose
 //!   message holds quoted words, so the text holds `\"`.
+//! - `text-json-body`, `text-json-16k`: `scrub_text_with` on a JSON body of 20 items with a
+//!   password after them, and on a list of 22 of those bodies.
 //! - `text-coloured`: `scrub_text_with` on a log line of about 256 B as a tracing
 //!   subscriber writes it to a terminal, its time, level, target and field names in colour.
 //! - `text-grep-colour`: `scrub_text_with` on a line as `grep --color=always -H`
@@ -144,6 +146,8 @@ const ANSWERS: &[(&str, u64)] = &[
     ("text-many-tokens", 0x19aa_86f7_5b91_c071),
     ("text-winpath", 0x3508_1c61_8d5e_71c9),
     ("text-json-escaped", 0xfd17_ba32_b660_1b57),
+    ("text-json-body", 0xf84a_bdf3_2782_38e0),
+    ("text-json-16k", 0x168d_9f73_4223_2986),
     ("text-coloured", 0xd330_91f1_2dfc_e473),
     ("text-grep-colour", 0x1df8_d1b8_e897_7e6c),
     ("text-url", 0x2554_3e9b_d164_4eed),
@@ -191,6 +195,8 @@ fn hold<T>(name: &str, inputs: impl IntoIterator<Item = T>, mut left: impl FnMut
 /// The text arms whose lines each hold a secret.
 const MASKED: &[&str] = &[
     "text-many-tokens",
+    "text-json-body",
+    "text-json-16k",
     "text-url-password",
     "net-use-command",
     "net-json-command",
@@ -273,6 +279,17 @@ fn line(n: usize, tail: &str) -> String {
     }
     text.push_str(tail);
     text
+}
+
+/// A JSON body of 20 items with a password after them, a space after each `:` and `,`.
+fn json_body() -> String {
+    let items: Vec<String> = (0..20)
+        .map(|n| format!(r#"{{"sku": "s{n}", "qty": {n}}}"#))
+        .collect();
+    format!(
+        r#"{{"id": 81234, "user": {{"name": "ann", "email": "ann@example.com"}}, "items": [{}], "password": "hunter2-long-enough"}}"#,
+        items.join(", ")
+    )
 }
 
 /// A log line of about 256 bytes as tracing-subscriber's ANSI format writes it.
@@ -745,6 +762,10 @@ fn arms() -> Vec<Arm> {
                     String::from_utf8(json_line(256, &tail)).unwrap()
                 })
                 .collect()
+        }),
+        text_arm("text-json-body", || vec![json_body()]),
+        text_arm("text-json-16k", || {
+            vec![format!("[{}]", vec![json_body(); 22].join(","))]
         }),
         text_arm("text-coloured", || (0..300).map(coloured_line).collect()),
         text_arm("text-grep-colour", || (0..300).map(grep_line).collect()),

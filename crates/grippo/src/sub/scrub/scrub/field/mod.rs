@@ -3198,6 +3198,10 @@ fn string_start(
     }
     let quote = u8::try_from(quote).ok()?;
     let mut before = before.as_bytes();
+    // Most keys start straight after their opening quote.
+    if run == 0 && matches!(before, [.., slash, last] if *last == quote && *slash != b'\\') {
+        return Some(end);
+    }
     while let Some(at) = memchr::memrchr3(quote, b'\n', b'\r', before)
         && before[at] == quote
     {
@@ -4630,11 +4634,11 @@ impl Enclosed {
 
 /// Whether a string opening after `before` is a name or a value of JSON. One
 /// after a `,` is only where `listed` says a `[` is open, so a CSV cell isn't.
-const fn in_json(before: &[u8], listed: bool) -> bool {
+fn in_json(before: &[u8], listed: impl FnOnce() -> bool) -> bool {
     match before.trim_ascii_end() {
         [.., b'{' | b'['] => true,
         [key @ .., b':'] => matches!(key.trim_ascii_end(), [.., b'"']),
-        [.., b','] => listed,
+        [.., b','] => listed(),
         _ => false,
     }
 }
@@ -4681,10 +4685,14 @@ impl Open {
         };
     }
 
-    /// Reads on to the next change before `to`, if there is one.
-    fn step(&mut self, text: &[u8], to: usize) -> bool {
-        let was = self.now;
-        while self.at < to {
+    /// Reads on to `to`, or past the `next` change alone, and whether it met one.
+    ///
+    /// The state stays in a local as it's read: a copy of it read back from `self` just after its
+    /// fields are written stalls the CPU, once a quote.
+    fn read(&mut self, text: &[u8], to: usize, next: bool) -> bool {
+        let (mut now, held) = (self.now, self.changes.len());
+        while self.at < to && !(next && self.changes.len() > held) {
+            let was = now;
             let i = self.at + OPENERS.until(&text[self.at..to]);
             self.at = to.min(i + 1);
             if i == to {
@@ -4707,14 +4715,13 @@ impl Open {
                             before[i.saturating_sub(32)..].trim_ascii_end(),
                             [.., b',' | b'{' | b'[']
                         );
-                    (self.now, self.depth) = Default::default();
+                    (now, self.depth) = Default::default();
                 }
                 b'"' if was.quoted() && closes_inner_string(run) => {
                     let before = before[..i - run].trim_ascii_end();
                     self.names[1] |= before.ends_with(b"{");
-                    self.now.json[1] =
-                        !was.inner() && in_json(before, was.bracket || self.names[1]);
-                    self.now.quote = if was.inner() {
+                    now.json[1] = !was.inner() && in_json(before, || was.bracket || self.names[1]);
+                    now.quote = if was.inner() {
                         InQuote::Plain
                     } else {
                         InQuote::Escaped
@@ -4723,24 +4730,25 @@ impl Open {
                 b'\'' => {}
                 _ if escaped => {}
                 b'"' => {
-                    let before = before.trim_ascii_end();
-                    let object = before.ends_with(b"{");
+                    let object = || before.trim_ascii_end().ends_with(b"{");
                     let word = |&b: &u8| b.is_ascii_alphabetic() || b == b'\\';
                     // A `"` a word left open before a JSON object is no string's.
-                    let again =
-                        object && was.quoted() && !was.json[0] && text.get(i + 1).is_some_and(word);
+                    let again = was.quoted()
+                        && !was.json[0]
+                        && text.get(i + 1).is_some_and(word)
+                        && object();
                     if again {
                         string = Some(b);
                     }
                     let opens = !was.quoted() || again;
-                    self.names = [self.names[0] || opens && object, false];
+                    self.names = [self.names[0] || opens && object(), false];
                     // Past a `,` a name has a `:` after it, where a CSV cell has none.
                     let named = |n| text[i + n + 2..].trim_ascii_start().starts_with(b":");
                     let named = |rest| memchr::memchr(b'"', rest).is_some_and(named);
                     let listed =
-                        was.bracket || self.above > 0 || self.names[0] && named(&text[i + 1..]);
-                    self.now.json = [opens && in_json(before, listed), false];
-                    self.now.quote = if opens {
+                        || was.bracket || self.above > 0 || self.names[0] && named(&text[i + 1..]);
+                    now.json = [opens && in_json(before, listed), false];
+                    now.quote = if opens {
                         InQuote::Plain
                     } else {
                         InQuote::Outside
@@ -4759,18 +4767,27 @@ impl Open {
                     };
                 }
             }
-            let depth = self.depth[usize::from(self.now.quoted())];
-            (self.now.paren, self.now.bracket) = (depth[0] > 0, depth[1] > 0);
-            self.now.string = string;
-            if self.now != was {
+            let depth = self.depth[usize::from(now.quoted())];
+            (now.paren, now.bracket) = (depth[0] > 0, depth[1] > 0);
+            now.string = string;
+            if now != was {
                 if self.changes.capacity() == 0 {
                     self.changes.reserve(32);
                 }
-                self.changes.push((self.at, self.now));
-                return true;
+                self.changes.push((self.at, now));
+                // Past the close of a JSON string with nothing else to read in it, all is as before it.
+                if now.json[0] && !was.quoted() {
+                    let close = self.at + OPENERS.until(&text[self.at..to]);
+                    if close < to && text[close] == b'"' && text[close - 1] != b'\\' {
+                        self.at = close + 1;
+                        self.changes.push((self.at, was));
+                        now = was;
+                    }
+                }
             }
         }
-        false
+        self.now = now;
+        self.changes.len() > held
     }
 
     /// The place in `changes` of the first one past `at`.
@@ -4780,7 +4797,7 @@ impl Open {
 
     /// What is open at `at`.
     pub(super) fn at(&mut self, text: &[u8], at: usize) -> Enclosed {
-        while self.step(text, at) {}
+        self.read(text, at, false);
         let last = self.after(at).checked_sub(1);
         last.map_or_else(Enclosed::default, |i| self.changes[i].1)
     }
@@ -4797,7 +4814,7 @@ impl Open {
                 match self.changes.get(next).copied() {
                     Some((_, now)) if held(now) == here => next += 1,
                     Some((from, _)) => break from - 1,
-                    None if self.step(text, text.len()) => {}
+                    None if self.read(text, text.len(), true) => {}
                     None => break text.len(),
                 }
             };

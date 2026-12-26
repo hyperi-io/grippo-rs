@@ -680,6 +680,30 @@ proptest::proptest! {
     }
 }
 
+const JSON_PIECES: [&str; 16] = [
+    "\"", "\"", "\"", "\"a\": ", "\"b\", ", "{\"", "\\\"", "\\\\", "'", "[", "]", "(", ")", "{",
+    "\n", "x, ",
+];
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(5_000))]
+
+    /// What is open at a place is the same whether the text is read a byte at a time or in one go,
+    /// which takes a JSON string's two quotes together.
+    #[test]
+    fn what_is_open_is_the_same_read_in_one_go(
+        parts in proptest::collection::vec(proptest::sample::select(JSON_PIECES.to_vec()), 0..40)
+    ) {
+        let text = parts.concat();
+        let (mut each, mut whole) = (Open::default(), Open::default());
+        whole.at(text.as_bytes(), text.len());
+        for at in 0..=text.len() {
+            let each = each.at(text.as_bytes(), at);
+            proptest::prop_assert_eq!(each, whole.at(text.as_bytes(), at), "{:?} at {}", text, at);
+        }
+    }
+}
+
 /// Separators that split a name into words, which a term spells across.
 const SPLITS: [&str; 6] = ["", "", "_", "-", ".", " "];
 
