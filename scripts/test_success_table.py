@@ -434,7 +434,7 @@ def test_the_page_counts_what_moved_and_names_each_loss() -> None:
     assert "fewer instructions than 1.0 on 1 of its 2 bench rows and more on 1." in text
     assert "On 1 of the 2 rows that race an alternative" in text
     assert (
-        "2 more rows run another engine alone, and 1 of them moved by over 2%." in text
+        "2 more rows run another engine alone and 1 of them moved by over 2%." in text
     )
     assert "| instr_strmatch/slow-regex |" not in text
     assert "| instr_strmatch/tie |" not in text
@@ -446,7 +446,7 @@ def test_the_page_counts_what_moved_and_names_each_loss() -> None:
     assert "| instr_strmatch/slow | reads more | 100 | 105 | +5.0 |" in text
     assert "| instr_strmatch/slow | slow-regex | 105 | 84 | +25.0 |" in text
     assert (
-        "The 1 control arms, which no release changes, moved by +80.0% at most (W1)."
+        "The 1 control arms, a clone of one record each, moved by +80.0% at most (W1)."
         in text
     )
     assert "W1/control" not in text

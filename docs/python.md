@@ -4,9 +4,9 @@ grippo's Python package runs grippo's Rust code through one native module. This 
 
 ## Install and threads
 
-PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, and so does every scrub, every compile and a filter that runs on cel, so threads share the work. In `grippo.re`, `search`, `findall`, `split` and a template `sub` let go on text that long, for a pattern grippo runs. One that falls back to `re` keeps it. `match`, `fullmatch`, `finditer`, `scanner` and a `sub` that calls a function keep it.
+PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, so threads share the work. So does every scrub, every compile but `grippo.re`'s and a filter that runs on cel. In `grippo.re`, `search`, `findall`, `split` and a template `sub` let go on text that long, for a pattern grippo runs. One that falls back to `re` keeps it. `match`, `fullmatch`, `finditer`, `scanner` and a `sub` that calls a function keep it.
 
-The Linux x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. It needs an Intel Haswell (2013) or newer CPU, or an AMD Excavator (2015) or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it, and `import grippo` warns you there. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
+The glibc (manylinux) x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. The musl one runs on any x86_64 CPU. The glibc one needs an Intel Haswell or newer CPU, or an AMD Excavator or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it, and `import grippo` warns you there. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
 
 One interpreter a process is supported.
 
@@ -15,12 +15,14 @@ One interpreter a process is supported.
 
 ## How fast
 
-Each row times one call on real records, most of them from [these logs](performance.md#the-logs), against the call a Python developer writes today, from the standard library only. Where the library has two ways to do a job, both have a row and [the README](../grippo-py/README.md#how-fast) takes the faster one. Both sides give the same answer on every record before the timing, and a record they read differently stops the run. The `scrub_text` and `scrub_json` rows have no standard-library side, so their answers are held to [the frozen list](benchmarks.md#the-grind-tools) alone. The run is a release wheel on the bench host, one pinned core. The two sides take turns for 21 passes each, every pair of passes gives a ratio, and the table has the middle one and their range. Compare the ratios and not the nanoseconds with another run. `grippo-py/benches/how_fast.py` runs it and writes `grippo-py/benches/how-fast.tsv`, which also holds the two calls each row times.
+Each row times one call on real records, most of them from [these logs](performance.md#the-logs), against the call a Python developer writes today, from the standard library only. Where the library has two ways to do a job, both have a row and [the README](../grippo-py/README.md#how-fast) takes the faster one. Both sides give the same answer on every record before the timing, and a record they read differently stops the run. A grok row reads the lines its pattern matches.
+
+The run is a release wheel on the bench host, one pinned core. The two sides take turns for 21 passes each and every pair of passes gives a ratio. The table has the middle one and, in the last column, the range of the standard library's time over grippo's, so under 1x is a loss. Compare the ratios and not the nanoseconds with another run. `grippo-py/benches/how_fast.py --pin --warm 45` runs it, and [how-fast.tsv](../grippo-py/benches/how-fast.tsv) holds the two calls each row times and the scrub rows, which have no standard-library side.
 
 <details>
 <summary>Nanoseconds a record, grippo against the standard library, one row a case</summary>
 
-| Job | Case | Lines matched | grippo ns | stdlib ns | grippo takes | Across the passes |
+| Job | Case | Lines | grippo ns | stdlib ns | grippo takes | stdlib over grippo |
 | --- | --- | ---: | ---: | ---: | --- | --- |
 | Grok patterns | access log | 18,746 | 1,465 | 10,115 | 6.9x less time | 6.5x to 7.3x |
 | | syslog line | 18,984 | 821 | 1,320 | 1.6x less time | 1.6x |
@@ -83,9 +85,9 @@ Each row times one call on real records, most of them from [these logs](performa
 
 The CSV rows time 5,004 records, which are 556 one-line records read nine times. The corpus holds four more with a line break in a quoted field, and those are left out.
 
-The losses are one ISO 8601 time against `fromisoformat`, a clock time near the start of a syslog line (`time, syslog`), the `readlines` rows, a batch of CSV lines and [a CEL filter on a dict](#a-cel-filter-on-a-dict). [Where alternatives win](performance.md#where-alternatives-win) says where the time goes.
+The losses are one ISO 8601 time against `fromisoformat`, a clock time near the start of a syslog line (`time, syslog`), the `readlines` rows, a batch of CSV lines and [a CEL filter on a dict](#a-cel-filter-on-a-dict). See [what to use instead](performance.md#where-alternatives-win).
 
-One ISO 8601 time stays a loss because of what a call returns. `time.parse` gives a `Stamp` that holds the instant, the offset the text named, the offset in force, where the zone came from and how a daylight saving gap or fold resolved. `datetime.fromisoformat` gives a `datetime` that holds the instant. Reading the text is the smaller part of the call. The call into Rust and building the `Stamp` cost about as much as `fromisoformat` takes in all. A batch pays for the call once and still builds one `Stamp` a text, which puts it 9 ns a text ahead.
+One ISO 8601 time stays a loss because of what a call returns. `time.parse` gives a `Stamp` that holds the instant, the offset the text named, the offset in force, where the zone came from and how a daylight saving gap or fold resolved. `datetime.fromisoformat` gives a `datetime` that holds the instant. A batch pays for the call into Rust once and still builds one `Stamp` a text, which puts it 9 ns a text ahead.
 
 ### A CEL filter on a dict
 
@@ -118,7 +120,7 @@ The whole dict is written as JSON first for a program `engine` calls `"cel"`, a 
 | `grippo.re` | Python's `re`, with grippo's matcher under some patterns | [below](#in-place-of-re) |
 | `grippo.convert`, `grippo.domain`, `grippo.html`, `grippo.text`, `grippo.uri`, `grippo.windows`, `grippo.ua`, `grippo.ip` | text conversions, domains, HTML, log-line escapes, white space, code names, `${NAME}` references, URIs, Windows command lines, user agents, IP sets | [convert](convert.md), [domain](domain.md), [uri](uri.md), [windows](windows.md), [ua](ua.md) |
 | `grippo.check` | your own grok definition checked by `check.pattern(name, regex, lines)`, in your tests | [your own fields](grok-reference.md#your-own-fields) |
-| `grippo.cost`, `grippo.fp`, `grippo.score` | each primitive's cost, false-positive estimate and score out of 10 | [performance](performance.md), [false-positives](false-positives.md), [scores.tsv](data/scores.tsv) |
+| `grippo.cost`, `grippo.fp`, `grippo.score` | the measured cost of a primitive, its false-positive estimate where one was made and each job's score out of 10 | [performance](performance.md), [false-positives](false-positives.md), [scores.tsv](data/scores.tsv) |
 
 ## Scrubbing
 
@@ -127,7 +129,7 @@ Build one `Scrubber` and share it across threads.
 - `scrub_text_or_none(text)` gives the scrubbed text, or `None` when there's no change, so a caller that just wants to know skips the copy.
 - A value runs on through a lone surrogate in `scrub_text` and is masked whole. A surrogate outside a masked value comes back as it went in.
 - `scrub_value(value, *, default=None, max_depth=32, max_strings=64, max_nodes=100_000)` reads any Python value the way a log record's fields are read.
-  - A dict's own keys and string values are always read.
+  - The outermost dict's own keys and string values are always read.
   - A list or dict that `max_strings` or `max_nodes` cuts partway reads as `["<elided: N more items>"]` or `{"<elided>": "N more entries"}` with N its length, and so does each holding it below the record, so a value never goes out without the keys beside it, as `{"value": ..., "name": "password"}` needs.
   - A container `max_depth` deep reads `<depth limit>`, and one inside itself `<cycle>`. NaN and the infinities read by name.
   - Anything else, such as `bytes`, `datetime`, `Decimal` or a `set`, goes through `default`, `str` when `None`, and one that raises reads `<unprintable TYPE>`. Keys are scrubbed too, and their order is kept.
@@ -141,7 +143,7 @@ Build one `Scrubber` and share it across threads.
 These need no `Scrubber`:
 
 - `is_credential_name(name, parent=None, *, extra=None)` says whether a field name holds a credential, and `mask_text(text, mask=MASK_VALUE, *, extra=None)` masks every credential value in a text. `extra` adds terms to `SENSITIVE_FIELDS`, a `frozenset`, for that call.
-- The text layer and `mask_text` mask a header value an HTTP client's error quotes as refused, whole and past `\` escapes: `Illegal header value b'Basic dXNlcg=='` keeps its head and quotes and loses the value, and so do `Invalid header value`, requests' `return character(s) in header value:` and Go's `invalid header field value` and `invalid HTTP header value`. One that never closes is masked to the end of its line.
+- The text layer and `mask_text` mask a header value an HTTP client's error quotes as rejected, whole and past `\` escapes: `Illegal header value b'Basic dXNlcg=='` keeps its head and quotes and loses the value, and so do `Invalid header value`, requests' `return character(s) in header value:` and Go's `invalid header field value` and `invalid HTTP header value`. One that never closes is masked to the end of its line.
 - `mask_url_userinfo(text, mask=MASK_VALUE, *, keep_user=True)` masks every URL password, and the user too with `keep_user=False`. `MASK_VALUE` is `***REDACTED***`.
 - `url_passwords(text)` lists every URL password in a text, as written.
 - `url_userinfos(text)` lists every URL userinfo in a text, as written: `user:password`, or `user` alone for `ssh://git@host`. The authority ends at the first `/`, `?` or `#`, so `https://h/a@b` has none, and not at white space, so a guard on one value refuses it when the list isn't empty. An empty userinfo is listed as `""`. `url_passwords` reads further so a password holding `/`, `?` or `#` is masked whole.
@@ -226,7 +228,7 @@ Program.compile('tags.exists(t, t == "hot")', fallback=True).engine  # 'cel'
 ```
 
 - `StrMatcher(pattern)` reads a regex as Rust's regex does, and runs the cheapest check that gives its answer.
-- `Program.compile` lowers a CEL filter to grippo's checks over raw JSON, with cel's meaning and no interpreter. A form it can't lower raises `Refusal`, or runs on cel-rust with `fallback=True`.
+- `Program.compile` lowers a CEL filter to grippo's checks over raw JSON, with cel's meaning and no interpreter. A form it can't lower raises `Refusal`, or with `fallback=True` runs on cel-rust, which still rejects invalid text, a filter past a limit and `matches()` without `allow_regex=True`.
 - `eval(record)` gives an `Outcome`, true only for a match, with the name of any error cel would raise. `ValueProgram` gives a value, and `names(text)` lists the fields and calls a filter reads.
 - Every keyword, error name and presence rule: [docs/python-cel.md](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python-cel.md).
 
@@ -234,16 +236,16 @@ Program.compile('tags.exists(t, t == "hot")', fallback=True).engine  # 'cel'
 
 `from grippo import re` has `re`'s API. Two kinds of pattern can run on grippo:
 
-- one that stands for a few fixed texts with different first characters, such as `GET|POST` or `[Ee]rror`
-- a row of characters and classes that starts with a repeated class or `^`, such as `([a-z]+)=([0-9]+)`
+- one that stands for a few fixed texts that don't all start with one character, such as `GET|POST` or `[Ee]rror`
+- a row of characters and classes that starts with a class, a repeated character or `^`, such as `([a-z]+)=([0-9]+)`
 
-`re` compiles every other pattern, and the functions, flags, warnings and errors are the running interpreter's own. `scripts/py_re_kinds.json` holds what each kind costs on both, and a kind that is slower on grippo stays on `re`. The compile counts too: with 20 short searches after it, a kind on grippo costs no more than on `re`.
+`re` compiles every other pattern, and the functions, flags, warnings and errors are the running interpreter's own. A kind runs on grippo where it takes at most 15% more instructions than on `re` over 4 characters and at most 1% more over 16 or more. A compile with 20 short searches after it is held to the same 1%. See what each kind costs on both in `scripts/py_re_kinds.json`.
 
 `re` also searches a `str` of up to 1,024 bytes in UTF-8 with a character past U+07FF, such as Chinese or an emoji, where the pattern has 11 or more copies of `\w`, as `\w{1,20}` does. The first such search on grippo would take over 10 million instructions to build an engine.
 
 `re.Match.group` and the other methods of `re.Pattern` and `re.Match` take either library's object, as `map(re.Match.group, matches)` needs. `type(p) is re.Pattern` is `False`, so test with `isinstance`.
 
-It reads a `str` with a lone surrogate too, a buffer such as a `bytearray`, and a subclass such as `numpy.str_` or `markupsafe.Markup`, so test a match with `m.re == p`, not `m.re is p`.
+`grippo.re` also reads a `str` with a lone surrogate, a buffer such as a `bytearray` and a subclass such as `numpy.str_` or `markupsafe.Markup`. Test a match with `m.re == p`, because `m.re is p` can be false there.
 
 ## Filter sets
 

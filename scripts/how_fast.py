@@ -1644,7 +1644,7 @@ def py_lines(cells: Iterable[Mapping[str, str]]) -> tuple[list[str], list[str]]:
         text = up_to(case for case in cases.values() if case.lines >= ENOUGH)
         readme.append(f"| {shown} | {text[0].upper()}{text[1:]} {rival} |")
     page = [
-        "| Job | Case | Lines matched | grippo ns | stdlib ns | grippo takes | Across the passes |",
+        "| Job | Case | Lines | grippo ns | stdlib ns | grippo takes | stdlib over grippo |",
         "| --- | --- | ---: | ---: | ---: | --- | --- |",
     ]
     last = ""

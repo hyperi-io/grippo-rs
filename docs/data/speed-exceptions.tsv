@@ -2,18 +2,18 @@ row	figure	limit_pct	reason
 instr_strmatch/build-pcre-list	allocations	13	a class in a dialect's pattern goes to the parser as a set and not as text to parse again, and putting it back takes 36 small blocks more, while the build takes 3% fewer instructions than 0.5.10
 instr_strmatch/cold-pcre-list	allocations	12	a class in a dialect's pattern goes to the parser as a set and not as text to parse again, and putting it back takes 36 small blocks more, while the build takes 3% fewer instructions than 0.5.10
 instr_strmatch/cold-pcre-list-first	allocations	12	a class in a dialect's pattern goes to the parser as a set and not as text to parse again, and putting it back takes 36 small blocks more, while the build takes 3% fewer instructions than 0.5.10
-W7/firstcall-xml	instructions	9	a read below a place first checks that the place is an element of this record
+W7/firstcall-xml	instructions	9	a read below a place first checks that an element's tag ends there
 instr_open/xml-walk	bytes allocated	12	each open element holds the keyed rule its parents match, so a walk with keyed rules reads no parent's name twice
-instr_strmatch/x-empty-captures-count	instructions	10	a pattern that can match empty turns off a regex engine rule that lost matches before a byte that is not UTF-8, and its count now tests each search for a start inside a character
-instr_strmatch/x-empty-count	instructions	6	a pattern that can match empty turns off a regex engine rule that lost matches before a byte that is not UTF-8, and its count now tests each search for a start inside a character
+instr_strmatch/x-empty-captures-count	instructions	10	counting a pattern that can match empty text now asks before each search whether a match may start inside a character
+instr_strmatch/x-empty-count	instructions	6	counting a pattern that can match empty text now asks before each search whether a match may start inside a character
 instr_ua/grippo/device	allocations	60	the gate counts about the first 1,100 calls, while the rules warm up, and the lazy DFA a rule now builds comes in more and smaller blocks than the dense DFA it replaced, so a call allocates fewer blocks than 0.5.10 by 3,000 calls and as many by 100,000
 instr_ua/grippo/device	bytes allocated	40	the gate counts about the first 1,100 calls, where two builds with the same user agent code differ by 8% to 12%, and a call allocates fewer bytes than 0.5.10 by 3,000 calls and 17% fewer by 100,000
 instr_csv/grippo	allocations	36	each name of a header row is a block of its own, so naming a field looks at no text boundary, and the row takes 38% fewer instructions and half the bytes of 0.5.10
 instr_grok_list/rfc5424-stray	bytes allocated	10	the lazy DFA that turns a line away adds a state the first time a line needs it, and a few of those fall inside the early lines the gate counts, where from 10,000 lines on a line allocates the same 16 bytes as 0.5.10
-instr_line_end_d/d27-pcre	instructions	6	`find` and `find_iter` share one search of a line, and a line of a few bytes takes about 32 instructions more to reach it
-instr_line_end_d/d47-java	instructions	6	`find` and `find_iter` share one search of a line, and a line of a few bytes takes about 32 instructions more to reach it
-instr_line_end_d/d47-pcre	instructions	6	`find` and `find_iter` share one search of a line, and a line of a few bytes takes about 32 instructions more to reach it
-instr_literalset/new/few_boundary	instructions	8	the matches come as the text is read, holding only those a longer literal could still beat, where 0.5.10 read and sorted every candidate in the text before the first
+instr_line_end_d/d27-pcre	instructions	6	`find` and `find_iter` share one search, which takes about 35 instructions more to reach on these 27 short strings
+instr_line_end_d/d47-java	instructions	6	`find` and `find_iter` share one search, which takes about 35 instructions more to reach on these 27 short strings
+instr_line_end_d/d47-pcre	instructions	6	`find` and `find_iter` share one search, which takes about 35 instructions more to reach on these 27 short strings
+instr_literalset/new/few_boundary	instructions	8	matches come as the text is read, where 0.5.10 found and sorted them all before the first
 py_call_cost/StrMatcherSet.is_match	instructions	23	a match in text that is not ASCII has to fall on whole characters, and the call looks at whether it does
 py_call_cost/StrMatcher.is_match	instructions	5	a match in text that is not ASCII has to fall on whole characters, and the call looks at whether it does
 py_call_cost/StrMatcher.is_match groups	instructions	8	a match in text that is not ASCII has to fall on whole characters, and the call looks at whether it does
