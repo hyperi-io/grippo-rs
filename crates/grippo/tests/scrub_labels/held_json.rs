@@ -186,9 +186,12 @@ fn text_in_a_held_value_is_read_as_text() {
         "password=\"a\"\\root9x",
         "password=\"abc\",hunter2",
         "login --password=hunter2 ok",
+        "ConvertTo-SecureString @\"\r\na\"b\np4ss\r\n\"@ -Force",
+        "ConvertTo-SecureString @'\na'b\np4ss\n'@ -Force",
     ] {
         let own = scrubbed(&s, &json!({ "cmd": text }));
         assert_ne!(own, json!({ "cmd": text }), "{text}");
+        assert!(!own.to_string().contains("p4ss"), "{own}");
         for strings in 1..=2 {
             let got = scrubbed(&s, &held(&json!({ "cmd": text }), strings));
             assert_eq!(got, held(&own, strings), "{text} in {strings} strings");

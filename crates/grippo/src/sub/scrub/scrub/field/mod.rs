@@ -1915,6 +1915,17 @@ fn mask_secure_strings(out: &mut Masked<'_, '_>) {
                 from = start + carry.len();
                 continue;
             }
+            // A here-string runs to the line its closing quote starts, which stays.
+            let here = ["\n\"@", "\n'@"].into_iter().find(|close| {
+                let body = text[start..].strip_prefix('@');
+                body.and_then(|body| body.strip_prefix(&close[1..2]))
+                    .is_some_and(|b| b.trim_start_matches(is_blank).starts_with(['\r', '\n']))
+            });
+            if let Some(close) = here {
+                from = (text[start..].find(close)).map_or(text.len(), |at| start + at);
+                out.hide(start..from);
+                break;
+            }
             let quote = out.quote(start);
             if let Some(past) = reopens(text, start, end, quote) {
                 let to = line.unclear(text, found..past, (end, quote));

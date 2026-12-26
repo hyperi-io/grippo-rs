@@ -117,7 +117,7 @@ An argument that isn't a flag's value goes to the text layer, which masks the pl
 
 An argument holding a `(` or a backtick masks to the end of its line. So does one whose quotes touch with no clear close, such as `","","`. A backtick ending a line carries the command on to the next.
 
-A here-string (`@"` to `"@`) masks to the end of its first line, so its later lines stay readable, in text and in a record's string or the JSON text a string holds. Only a JSON line scrubbed as text masks it whole.
+A here-string (`@"` to `"@`) masks up to the line its closing quote starts, in text and in a record's string or the JSON text a string holds. One that doesn't close masks to the end of the text.
 
 For PowerShell, run the same over `powershell::normalized` words, then the whole text through `scrub_text_with` for an assignment such as `$env:PGPASSWORD = 'x'` or `$cred.Password = 'x'`.
 

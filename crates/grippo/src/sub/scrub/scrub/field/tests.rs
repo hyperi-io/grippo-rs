@@ -3054,6 +3054,23 @@ Get-Date"#,
             r"ConvertTo-SecureString [REDACTED]`
   [REDACTED] -AsPlainText",
         ),
+        // A here-string runs to the line its closing quote starts.
+        (
+            "ConvertTo-SecureString @\"\nhunter2\n \"@ (x`\n\"@ -AsPlainText\nGet-Date",
+            "ConvertTo-SecureString [REDACTED]\n\"@ -AsPlainText\nGet-Date",
+        ),
+        (
+            "# 5\" disk\nConvertTo-SecureString -String @' \t\r\na\"b\r\n'@ -Force\r\nGet-Date",
+            "# 5\" disk\nConvertTo-SecureString -String [REDACTED]\n'@ -Force\r\nGet-Date",
+        ),
+        (
+            "\"ConvertTo-SecureString @\"\nhunter2\n\"@ -AsPlainText\" ok",
+            "\"ConvertTo-SecureString [REDACTED]\n\"@ -AsPlainText\" ok",
+        ),
+        (
+            "ConvertTo-SecureString @'\nhunter2\n\"@ -AsPlainText\nhunter3",
+            "ConvertTo-SecureString [REDACTED]",
+        ),
         // With no value before the string's close there's nothing to mask.
         (
             r#"{"m":"say \"ConvertTo-SecureString \" x"}"#,
@@ -3220,6 +3237,10 @@ fn long_lines(k: usize) -> Vec<String> {
         "{\"m\":\"ConvertTo-SecureString ".to_string() + &"\\\",\\\"".repeat(20_000 * k) + "\"}",
         "ConvertTo-SecureString \"a ".repeat(4_000 * k),
         "ConvertTo-SecureString 'a'' ".repeat(4_000 * k),
+        "ConvertTo-SecureString @\"\n".repeat(4_000 * k),
+        "ConvertTo-SecureString @'\n\"@ ".repeat(4_000 * k),
+        "ConvertTo-SecureString @\"\n\"@\n".repeat(4_000 * k),
+        "\"ConvertTo-SecureString @'\n\" ".repeat(4_000 * k),
         "ConvertTo-SecureString \",\"\",".repeat(4_000 * k),
         "--password \"a\"\" ".repeat(5_000 * k),
         "--password=\",\"\",".repeat(5_000 * k),
