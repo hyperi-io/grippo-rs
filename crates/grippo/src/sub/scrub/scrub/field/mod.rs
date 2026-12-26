@@ -281,7 +281,7 @@ const WHOLE: [&str; 13] = [
 /// Words that, after one of [`ANYWHERE`], say a name is about the credential
 /// rather than the credential itself, as in `PasswordLastSet`,
 /// `password_min_length` and `authorization_endpoint`.
-const ABOUT_TERM: [&str; 59] = [
+const ABOUT_TERM: [&str; 60] = [
     // What a masked secret said is not known, so it may have been about it.
     "\u{a78f}",
     "age",
@@ -326,6 +326,7 @@ const ABOUT_TERM: [&str; 59] = [
     "path",
     "policy",
     "prompt",
+    "properties",
     "protected",
     "reason",
     "required",
@@ -345,8 +346,13 @@ const ABOUT_TERM: [&str; 59] = [
 ];
 
 /// Names that end in a term and hold no credential: the number of a Windows
-/// desktop session, and whether AWS wants a token of its metadata service.
-const KEPT: [&str; 2] = ["terminal_session_id", "metadata_http_tokens"];
+/// desktop session, whether a Windows logon is elevated, and whether AWS wants
+/// a token of its metadata service.
+const KEPT: [&str; 3] = [
+    "terminal_session_id",
+    "elevated_token",
+    "metadata_http_tokens",
+];
 
 /// A term this long also counts at the end of a name's last word, as
 /// `password` does in `PGPASSWORD`, and with a plural `s`, as in `passwords`.
