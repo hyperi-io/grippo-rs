@@ -7,6 +7,7 @@
 Scrub masks these, which show in 0.5.11:
 
 - A credential in quotes after an auth scheme, under a key ending in an ASCII letter, digit, `-` or `_`, as in `X-Upstream: Basic "dXNlcjpwYXNz"`.
+- A bearer token between three quotes with a space inside, as in `Bearer """a b"""`.
 - Each line of [a here-string](windows.md#typographic-quotes-and-powershell-text) that is itself an argument of `ConvertTo-SecureString`. 0.5.11 masked its first.
 
 ## To 0.5.11
