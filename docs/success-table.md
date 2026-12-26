@@ -2,14 +2,20 @@
 
 **0.5.11 takes fewer instructions than 0.5.10 on 663 of its 1,652 bench rows and more on 50. The rest are within 2%. On 199 of the 715 rows that race an alternative, the alternative takes fewer.**
 
-Both releases ran one set of bench code and inputs, built the same way in one directory on one host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, and glibc malloc with `tcache_count=4096`. A figure is `instructions:u` an iteration, counted after a warm-up a fifth as long. 76 rows have no 0.5.10 figure: it can't run instr_extend, instr_regex, instr_text_jobs, and it doesn't give this release's answer on W4/all, W4/mask, W4/scoped, W4/scrub, instr_detect/cef-split. 0 have no 0.5.11 figure. 1,554 more rows run another engine alone, and 54 of them moved by over 2%. The 7 control arms, which no release changes, moved by +0.9% at most (W5).
+Both releases ran one set of bench code and inputs, built in one directory on one host. The build is the release profile with fat LTO, `-C target-cpu=x86-64-v3` and PCLMULQDQ. glibc malloc ran with `tcache_count=4096`.
 
-[Every row](data/release-speed.tsv) is listed with its [tier](strmatch.md#tiers), its allocations and its alternative where the bench reports them. [performance.md](performance.md#where-alternatives-win) gives the jobs an alternative wins.
+A figure is `instructions:u` an iteration. Most rows leave out the first fifth of their iterations as a warm-up. A `W` row warms up in its setup, outside the count. A `-first` row is the first call of a fresh process.
+
+76 rows have no 0.5.10 figure: it can't run instr_extend, instr_regex, instr_text_jobs, and it doesn't give this release's answer on W4/all, W4/mask, W4/scoped, W4/scrub, instr_detect/cef-split. 1,554 more rows run another engine alone and 54 of them moved by over 2%. The 7 control arms, a clone of one record each, moved by +0.9% at most (W5).
+
+See [every row but the controls](data/release-speed.tsv) with its [tier](strmatch.md#tiers), its allocations and its alternative where the bench reports them, and [the jobs an alternative wins](performance.md#where-alternatives-win).
 
 ## Whole workloads
 
+W1 is a loader, W2 a transform, W3 a receiver, W4 an agent, W5 hostile records, W6 binary records and W7 filters, sizes and first calls. See [what each one runs](benchmarks.md#whole-workloads-in-instructions).
+
 <details>
-<summary>Every workload</summary>
+<summary>Every workload with a figure on both releases</summary>
 
 | Workload | 0.5.10 [instructions] | 0.5.11 [instructions] | Change [%] |
 | --- | ---: | ---: | ---: |
@@ -37,7 +43,7 @@ Both releases ran one set of bench code and inputs, built the same way in one di
 | W3/parse | 3,770,862 | 3,823,014 | +1.4 |
 | W3/scrub | 84,414,305 | 80,334,175 | -4.8 |
 | W3/scrub-coloured | 127,261,348 | 89,783,723 | -29.4 |
-| W4/copy | 936,881 | 936,833 | -0.0 |
+| W4/copy | 936,881 | 936,833 | 0.0 |
 | W4/filters | 405,526,219 | 389,903,429 | -3.9 |
 | W5/held-store | 211,144 | 156,775 | -25.7 |
 | W5/numbers-count | 80,063 | 45,233 | -43.5 |
@@ -95,7 +101,7 @@ Both releases ran one set of bench code and inputs, built the same way in one di
 | instr_strmatch | 228 | 66 | 3 | -0.1 |
 | instr_real | 140 | 81 | 5 | -2.2 |
 | instr_paths_small | 138 | 25 | 0 | -0.9 |
-| instr_time | 130 | 30 | 3 | -0.0 |
+| instr_time | 130 | 30 | 3 | 0.0 |
 | instr_json_frame | 101 | 44 | 5 | -1.0 |
 | instr_scrub | 64 | 54 | 5 | -17.9 |
 | instr_set | 61 | 50 | 0 | -4.1 |
@@ -109,16 +115,16 @@ Both releases ran one set of bench code and inputs, built the same way in one di
 | instr_fields | 16 | 5 | 0 | -0.5 |
 | instr_cel_time | 15 | 8 | 0 | -2.2 |
 | instr_xml_reads | 14 | 6 | 0 | -1.8 |
-| instr_digits | 13 | 0 | 0 | +0.0 |
+| instr_digits | 13 | 0 | 0 | 0.0 |
 | W1 | 12 | 12 | 0 | -25.8 |
 | instr_int | 12 | 11 | 0 | -6.7 |
 | instr_lines | 12 | 8 | 0 | -46.7 |
-| instr_pairs | 11 | 4 | 2 | -0.0 |
+| instr_pairs | 11 | 4 | 2 | 0.0 |
 | instr_one | 10 | 5 | 0 | -2.4 |
 | instr_fields_json | 9 | 3 | 0 | -0.4 |
 | instr_hostile | 8 | 2 | 0 | -0.1 |
-| instr_ipset | 8 | 0 | 0 | +0.0 |
-| instr_syslog | 8 | 0 | 0 | -0.0 |
+| instr_ipset | 8 | 0 | 0 | 0.0 |
+| instr_syslog | 8 | 0 | 0 | 0.0 |
 | instr_xml_fields | 8 | 2 | 1 | +0.6 |
 | instr_open | 7 | 4 | 1 | -3.3 |
 | W2 | 6 | 5 | 0 | -4.7 |
@@ -134,19 +140,21 @@ Both releases ran one set of bench code and inputs, built the same way in one di
 | instr_protobuf | 4 | 2 | 0 | -6.9 |
 | instr_tokio | 4 | 2 | 0 | -1.8 |
 | instr_cel_parse | 3 | 0 | 2 | +3.3 |
-| instr_cri | 3 | 0 | 0 | +0.0 |
+| instr_cri | 3 | 0 | 0 | 0.0 |
 | instr_ua | 3 | 2 | 0 | -13.9 |
 | W4 | 2 | 1 | 0 | -1.9 |
 | instr_http | 2 | 2 | 0 | -13.4 |
 | instr_ini | 2 | 0 | 0 | -0.4 |
 | instr_msgpack | 2 | 1 | 0 | -10.0 |
-| instr_msgpack_sniff | 2 | 0 | 0 | -0.0 |
-| instr_text | 2 | 0 | 0 | +0.0 |
+| instr_msgpack_sniff | 2 | 0 | 0 | 0.0 |
+| instr_text | 2 | 0 | 0 | 0.0 |
 | instr_toml | 2 | 0 | 0 | -0.9 |
 
 </details>
 
 ## Rows that take more
+
+These take over 2% more, tested before rounding. A row has a reason where it is over the speed gate's 5%.
 
 <details>
 <summary>50 rows, largest first</summary>
@@ -166,16 +174,16 @@ Both releases ran one set of bench code and inputs, built the same way in one di
 | instr_real/sshd/miss@secrepo/grippo | the combined DFA is asked once whether any pattern takes the line, and a miss stays under a `RegexSet`, while the lines a pattern takes cost 20% fewer instructions | 267 | 323 | +21.0 |
 | instr_real/sshd/miss/grippo | the combined DFA is asked once whether any pattern takes the line, and a miss stays under a `RegexSet`, while the lines a pattern takes cost 20% fewer instructions | 284 | 340 | +19.9 |
 | instr_real/sshd/miss@zenodo-20001206-y/grippo | the combined DFA is asked once whether any pattern takes the line, and a miss stays under a `RegexSet`, while the lines a pattern takes cost 20% fewer instructions | 409 | 467 | +14.2 |
-| W7/firstcall-xml | a read below a place first checks that the place is an element of this record | 3,391 | 3,673 | +8.3 |
+| W7/firstcall-xml | a read below a place first checks that an element's tag ends there | 3,391 | 3,673 | +8.3 |
 | instr_grok_list/list-access-tagged | a list asks one search of every pattern at once whether any takes the line, on one line in 32 where most lines match, and a line none takes stops there: a missed sshd line takes 340 instructions with that search and 806 without it, and less time than on a `RegexSet` | 12,615 | 13,652 | +8.2 |
-| instr_strmatch/x-empty-captures-count | a pattern that can match empty turns off a regex engine rule that lost matches before a byte that is not UTF-8, and its count now tests each search for a start inside a character | 18,237 | 19,653 | +7.8 |
+| instr_strmatch/x-empty-captures-count | counting a pattern that can match empty text now asks before each search whether a match may start inside a character | 18,237 | 19,653 | +7.8 |
 | instr_grok_list/list-ten-short | a list asks one search of every pattern at once whether any takes the line, on one line in 32 where most lines match, and a line none takes stops there: a missed sshd line takes 340 instructions with that search and 806 without it, and less time than on a `RegexSet` | 2,554 | 2,737 | +7.2 |
 | instr_strmatch/x-byte-count | counting takes 16 instructions more a call, where a loop over the same matches takes 14 fewer | 275 | 291 | +5.8 |
-| instr_line_end_d/d47-java | `find` and `find_iter` share one search of a line, and a line of a few bytes takes about 32 instructions more to reach it | 16,275 | 17,221 | +5.8 |
-| instr_line_end_d/d47-pcre | `find` and `find_iter` share one search of a line, and a line of a few bytes takes about 32 instructions more to reach it | 16,275 | 17,221 | +5.8 |
-| instr_line_end_d/d27-pcre | `find` and `find_iter` share one search of a line, and a line of a few bytes takes about 32 instructions more to reach it | 16,969 | 17,913 | +5.6 |
-| instr_literalset/new/few_boundary | the matches come as the text is read, holding only those a longer literal could still beat, where 0.5.10 read and sorted every candidate in the text before the first | 2,363 | 2,485 | +5.2 |
-| instr_strmatch/x-empty-count | a pattern that can match empty turns off a regex engine rule that lost matches before a byte that is not UTF-8, and its count now tests each search for a start inside a character | 17,549 | 18,438 | +5.1 |
+| instr_line_end_d/d47-java | `find` and `find_iter` share one search, which takes about 35 instructions more to reach on these 27 short strings | 16,275 | 17,221 | +5.8 |
+| instr_line_end_d/d47-pcre | `find` and `find_iter` share one search, which takes about 35 instructions more to reach on these 27 short strings | 16,275 | 17,221 | +5.8 |
+| instr_line_end_d/d27-pcre | `find` and `find_iter` share one search, which takes about 35 instructions more to reach on these 27 short strings | 16,969 | 17,913 | +5.6 |
+| instr_literalset/new/few_boundary | matches come as the text is read, where 0.5.10 found and sorted them all before the first | 2,363 | 2,485 | +5.2 |
+| instr_strmatch/x-empty-count | counting a pattern that can match empty text now asks before each search whether a match may start inside a character | 17,549 | 18,438 | +5.1 |
 | instr_scrub/json1k-clean |  | 113,681 | 119,199 | +4.9 |
 | instr_pairs/sd |  | 1,244 | 1,296 | +4.2 |
 | instr_json_frame/array@suricata-chunk |  | 276,260 | 287,477 | +4.1 |
@@ -208,10 +216,12 @@ Both releases ran one set of bench code and inputs, built the same way in one di
 
 ## Rows an alternative wins
 
+These are the rows the benches pair with an alternative that does the same job.
+
 <details>
 <summary>199 rows, largest first</summary>
 
-| Row | Alternative | grippo [instructions] | It takes [instructions] | Over [%] |
+| Row | Alternative | grippo [instructions] | Alternative [instructions] | grippo over it [%] |
 | --- | --- | ---: | ---: | ---: |
 | instr_grok_list/cold-foreign-syslogline-first | cold-foreign-syslogline-regex-first | 20,095,289 | 4,339,512 | +363.1 |
 | instr_grok_list/cold-foreign-syslogline | cold-foreign-syslogline-regex | 14,498,409 | 4,364,037 | +232.2 |

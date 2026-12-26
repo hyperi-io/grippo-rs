@@ -688,7 +688,7 @@ def compared(before: dict[str, Reading], after: dict[str, Reading]) -> list[Comp
 
 
 def drift(before: dict[str, Reading], after: dict[str, Reading]) -> str:
-    """Return how far the control arms moved, which change in no release."""
+    """Return how far the control arms moved, each a clone of the same record."""
     moved = [
         (abs(change), row.removesuffix(CONTROL), change)
         for row in sorted(before.keys() & after.keys())
@@ -700,7 +700,7 @@ def drift(before: dict[str, Reading], after: dict[str, Reading]) -> str:
         return "No control arm was counted in both, so a build's own drift isn't known."
     _, row, change = max(moved)
     return (
-        f"The {len(moved)} control arms, which no release changes, moved by "
+        f"The {len(moved)} control arms, a clone of one record each, moved by "
         f"{change:+.1f}% at most ({row})."
     )
 
@@ -710,6 +710,12 @@ def folded(title: str, head: Sequence[str], rows: Sequence[Sequence[str]]) -> st
     rule = ["---:" if name.endswith("]") else "---" for name in head]
     lines = "\n".join(f"| {' | '.join(line)} |" for line in (head, rule, *rows))
     return f"<details>\n<summary>{title}</summary>\n\n{lines}\n\n</details>"
+
+
+def points(pct: float) -> str:
+    """Return a change to one decimal, a zero with no sign."""
+    text = f"{pct:+.1f}"
+    return "0.0" if text in ("+0.0", "-0.0") else text
 
 
 def by_bench(changes: Sequence[tuple[Compared, float]]) -> list[list[str]]:
@@ -723,7 +729,7 @@ def by_bench(changes: Sequence[tuple[Compared, float]]) -> list[list[str]]:
             str(len(found)),
             str(sum(c < -SAME_PCT for c in found)),
             str(sum(c > SAME_PCT for c in found)),
-            f"{statistics.median(found):+.1f}",
+            points(statistics.median(found)),
         ]
         for bench, found in sorted(benches.items(), key=lambda b: -len(b[1]))
     ]
@@ -752,7 +758,7 @@ def page(
 
     def ran(*figures: float) -> list[str]:
         *counts, pct = figures
-        return [*map(count, counts), f"{pct:+.1f}"]
+        return [*map(count, counts), points(pct)]
 
     others = other_engines({r.row for r in rows})
     theirs = [r.change for r in rows if r.row in others and r.change is not None]
@@ -785,7 +791,7 @@ def page(
 
     counts = [f"{old} [instructions]", f"{new} [instructions]", "Change [%]"]
     whole = folded(
-        "Every workload",
+        "Every workload with a figure on both releases",
         ["Workload", *counts],
         [
             [r.row, *ran(r.was.warm, r.now.warm, c)]
@@ -805,19 +811,25 @@ def page(
     )
     losses = folded(
         f"{len(lost)} rows, largest first",
-        ["Row", "Alternative", "grippo [instructions]", "It takes [instructions]"]
-        + ["Over [%]"],
+        ["Row", "Alternative", "grippo [instructions]"]
+        + ["Alternative [instructions]", "grippo over it [%]"],
         [[r.row, r.alt, *ran(r.now.warm, r.alt_warm, over)] for r, over in lost],
     )
     return f"""# {new} against {old}
 
 **{new} takes fewer instructions than {old} on {fewer:,} of its {len(changes):,} bench rows and more on {len(more):,}. The rest are within {SAME_PCT:g}%. On {len(lost):,} of the {len(raced):,} rows that race an alternative, the alternative takes fewer.**
 
-Both releases ran one set of bench code and inputs, built the same way in one directory on one host: release profile, fat LTO, `-C target-cpu=x86-64-v3` with PCLMULQDQ, and glibc malloc with `tcache_count=4096`. A figure is `instructions:u` an iteration, counted after a warm-up a fifth as long. {added:,} rows have no {old} figure{left_out}. {gone:,} have no {new} figure.{other_n if resized else ""} {len(theirs):,} more rows run another engine alone, and {sum(abs(c) > SAME_PCT for c in theirs):,} of them moved by over {SAME_PCT:g}%. {controls}
+Both releases ran one set of bench code and inputs, built in one directory on one host. The build is the release profile with fat LTO, `-C target-cpu=x86-64-v3` and PCLMULQDQ. glibc malloc ran with `tcache_count=4096`.
 
-[Every row](data/{DATA.name}) is listed with its [tier](strmatch.md#tiers), its allocations and its alternative where the bench reports them. [performance.md](performance.md#where-alternatives-win) gives the jobs an alternative wins.
+A figure is `instructions:u` an iteration. Most rows leave out the first fifth of their iterations as a warm-up. A `W` row warms up in its setup, outside the count. A `-first` row is the first call of a fresh process.
+
+{added:,} rows have no {old} figure{left_out}.{f" {gone:,} have no {new} figure." if gone else ""}{other_n if resized else ""} {len(theirs):,} more rows run another engine alone and {sum(abs(c) > SAME_PCT for c in theirs):,} of them moved by over {SAME_PCT:g}%. {controls}
+
+See [every row but the controls](data/{DATA.name}) with its [tier](strmatch.md#tiers), its allocations and its alternative where the bench reports them, and [the jobs an alternative wins](performance.md#where-alternatives-win).
 
 ## Whole workloads
+
+W1 is a loader, W2 a transform, W3 a receiver, W4 an agent, W5 hostile records, W6 binary records and W7 filters, sizes and first calls. See [what each one runs](benchmarks.md#whole-workloads-in-instructions).
 
 {whole}
 
@@ -827,9 +839,13 @@ Both releases ran one set of bench code and inputs, built the same way in one di
 
 ## Rows that take more
 
+These take over {SAME_PCT:g}% more, tested before rounding. A row has a reason where it is over the speed gate's 5%.
+
 {slower}
 
 ## Rows an alternative wins
+
+These are the rows the benches pair with an alternative that does the same job.
 
 {losses}
 """
