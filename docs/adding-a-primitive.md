@@ -196,7 +196,7 @@ If you go quiet, an issue asks for a new owner for six weeks. If nobody takes it
 
 ## What we don't take
 
-We built or counted each of these, then left it out:
+These stay out, each for the reason beside it:
 
 - Few projects read sizes such as 10MB, and they disagree: a bare `K` is 1,024 to some and 1,000 to others. Whichever we picked would be wrong for someone.
 - Plenty of projects read version numbers, but in Rust the usual package was already faster, so the [`semver` feature](grok-reference.md#versions) uses that package. Most Python projects also need Python's own ordering, which is a different job.

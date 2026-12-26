@@ -6,7 +6,7 @@ grippo's Python package runs grippo's Rust code through one native module. This 
 
 PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, so threads share the work. So does every scrub, every compile but `grippo.re`'s and a filter that runs on cel. In `grippo.re`, `search`, `findall`, `split` and a template `sub` let go on text that long, for a pattern grippo runs. One that falls back to `re` keeps it. `match`, `fullmatch`, `finditer`, `scanner` and a `sub` that calls a function keep it.
 
-The glibc (manylinux) x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. The musl one runs on any x86_64 CPU. The glibc one needs an Intel Haswell or newer CPU, or an AMD Excavator or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it, and `import grippo` warns you there. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
+The glibc (manylinux) x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. The musl one runs on any x86_64 CPU. The glibc one needs an Intel Haswell or newer CPU, or an AMD Excavator or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it. `import grippo` warns when Linux lists the CPU's features without AVX2. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
 
 One interpreter a process is supported.
 

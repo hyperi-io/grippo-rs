@@ -117,7 +117,7 @@ def report(
 
 
 def main() -> None:
-    """Parse the arguments, warm the host, run every arm and print the table."""
+    """Print each chosen arm's median time and its spread across the runs."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--exe", type=Path, required=True, help="the built vs_crates bench"
