@@ -3727,6 +3727,21 @@ fn a_quote_inside_a_credential_value_hides_the_whole_value() {
             &["secret"],
             &[r#""other":"visible""#],
         ),
+        (
+            r#"sent Bearer "secret" to api"#.to_owned(),
+            &["secret"],
+            &["sent Bearer", "to api"],
+        ),
+        (
+            r#"sent Bearer Some("secret") to api"#.to_owned(),
+            &["secret"],
+            &["sent Bearer", "to api"],
+        ),
+        (
+            r#"sent Bearer b"secret" to api"#.to_owned(),
+            &["secret"],
+            &["sent Bearer", "to api"],
+        ),
         // A matching quote in a later field doesn't close the open one.
         (
             r#"{"m":"password='secret1","other":"token='secret2'"}"#.to_owned(),
