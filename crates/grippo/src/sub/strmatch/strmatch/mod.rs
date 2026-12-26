@@ -566,7 +566,7 @@ impl StrMatcher {
     fn matches<'h>(
         &self,
         hay: &'h [u8],
-        text: Option<&str>,
+        text: Option<&'h str>,
         cap: usize,
     ) -> Result<Matches<'_, 'h>, BacktrackLimitError> {
         if cap == 0 {
@@ -575,7 +575,7 @@ impl StrMatcher {
         #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
         if matches!(self.plan, Plan::Backtrack(_)) {
             let mut found: Vec<Match> = Vec::new();
-            let complete = self.each_match(hay, |m| {
+            let complete = self.each_match(hay, text, |m| {
                 if text.is_none_or(|t| on_boundaries(t, m)) {
                     found.push(m);
                 }
@@ -599,6 +599,10 @@ impl StrMatcher {
     /// search, so `\B` finds no match in the bytes of one character.
     #[must_use]
     pub fn is_match_str(&self, hay: &str) -> bool {
+        // One search settles it here, where `is_ascii` would read the text past the match.
+        if self.tier == Tier::Backtracking {
+            return self.find_str(hay).is_some();
+        }
         self.is_match(hay.as_bytes())
             && (self.boundary_safe || hay.is_ascii() || self.find_str(hay).is_some())
     }
@@ -621,8 +625,10 @@ impl StrMatcher {
     ///
     /// [`BacktrackLimitError`] when the search didn't finish.
     pub fn try_is_match_str(&self, hay: &str) -> Result<bool, BacktrackLimitError> {
-        Ok(self.try_is_match(hay.as_bytes())?
-            && (self.boundary_safe || hay.is_ascii() || self.try_find_str(hay)?.is_some()))
+        if self.tier == Tier::Backtracking {
+            return Ok(self.try_find_str(hay)?.is_some());
+        }
+        Ok(self.is_match_str(hay))
     }
 
     /// [`Self::find_str`], `Err` where the backtracking tier passed its limit
@@ -632,7 +638,7 @@ impl StrMatcher {
     ///
     /// [`BacktrackLimitError`] when the search didn't finish.
     pub fn try_find_str(&self, hay: &str) -> Result<Option<Match>, BacktrackLimitError> {
-        match self.plan.try_find(hay.as_bytes())? {
+        match self.plan.try_find_str(hay)? {
             Some(m) if !on_boundaries(hay, m) => {
                 let mut first = None;
                 let done = self.each_match_str(hay, |m| {
@@ -668,16 +674,22 @@ impl StrMatcher {
     /// [`Self::each_match`] over UTF-8 text, passing on only the matches that
     /// start and end on a character boundary.
     fn each_match_str(&self, hay: &str, mut f: impl FnMut(Match) -> bool) -> bool {
-        self.each_match(hay.as_bytes(), |m| !on_boundaries(hay, m) || f(m))
+        self.each_match(hay.as_bytes(), Some(hay), |m| {
+            !on_boundaries(hay, m) || f(m)
+        })
     }
 
     /// Call `f` on every non-overlapping match in order until it returns
     /// `false`, by the iteration rule the builder chose. Returns `false` when
-    /// the backtracking tier passed its limit.
-    fn each_match(&self, hay: &[u8], mut f: impl FnMut(Match) -> bool) -> bool {
+    /// the backtracking tier passed its limit. `text` is `hay` where it came as a `str`.
+    #[cfg_attr(
+        not(any(feature = "backtracking", feature = "format-kv-patterns")),
+        expect(unused_variables, reason = "text feeds only the backtracking tier")
+    )]
+    fn each_match(&self, hay: &[u8], text: Option<&str>, mut f: impl FnMut(Match) -> bool) -> bool {
         #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
         if let Plan::Backtrack(plan) = &self.plan {
-            let mut run = plan.read_all(hay, 0, self.java_empty);
+            let mut run = plan.read_all(hay, text, 0, self.java_empty);
             loop {
                 match run.next(broken::Reader::find) {
                     Ok(Some(m)) if f(m) => {}
