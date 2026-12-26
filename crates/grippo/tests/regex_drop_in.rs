@@ -629,6 +629,8 @@ fn a_set_of_no_patterns_reads_as_the_regex_crates() {
     }
 }
 
+// The cost table holds x86_64 rows only.
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn a_planned_pattern_has_a_cost() {
     let re = ours::Regex::new("error").unwrap();
