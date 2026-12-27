@@ -418,11 +418,14 @@ def figures() -> list[how_fast.Figure]:
 
 
 def test_the_table_gives_the_top_case_the_middle_and_the_range() -> None:
-    grok, csv, ini = (line.split(" | ") for line in how_fast.table_lines(figures())[2:])
+    grok, csv, ini = (
+        [cell.strip() for cell in line.split("|")[1:-1]]
+        for line in how_fast.table_lines(figures())[2:]
+    )
 
     assert grok[2:7] == ["351.7", "3,000", "352x", "20.3x", "1.6x to 352x"]
     assert csv[1:7] == ["the csv crate", "5.26", "3,000", "5.3x", "5.3x", ""]
-    assert ini[7:] == ["1.0x", "0.9x", "0.8x to 1.0x |"]
+    assert ini[7:] == ["1.0x", "0.9x", "0.8x to 1.0x"]
 
 
 def test_a_pattern_row_says_how_many_lines_it_matched(tmp_path: Path) -> None:

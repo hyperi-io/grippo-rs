@@ -625,7 +625,7 @@ def test_a_quick_step_marks_what_it_took_and_its_medians_reach_the_page(
     other.save()
     assert st.main([str(release), str(folder)]) == 0
     page = (tmp_path / st.PAGE).read_text(encoding="utf-8")
-    assert f"| {ROW} |  | {cells} |" in page
+    assert f"| {ROW} | | {cells} |" in page
 
 
 def test_a_file_a_build_reads_is_digested_wherever_the_tree_is(tmp_path: Path) -> None:

@@ -184,33 +184,33 @@ These take over 2% more, tested before rounding. A row has a reason where it is 
 | instr_line_end_d/d27-pcre | `find` and `find_iter` share one search, which takes about 35 instructions more to reach on these 27 short strings | 16,969 | 17,913 | +5.6 |
 | instr_literalset/new/few_boundary | matches come as the text is read, where 0.5.10 found and sorted them all before the first | 2,363 | 2,485 | +5.2 |
 | instr_strmatch/x-empty-count | counting a pattern that can match empty text now asks before each search whether a match may start inside a character | 17,549 | 18,438 | +5.1 |
-| instr_scrub/json1k-clean |  | 113,681 | 119,199 | +4.9 |
-| instr_pairs/sd |  | 1,244 | 1,296 | +4.2 |
-| instr_json_frame/array@suricata-chunk |  | 276,260 | 287,477 | +4.1 |
-| instr_time/epoch_int_auto/grippo-parse_value-abort |  | 99 | 103 | +4.0 |
-| instr_time/invalid_syslog/grippo-syslog |  | 175 | 182 | +4.0 |
-| instr_grok_list/grippo-miss |  | 577 | 599 | +3.9 |
-| instr_line_end_d/d27-java |  | 18,517 | 19,222 | +3.8 |
-| instr_time/invalid_syslog/grippo-java |  | 189 | 196 | +3.7 |
-| instr_pairs/sd-none |  | 744 | 772 | +3.7 |
-| instr_cel_parse/grippo |  | 105,952,906 | 109,521,851 | +3.4 |
-| instr_scrub/fields-clean |  | 37,380 | 38,625 | +3.3 |
-| instr_cel_parse/refuse |  | 9,561,238 | 9,877,367 | +3.3 |
-| instr_literalset/new/few |  | 577 | 596 | +3.3 |
-| instr_json_frame/array-chunk |  | 340,494 | 351,096 | +3.1 |
-| W7/rowslast-json |  | 38,737 | 39,903 | +3.0 |
-| instr_xml_fields/docs-tojson |  | 586,610 | 604,009 | +3.0 |
-| instr_open/xml-walk |  | 59,520 | 61,275 | +2.9 |
-| W7/firstcall-json |  | 6,559 | 6,739 | +2.7 |
-| instr_scrub/fields-secret |  | 54,179 | 55,665 | +2.7 |
-| instr_json_frame/concat@suricata-chunk |  | 264,219 | 271,406 | +2.7 |
-| instr_scrub/json200-clean |  | 26,299 | 26,952 | +2.5 |
-| instr_json_frame/seq-chunk |  | 358,136 | 366,956 | +2.5 |
-| instr_scrub/json200-secret |  | 40,006 | 40,974 | +2.4 |
-| instr_grok_list/cold-foreign-combinedapache |  | 13,695,453 | 14,022,513 | +2.4 |
-| instr_grok_list/cold-foreign-httpderrorlog |  | 23,305,201 | 23,837,784 | +2.3 |
-| W7/firstset-json |  | 7,453 | 7,610 | +2.1 |
-| instr_json_frame/concat-chunk |  | 328,452 | 335,025 | +2.0 |
+| instr_scrub/json1k-clean | | 113,681 | 119,199 | +4.9 |
+| instr_pairs/sd | | 1,244 | 1,296 | +4.2 |
+| instr_json_frame/array@suricata-chunk | | 276,260 | 287,477 | +4.1 |
+| instr_time/epoch_int_auto/grippo-parse_value-abort | | 99 | 103 | +4.0 |
+| instr_time/invalid_syslog/grippo-syslog | | 175 | 182 | +4.0 |
+| instr_grok_list/grippo-miss | | 577 | 599 | +3.9 |
+| instr_line_end_d/d27-java | | 18,517 | 19,222 | +3.8 |
+| instr_time/invalid_syslog/grippo-java | | 189 | 196 | +3.7 |
+| instr_pairs/sd-none | | 744 | 772 | +3.7 |
+| instr_cel_parse/grippo | | 105,952,906 | 109,521,851 | +3.4 |
+| instr_scrub/fields-clean | | 37,380 | 38,625 | +3.3 |
+| instr_cel_parse/refuse | | 9,561,238 | 9,877,367 | +3.3 |
+| instr_literalset/new/few | | 577 | 596 | +3.3 |
+| instr_json_frame/array-chunk | | 340,494 | 351,096 | +3.1 |
+| W7/rowslast-json | | 38,737 | 39,903 | +3.0 |
+| instr_xml_fields/docs-tojson | | 586,610 | 604,009 | +3.0 |
+| instr_open/xml-walk | | 59,520 | 61,275 | +2.9 |
+| W7/firstcall-json | | 6,559 | 6,739 | +2.7 |
+| instr_scrub/fields-secret | | 54,179 | 55,665 | +2.7 |
+| instr_json_frame/concat@suricata-chunk | | 264,219 | 271,406 | +2.7 |
+| instr_scrub/json200-clean | | 26,299 | 26,952 | +2.5 |
+| instr_json_frame/seq-chunk | | 358,136 | 366,956 | +2.5 |
+| instr_scrub/json200-secret | | 40,006 | 40,974 | +2.4 |
+| instr_grok_list/cold-foreign-combinedapache | | 13,695,453 | 14,022,513 | +2.4 |
+| instr_grok_list/cold-foreign-httpderrorlog | | 23,305,201 | 23,837,784 | +2.3 |
+| W7/firstset-json | | 7,453 | 7,610 | +2.1 |
+| instr_json_frame/concat-chunk | | 328,452 | 335,025 | +2.0 |
 
 </details>
 
