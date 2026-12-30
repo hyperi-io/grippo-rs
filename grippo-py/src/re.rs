@@ -499,6 +499,24 @@ impl Pattern {
         self.on_re(py)?.call_method1(method, args)
     }
 
+    /// [`Self::by_re`] on `string` from `pos` to `endpos`.
+    #[cold]
+    #[inline(never)]
+    fn by_re_within<'py>(
+        &self,
+        method: &Bound<'py, PyString>,
+        string: &Bound<'py, PyAny>,
+        pos: isize,
+        endpos: isize,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = method.py();
+        match endpos {
+            // `regex` reads an index into a C `long`, which is 32 bits on Windows.
+            isize::MAX => self.by_re(py, method, (string, pos)),
+            _ => self.by_re(py, method, (string, pos, endpos)),
+        }
+    }
+
     /// Room for the spans of a match.
     #[inline]
     fn room(&self) -> Spans {
@@ -679,11 +697,7 @@ impl Pattern {
                 Hold::Start => intern!(py, "match"),
                 Hold::Whole => intern!(py, "fullmatch"),
             };
-            let found = match (pos, endpos) {
-                (0, isize::MAX) => this.by_re(py, method, (string,))?,
-                _ => this.by_re(py, method, (string, pos, endpos))?,
-            };
-            return Ok(Some(found));
+            return this.by_re_within(method, string, pos, endpos).map(Some);
         };
         let mut window = Window::new(string, text, pos, endpos)?;
         // A held search ends with its match, so it never repays the release.
@@ -861,7 +875,7 @@ impl Pattern {
     ) -> PyResult<Bound<'py, PyList>> {
         let (py, this) = (slf.py(), slf.get());
         let Some(text) = this.text_of(string) else {
-            let all = this.by_re(py, intern!(py, "findall"), (string, pos, endpos))?;
+            let all = this.by_re_within(intern!(py, "findall"), string, pos, endpos)?;
             return Ok(all.cast_into()?);
         };
         if (pos, endpos) == (0, isize::MAX) && text.len() < DETACH_MIN {
@@ -1319,8 +1333,7 @@ impl Scanner {
     ) -> PyResult<Result<Self, Bound<'py, PyAny>>> {
         let re = pattern.get();
         let Some(text) = re.text_of(string) else {
-            let theirs = re.by_re(pattern.py(), method, (string, pos, endpos));
-            return theirs.map(Err);
+            return re.by_re_within(method, string, pos, endpos).map(Err);
         };
         Ok(Ok(Self {
             pattern: pattern.clone().unbind(),

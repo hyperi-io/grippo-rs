@@ -48,6 +48,7 @@ Both sides gave the same answer on every line first. `grippo-py/benches/pygrok_s
 - Characters that Unicode added after version 16 aren't in grippo's `\w`, `\d` and `\s`. `regex` has them.
 - Without `regex` installed, a pattern or a text that needs it raises `ImportError`.
 - `SHOREWALL` raises `regex.error`, as it does in pygrok.
+- On Windows, outside Python's UTF-8 mode, pygrok garbles the `ä` in its `MONTH` pattern, so it misses `Mär`. grippo reads it.
 - A definition that refers to itself without end raises `RecursionError`, and so does a pattern that copies in over 16 Mi characters of definitions.
 - A changed `regex.DEFAULT_VERSION` applies to the patterns that run on `regex` alone.
 - A function in another package that takes a `pygrok.Grok` still needs one.

@@ -9,6 +9,7 @@
 """Every answer and every error of `grippo.pygrok` is held to pygrok's own."""
 
 import copy
+import locale
 import pickle
 import random
 import sys
@@ -62,8 +63,10 @@ def differ(pattern: Any, lines: Sequence[Any], *args: Any) -> list[Any]:
 
 def test_the_default_patterns_are_pygroks() -> None:
     mine = ours.Grok("").predefined_patterns
+    # pygrok opens its UTF-8 files in the host's encoding, which garbles `ä` on Windows.
+    host = locale.getpreferredencoding(do_setlocale=False)
     assert {n: p.regex_str for n, p in mine.items()} == {
-        n: p.regex_str for n, p in DEFAULTS.items()
+        n: p.regex_str.encode(host).decode("utf-8") for n, p in DEFAULTS.items()
     }
     assert str(mine["INT"]) == str(DEFAULTS["INT"])
 
