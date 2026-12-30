@@ -35,6 +35,7 @@ use std::borrow::Cow;
 use thiserror::Error;
 
 use super::NameBudget;
+use crate::sub::core::Brief;
 use crate::sub::core::path::{canonical, key_part, keys, needs_quotes, push_key};
 use crate::sub::core::siblings::{Names, Wide};
 use crate::sub::core::space::json_space;
@@ -68,7 +69,7 @@ pub struct XmlParserConfig {
 #[non_exhaustive]
 pub enum XmlConfigError {
     /// A rule's path or attribute is empty, or its path has an empty part.
-    #[error("keyed rule {path:?} by {attribute:?}: a path part or the attribute is empty")]
+    #[error("keyed rule {:?} by {:?}: a path part or the attribute is empty", Brief(.path), Brief(.attribute))]
     Empty {
         /// The rule's path.
         path: String,
@@ -76,10 +77,10 @@ pub enum XmlConfigError {
         attribute: String,
     },
     /// Two rules for one path.
-    #[error("two keyed rules for {0:?}")]
+    #[error("two keyed rules for {:?}", Brief(.0))]
     Twice(String),
     /// The name isn't `xml` or `xml:<instance>`.
-    #[error("parser name {0:?} is not `xml` or `xml:<instance>`")]
+    #[error("parser name {:?} is not `xml` or `xml:<instance>`", Brief(.0))]
     Name(String),
 }
 

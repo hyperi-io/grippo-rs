@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
-use crate::sub::core::{ErrorClass, Tier, cost};
+use crate::sub::core::{Brief, ErrorClass, Tier, brief_message, cost};
 use crate::sub::signature::signature::Signature;
 
 pub use edit::{EditSink, FieldEdits};
@@ -540,13 +540,13 @@ pub fn quoted_span(
 #[non_exhaustive]
 pub enum ResolveError {
     /// No parser has this name.
-    #[error("no parser named {0:?}")]
+    #[error("no parser named {:?}", Brief(.0))]
     Unknown(String),
     /// A grippo format this build has, which the registry asked doesn't hold.
-    #[error("{0:?} is a grippo format this build has, which this registry doesn't hold")]
+    #[error("{:?} is a grippo format this build has, which this registry doesn't hold", Brief(.0))]
     NotRegistered(String),
     /// A grippo format whose feature this build left out.
-    #[error("{name:?} needs grippo's `{feature}` feature, which this build left out")]
+    #[error("{:?} needs grippo's `{feature}` feature, which this build left out", Brief(.name))]
     FeatureOff {
         /// The name asked for.
         name: String,
@@ -554,18 +554,18 @@ pub enum ResolveError {
         feature: &'static str,
     },
     /// A parser name that breaks [`valid_parser_name`].
-    #[error("parser name {0:?} is not `format` or `format:instance` in lower case")]
+    #[error("parser name {:?} is not `format` or `format:instance` in lower case", Brief(.0))]
     BadName(String),
     /// An instance name with a dot, which would split the field path its name
     /// prefixes.
-    #[error("parser name {0:?}: an instance name has no `.`, as it prefixes field paths")]
+    #[error("parser name {:?}: an instance name has no `.`, as it prefixes field paths", Brief(.0))]
     DottedInstance(String),
     /// A parser `auto` can't detect, registered in place of one it detects,
     /// so `auto` would drop the format without a word.
-    #[error("parser {0:?}: auto detects the one it replaces and can't detect this one")]
+    #[error("parser {:?}: auto detects the one it replaces and can't detect this one", Brief(.0))]
     Undetectable(String),
     /// The settings do not fit the parser.
-    #[error("parser {name:?}: {reason}")]
+    #[error("parser {:?}: {}", Brief(.name), brief_message(.reason))]
     Settings {
         /// The parser's name.
         name: String,

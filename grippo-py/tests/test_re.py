@@ -128,7 +128,7 @@ HELD = [
 def view(m: Any) -> object:
     if m is None:
         return None
-    named = (m.lastindex, m.lastgroup, m.groupdict(), repr(m))
+    named = (m.lastindex, m.lastgroup, m.groupdict(), repr(m), outcome(iter, m))
     return (m.regs, m.groups(), m.group(), type(m.group()), m.pos, m.endpos, named)
 
 

@@ -12,6 +12,7 @@
 
 use std::borrow::Cow;
 
+use grippo::__private::Brief;
 use grippo::json::{MAX_DEPTH, Raw, depth_within, number_form, read_keys};
 use grippo::record::{Json, Kind, Miss, Record};
 use memchr::{memchr, memmem};
@@ -48,8 +49,8 @@ pub(crate) enum Fault {
     TooDeep,
     Malformed,
     Kind,
-    /// The dotted path to a key its object holds more than once.
-    Repeated(String),
+    /// The dotted path to a key its object holds more than once, and the key.
+    Repeated(String, String),
 }
 
 impl Fault {
@@ -58,9 +59,16 @@ impl Fault {
             Self::TooDeep => Cow::Owned(format!("the record nests deeper than {MAX_DEPTH} levels")),
             Self::Malformed => Cow::Borrowed("the record is malformed where the path was read"),
             Self::Kind => Cow::Borrowed("the value is of a kind this binding can't read"),
-            Self::Repeated(path) => Cow::Owned(format!(
-                "the key {path} repeats in its object, so a reader may take either value"
-            )),
+            Self::Repeated(path, key) => {
+                let mut named = Brief(path).to_string();
+                // A cut path has lost the key at its end.
+                if named != *path && path != key {
+                    named = format!("{} on the path {named}", Brief(key));
+                }
+                Cow::Owned(format!(
+                    "the key {named} repeats in its object, so a reader may take either value"
+                ))
+            }
         }
     }
 }
@@ -140,7 +148,10 @@ fn read(bytes: &[u8], segments: &[String]) -> Result<Read, Fault> {
     let json = Json::new(bytes);
     // grippo takes the first of a repeated key and `json.loads` the last, so neither is read.
     if let Some(i) = repeated(json, bytes, segments) {
-        return Err(Fault::Repeated(segments[..=i].join(".")));
+        return Err(Fault::Repeated(
+            segments[..=i].join("."),
+            segments[i].clone(),
+        ));
     }
     read_at(json, segments)
 }

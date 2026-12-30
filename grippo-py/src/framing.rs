@@ -39,7 +39,7 @@ use pyo3_file::PyFileLikeObject;
 use serde_json::{Map, Value};
 
 use crate::arguments::{as_kind, each, entries, wrong_type};
-use crate::errors::{classed, guarded};
+use crate::errors::{classed, guarded, value_error};
 use crate::gil::{Serial, detached_over};
 use crate::text_bytes;
 
@@ -141,7 +141,7 @@ impl StreamKw<'_> {
         if let Some(v) = self.max_values {
             put("max_values", v.into());
         }
-        serde_json::from_value(Value::Object(map)).map_err(|e| PyValueError::new_err(e.to_string()))
+        serde_json::from_value(Value::Object(map)).map_err(value_error)
     }
 
     /// The config, for a scanner or writer, which read and write UTF-8 only.
@@ -1096,10 +1096,8 @@ impl FramingPlan {
         max_groups: Option<usize>,
     ) -> PyResult<Self> {
         guarded(|| {
-            let config: FramingConfig =
-                pythonize::depythonize(config).map_err(|e| PyValueError::new_err(e.to_string()))?;
-            let mut plan =
-                RustPlan::new(config).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let config: FramingConfig = pythonize::depythonize(config).map_err(value_error)?;
+            let mut plan = RustPlan::new(config).map_err(value_error)?;
             let nonzero = |name: &str, n: usize| {
                 NonZeroUsize::new(n)
                     .ok_or_else(|| PyValueError::new_err(format!("{name} must be at least 1")))

@@ -15,6 +15,11 @@ success-output = "immediate"
 filter = "test(a_copy_of_a_stock_field_gives_the_stock_answer)"
 threads-required = 2
 
+# The made-up patterns are compared on eight threads.
+[[profile.default.overrides]]
+filter = "test(many_random_patterns_read_as_the_grok_crate_reads_them_or_are_refused)"
+threads-required = 8
+
 # The built-in fields are checked against their regexes on four threads.
 [[profile.default.overrides]]
 filter = "test(every_built_in_field_passes)"

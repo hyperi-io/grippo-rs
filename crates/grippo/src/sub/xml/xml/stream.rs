@@ -1420,6 +1420,7 @@ fn envelope<'d>(buf: &[u8], dialects: &'d [EnvelopeSpec]) -> Option<&'d Envelope
                 let decl = prefix.map_or_else(|| "xmlns".to_owned(), |p| format!("xmlns:{p}"));
                 let uri = e
                     .attributes()
+                    .with_checks(false)
                     .flatten()
                     .find(|a| a.key.as_ref() == decl)
                     .map(|a| a.value)?;

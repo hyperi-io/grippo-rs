@@ -12,7 +12,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::sub::core::{Classify, ErrorClass};
+use crate::sub::core::{Classify, ErrorClass, brief_message};
 
 use super::lex::{self, Lexed, Tok, Token};
 use super::program::Options;
@@ -242,11 +242,8 @@ impl Eq for RefusalError {}
 impl std::fmt::Display for RefusalError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let read = self.read();
-        write!(
-            f,
-            "{} at bytes {}..{}",
-            read.reason, read.at.start, read.at.end
-        )
+        let why = brief_message(&read.reason);
+        write!(f, "{why} at bytes {}..{}", read.at.start, read.at.end)
     }
 }
 

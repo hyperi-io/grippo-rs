@@ -13,7 +13,7 @@
 
 use proptest::prelude::*;
 
-use super::plan::Outcome;
+use super::plan::{FIRST_ENDS, Outcome};
 use super::*;
 use crate::sub::grok::parse::{Fields, Parsed, Parser};
 
@@ -436,6 +436,23 @@ fn oniguruma_m_lets_dot_cross_a_newline() {
     assert_eq!(Some(fields), regex_fields(g, line));
 }
 
+/// Only a step that copies a wide set pays for its ranges, so 700 captures beside one still build.
+#[test]
+fn captures_beside_a_wide_set_build_strict() {
+    let mut pattern = String::new();
+    for i in 0..700 {
+        write!(pattern, "(?<x{i}>)").unwrap();
+    }
+    pattern.push('[');
+    pattern.extend((0x4e00..0x6e00_u32).step_by(2).filter_map(char::from_u32));
+    pattern.push(']');
+    let built = Grok::builder("grok:wide")
+        .pattern(pattern)
+        .strict(true)
+        .build();
+    assert!(built.is_ok(), "{:?}", built.err());
+}
+
 #[test]
 fn oniguruma_anchors_are_line_anchors() {
     let g = &ONIG_BUILT[0];
@@ -527,6 +544,104 @@ fn an_ambiguous_field_takes_its_one_viable_end() {
         g.native_outcome(b"1::2:3:4").map(|o| o.0),
         Some(Outcome::Unsure)
     );
+}
+
+/// Where a field has more than one end that could work, the steps take the one its scan gives
+/// and have to give the regex's match from it. Every field runs, on lines its scan reads: whole,
+/// cut at each byte and with text put in at each.
+#[test]
+fn a_field_with_several_ends_takes_the_one_the_regex_tries_first() {
+    use crate::sub::field::field::tests::{KNOWN, drawn};
+    use crate::sub::grok::field::{CHECKED, Field, Scan, WIDE_ZONE, WIDE_ZONE_CHECKED, every};
+    let one_of = |set: &'static [Field], f: &Field| set.iter().any(|held| std::ptr::eq(held, f));
+    // What follows starts with what most fields hold, or checks it.
+    let rests = [
+        "%{NOT_DIGIT}(?<rest>[^|]*)$",
+        r"(?<next>[\w.:/+-])(?<rest>[^|]*)$",
+        r"\b(?<rest>[^|]*)$",
+        "(?<next>[0-9]+|[a-z.]+)[ ]",
+    ];
+    let mut lines: Vec<String> = KNOWN.iter().map(|row| row.1.to_owned()).collect();
+    lines.extend(drawn(400));
+    lines.extend(["1.2.3-rc.1+5 up", "10.20.30"].map(str::to_owned));
+    let mut unused = Vec::new();
+    for f in every() {
+        let mut library = Library::default();
+        library.add("NOT_DIGIT", "(?![0-9])");
+        let both = one_of(&WIDE_ZONE_CHECKED, f);
+        let read: Vec<&String> = lines
+            .iter()
+            .filter(|l| matches!((f.scan)(l.as_bytes(), 0), Scan::Match(end) if end > 0))
+            .collect();
+        let mut made = Vec::new();
+        for line in read.iter().step_by(read.len().div_ceil(40).max(1)) {
+            let Scan::Match(end) = (f.scan)(line.as_bytes(), 0) else {
+                unreachable!("invariant: `read` holds the lines the scan matches");
+            };
+            for at in (0..=end + 1)
+                .filter(|&at| line.is_char_boundary(at))
+                .take(48)
+            {
+                let (head, tail) = line.split_at(at);
+                made.push(head.to_owned());
+                made.extend(
+                    ["0", "5", ".", ":", "a", " ", "-"].map(|put| format!("{head}{put}{tail}")),
+                );
+            }
+        }
+        assert!(!made.is_empty(), "no line here holds a {}", f.name);
+        let before = FIRST_ENDS.with(std::cell::Cell::get);
+        for rest in rests {
+            let g = Grok::builder("grok:first")
+                .pattern(format!("^%{{{}:v}}{rest}", f.name))
+                .library(library.clone())
+                .validate(both || one_of(&CHECKED, f))
+                .wide_ipv6_zone(both || one_of(&WIDE_ZONE, f))
+                .build()
+                .unwrap();
+            assert_eq!(g.blocked(), [None], "{} then {rest}", f.name);
+            for line in &made {
+                if let Err(why) = agrees(&g, line.as_bytes()) {
+                    panic!("{} then {rest}: {why}", f.name);
+                }
+            }
+        }
+        let used = FIRST_ENDS.with(std::cell::Cell::get) - before;
+        if used == 0 {
+            unused.push(f.name);
+        }
+    }
+    // Each of these runs as a character run, or has one end from any start.
+    let runs = [
+        "GREEDYDATA",
+        "NOTSPACE",
+        "SPACE",
+        "PORT",
+        "USERNAME",
+        "MONTHDAY",
+    ];
+    let one_end = [
+        "POSINT",
+        "NONNEGINT",
+        "IPV4",
+        "MAC",
+        "UUID",
+        "QUOTEDSTRING",
+        "MINUTE",
+        "SEMVER",
+    ];
+    unused.retain(|name| !runs.contains(name) && !one_end.contains(name));
+    assert!(unused.is_empty(), "never from a first end: {unused:?}");
+}
+
+/// A pass of a straight loop is never gone back into, so a field in one with two ends is left
+/// to the regex: `HOUR` tries `12` first here, and only `1` lets the rest match.
+#[test]
+fn a_field_with_several_ends_in_a_straight_loop_goes_to_the_regex() {
+    let g = grok("^(?:a%{HOUR}%{MINUTE})+55x(?<rest>.*)$");
+    let line = b"a12355x!";
+    assert!(regex_fields(&g, line).is_some());
+    assert_eq!(g.native_outcome(line).unwrap().0, Outcome::Unsure);
 }
 
 /// Under `(?i)` literals and classes fold as the regex folds them, and a

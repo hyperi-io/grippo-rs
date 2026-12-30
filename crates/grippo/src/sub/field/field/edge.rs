@@ -28,6 +28,10 @@ pub enum Edge {
     NoDigitAfter,
     /// `(?<![0-9.+-])`.
     NoNumberBefore,
+    /// `(?<!\\)`.
+    NoBackslashBefore,
+    /// Text comes next, or none came before, written as `(?:\A|(?!\z))`.
+    TextToCome,
     /// No `:` before with a hex digit or `:` before that, and no `.` before
     /// with a hex digit before that: nothing that would extend an IPv6 address.
     Ipv6Before,
@@ -48,6 +52,8 @@ const ALL: &[Edge] = &[
     Edge::NoDigitBefore,
     Edge::NoDigitAfter,
     Edge::NoNumberBefore,
+    Edge::NoBackslashBefore,
+    Edge::TextToCome,
     Edge::Ipv6Before,
     Edge::Ipv6After,
     #[cfg(feature = "semver")]
@@ -65,8 +71,9 @@ impl Edge {
             at.checked_sub(back).and_then(|i| h.get(i)).copied()
         };
         let after = |ahead: usize| {
-            super::touched(h, at + ahead + 1);
-            h.get(at + ahead).copied()
+            let at = at.saturating_add(ahead);
+            super::touched(h, at.saturating_add(1));
+            h.get(at).copied()
         };
         let extends = |side: Option<u8>, far: Option<u8>| match side {
             Some(b':') => far.is_some_and(|b| b.is_ascii_hexdigit() || b == b':'),
@@ -79,6 +86,8 @@ impl Edge {
             Self::NoNumberBefore => {
                 !before(1).is_some_and(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-'))
             }
+            Self::NoBackslashBefore => before(1) != Some(b'\\'),
+            Self::TextToCome => at == 0 || after(0).is_some(),
             Self::Ipv6Before => !extends(before(1), before(2)),
             Self::Ipv6After => !extends(after(0), after(1)),
             #[cfg(feature = "semver")]
@@ -106,7 +115,7 @@ impl Edge {
         }
         matches!(
             self,
-            Self::NoDigitBefore | Self::NoNumberBefore | Self::Ipv6Before
+            Self::NoDigitBefore | Self::NoNumberBefore | Self::NoBackslashBefore | Self::Ipv6Before
         )
     }
 
@@ -117,6 +126,8 @@ impl Edge {
             Self::NoDigitBefore => no_digit_before!(),
             Self::NoDigitAfter => no_digit_after!(),
             Self::NoNumberBefore => no_number_before!(),
+            Self::NoBackslashBefore => r"(?<!\\)",
+            Self::TextToCome => r"(?:\A|(?!\z))",
             Self::Ipv6Before => ipv6_before!(),
             Self::Ipv6After => ipv6_after!(),
             #[cfg(feature = "semver")]
@@ -146,6 +157,11 @@ impl Edge {
         let mut from = 0;
         for (_, at) in checks(regex) {
             out.push_str(&regex[from..at.start]);
+            // A quantifier, which `(?x)` lets a space or a comment precede, keeps an atom to repeat.
+            let next = regex[at.end..].trim_start();
+            if next.starts_with(['*', '+', '?', '{', '#']) {
+                out.push_str("(?:)");
+            }
             from = at.end;
         }
         out.push_str(&regex[from..]);
@@ -255,6 +271,45 @@ mod tests {
     }
 
     #[test]
+    fn a_relaxed_regex_matches_what_the_regex_does() {
+        for (regex, text) in [
+            (r"^a(?:\A|(?!\z)){2}b$", "ab"),
+            (r"^a(?![0-9])*b$", "ab"),
+            (r"^(?![0-9])?ab$", "ab"),
+            (r"(?x)^a(?![0-9]) {2}b$", "ab"),
+            ("(?x)^a(?![0-9])# twice\n{2}b$", "ab"),
+        ] {
+            let relaxed = Edge::relaxed(regex);
+            let built = regex::Regex::new(&relaxed);
+            assert!(built.is_ok_and(|r| r.is_match(text)), "{regex}: {relaxed}");
+        }
+    }
+
+    #[test]
+    fn a_check_past_the_end_reads_nothing_after() {
+        for &edge in ALL {
+            for at in [usize::MAX - 1, usize::MAX] {
+                let want = edge != Edge::TextToCome;
+                assert_eq!(edge.holds(b":a", at), want, "{edge:?} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_check_looks_back_where_the_bytes_before_decide_it() {
+        for &edge in ALL {
+            let mut decides = false;
+            for before in 0..=0x7f_u8 {
+                for beside in *b"1a." {
+                    let holds = |far| edge.holds(&[far, before, b'x'], 2);
+                    decides |= holds(beside) != holds(b' ') || holds(b' ') != edge.holds(b"  x", 2);
+                }
+            }
+            assert_eq!(edge.looks_back(), decides, "{edge:?}");
+        }
+    }
+
+    #[test]
     fn the_ipv6_checks_read_both_bytes_beside() {
         let h = b"1::2::3 a.b 2001:db8::1. x";
         assert!(!Edge::Ipv6After.holds(h, 4));
@@ -272,6 +327,7 @@ mod tests {
         assert_eq!(edges.inner, []);
         let ip = Edges::of(super::super::field("IP").unwrap().regex);
         assert_eq!(ip.inner, [Edge::NoDigitBefore, Edge::NoDigitAfter]);
+        assert_eq!(Edges::of(r"a(?:\A|(?!\z))").end, [Edge::TextToCome]);
     }
 
     #[test]

@@ -15,6 +15,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use grippo::__private::{Brief, brief_message};
 use grippo::format::prometheus::{PrometheusLine, PrometheusReader as RustPrometheus};
 use grippo::format::w3c::{W3c, W3cConfig, W3cLine};
 use grippo::format::{
@@ -48,7 +49,7 @@ use crate::arguments::{
     READINGS, Row, as_kind, class, each, named, text, whole_number, wrong_type,
 };
 use crate::buffers::{give_back, take_buffers};
-use crate::errors::{classed, guarded, set_class};
+use crate::errors::{classed, guarded, set_class, value_error};
 use crate::expr::json_value;
 use crate::fields::readable;
 use crate::framing::{FrameState, framed, frames_or_error, instant, released};
@@ -863,7 +864,7 @@ fn py_valid_parser_name(name: &str) -> bool {
 /// A JSON value from a Python `Mapping`.
 fn json_object(mapping: &Bound<'_, PyAny>) -> PyResult<Value> {
     let bytes = mapping_json(mapping)?;
-    serde_json::from_slice(&bytes).map_err(|e| PyValueError::new_err(e.to_string()))
+    serde_json::from_slice(&bytes).map_err(value_error)
 }
 
 // ---------------------------------------------------------------------------
@@ -988,8 +989,8 @@ impl ParsePlan {
         guarded(|| {
             let mut config = ParseConfig::from_chain(chain).map_err(|e| chain_error(&e))?;
             if let Some(settings) = settings {
-                let map: Settings = serde_json::from_value(json_object(settings)?)
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+                let map: Settings =
+                    serde_json::from_value(json_object(settings)?).map_err(value_error)?;
                 config.settings = map;
             }
             if let Some(fallback) = fallback {
@@ -1021,7 +1022,7 @@ impl ParsePlan {
     ) -> PyResult<Self> {
         guarded(|| {
             let config: ParseConfig = serde_json::from_value(json_object(config)?)
-                .map_err(|e| PlanError::new_err(e.to_string()))?;
+                .map_err(|e| PlanError::new_err(brief_message(e)))?;
             compile(py, &config, formats)
         })
     }
@@ -1250,7 +1251,7 @@ impl FormatParser {
                 Ok(Parsed::Decoded(_)) if self.parser.decodes() => {
                     Err(PyValueError::new_err(format!(
                         "{} is a decoder: run it in a ParsePlan chain",
-                        self.parser.name()
+                        Brief(self.parser.name())
                     )))
                 }
                 Ok(_) => field_rows(py, &fields, &self.layouts).map(|(dict, _)| Some(dict)),
@@ -1298,12 +1299,12 @@ fn kv_pairs(
 ) -> PyResult<Vec<(String, String)>> {
     guarded(|| {
         let config: kv::KvConfig = match settings {
-            Some(settings) => serde_json::from_value(json_object(settings)?)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?,
+            Some(settings) => {
+                serde_json::from_value(json_object(settings)?).map_err(value_error)?
+            }
             None => kv::KvConfig::default(),
         };
-        let parser =
-            kv::Kv::from_config(&config).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let parser = kv::Kv::from_config(&config).map_err(value_error)?;
         let pairs = parser.pairs(line).map_err(|e| raised(py, &e))?;
         Ok(pairs
             .map(|(key, value)| (key, value.into_owned()))
@@ -1397,8 +1398,9 @@ impl CsvReader {
     fn new(config: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
         guarded(|| {
             let config: csv::CsvConfig = match config {
-                Some(config) => serde_json::from_value(json_object(config)?)
-                    .map_err(|e| PyValueError::new_err(e.to_string()))?,
+                Some(config) => {
+                    serde_json::from_value(json_object(config)?).map_err(value_error)?
+                }
                 None => csv::CsvConfig::default(),
             };
             let reader = csv::CsvReader::from_config(&config)

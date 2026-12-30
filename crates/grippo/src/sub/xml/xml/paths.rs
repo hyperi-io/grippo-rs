@@ -49,6 +49,7 @@ use std::str::FromStr;
 use memchr::{memchr, memchr2, memchr3, memmem};
 use thiserror::Error;
 
+use crate::sub::core::Brief;
 pub use crate::sub::core::path::Malformed;
 use crate::sub::core::space::{json_space, skip_space};
 
@@ -106,7 +107,7 @@ pub enum XmlPathError {
         reason: &'static str,
     },
     /// A prefix with no namespace bound to it.
-    #[error("the prefix {prefix:?} has no namespace bound to it")]
+    #[error("the prefix {:?} has no namespace bound to it", Brief(.prefix))]
     UnboundPrefix {
         /// The prefix.
         prefix: String,
@@ -492,7 +493,7 @@ impl Paths {
     /// it unchecked, and a name holding a quote is refused. A read
     /// then ends each tag where a reader skipping by brackets and quotes
     /// alone ends it, and a fault is [`Slot::Malformed`] for every path read
-    /// past it.
+    /// past it. A child after the last one wanted is passed over unchecked.
     #[must_use]
     pub const fn checking_names(mut self) -> Self {
         self.names_checked = true;
@@ -908,7 +909,7 @@ impl<'a> Values<'_, 'a> {
     /// closes with its own name, and the attributes of any tag it reads an
     /// attribute or a namespace from. An element it skips is read by its
     /// tags' brackets and quotes only, and by its close tag's name as well
-    /// under [`Paths::checking_names`].
+    /// under [`Paths::checking_names`], but for a child after the last one wanted.
     #[must_use]
     pub fn get(&self, i: usize) -> Option<Slot<'a>> {
         self.paths.plans.get(i).map(|plan| self.slot(plan))

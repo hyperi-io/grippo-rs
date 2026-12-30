@@ -11,10 +11,11 @@
 
 use std::borrow::Cow;
 
+use grippo::__private::Brief;
 use grippo::Hint;
 use grippo::number::NumberReading;
 use grippo::strmatch::Dialect;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::sync::PyOnceLock;
 use pyo3::sync::critical_section::with_critical_section;
 use pyo3::types::{
@@ -119,10 +120,23 @@ pub fn whole_number<'py>(py: Python<'py>, text: &[u8]) -> Option<Bound<'py, PyAn
     py.get_type::<PyInt>().call1((text,)).ok()
 }
 
+/// An `int` argument, any past an `i64` read as `i64::MAX`, which the caller's range refuses.
+pub fn whole(given: &Bound<'_, PyAny>) -> PyResult<i64> {
+    given.extract().or_else(|e: PyErr| {
+        if e.is_instance_of::<PyOverflowError>(given.py()) {
+            Ok(i64::MAX)
+        } else {
+            Err(e)
+        }
+    })
+}
+
 /// The `TypeError` for `given`, `wanted` saying what is taken: `a line is bytes or str`.
 pub fn wrong_type(given: &Bound<'_, PyAny>, wanted: &str) -> PyErr {
     match given.get_type().name() {
-        Ok(name) => PyTypeError::new_err(format!("{wanted}, not {name}")),
+        Ok(name) => {
+            PyTypeError::new_err(format!("{wanted}, not {}", Brief(name.to_string_lossy())))
+        }
         Err(e) => e,
     }
 }
@@ -169,7 +183,10 @@ pub fn named<T: Copy>(table: &[(&str, T)], setting: &str, word: &str) -> PyResul
 #[inline(never)]
 fn unknown(known: &[&str], setting: &str, word: &str) -> PyErr {
     let known = known.join(", ");
-    PyValueError::new_err(format!("{setting} is one of {known}, not {word:?}"))
+    PyValueError::new_err(format!(
+        "{setting} is one of {known}, not {:?}",
+        Brief(word)
+    ))
 }
 
 /// The word `value` has in `table`, `other` for one a later grippo adds.

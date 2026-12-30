@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         xml,
     )
     from grippo import re as re
+    from grippo import regex as regex
     from grippo import score as score
     from grippo._errors import BacktrackLimitError, GrippoError, PanicError, Refusal
     from grippo._formats import (
@@ -245,8 +246,8 @@ if getattr(sys.implementation, "_multiarch", "") == "x86_64-linux-gnu":
 if not TYPE_CHECKING:
     # Where a name that isn't a module comes from, the first that has it.
     _HOMES = ("_grippo", "_errors", "_formats", "_paths", "_regex", "_rows")
-    # Out of `__all__`, as `import *` would replace the caller's `re` or `score`.
-    _BY_NAME = ("re", "score")
+    # Out of `__all__`, as `import *` would replace the caller's `re`, `regex` or `score`.
+    _BY_NAME = ("re", "regex", "score")
 
     def __getattr__(name):
         """Import `name` the first time it is asked for, so one module costs only its own."""
@@ -272,4 +273,9 @@ if not TYPE_CHECKING:
         return value
 
     def __dir__():
-        return [*__all__, *_BY_NAME, "__version__"]
+        from importlib.util import find_spec
+
+        # `grippo.regex` imports nowhere the `regex` package isn't installed.
+        absent = "regex" if find_spec("regex") is None else None
+        named = [name for name in _BY_NAME if name != absent]
+        return [*__all__, *named, "__version__"]

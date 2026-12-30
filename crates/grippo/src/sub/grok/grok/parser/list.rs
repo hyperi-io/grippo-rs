@@ -18,7 +18,8 @@
 //! 3. The own regex of the one pattern the line may hold every literal of.
 //! 4. The combined regex's lazy DFA, from any start, or each pattern's own
 //!    regex once that DFA has spent longer building states than those searches
-//!    take.
+//!    take. A wide list never searches the combined regex itself, whose
+//!    `PikeVM` holds a slot for every state and group of the list.
 
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -100,11 +101,11 @@ pub(super) struct List {
     /// What each pattern needs may leave a line one pattern to read it for, or
     /// none, so a line is held to that first. Asked by the first line searched.
     rules_out: OnceLock<bool>,
-    /// The bytes one fill of the combined DFA's cache has to be searched over
-    /// for that DFA to beat a search for each pattern: building a byte of
-    /// states takes about as long as one more pattern's pass over a byte.
-    fill: usize,
-    /// A cache fill was searched over fewer than `fill` bytes.
+    /// Whether a search on the combined regex could take a `PikeVM` too big to hold.
+    pub(super) wide: bool,
+    /// Whether the combined DFA may turn lines down ahead of the steps.
+    sifts: bool,
+    /// A cache fill was searched over too few bytes.
     worn: AtomicBool,
     /// How often the combined DFA has turned a line down.
     turns: Score,
@@ -169,9 +170,13 @@ enum Asked {
 
 impl List {
     /// The list of the patterns parsed as `hirs`, `None` where one doesn't
-    /// parse, on a combined DFA with a `cache` of so many bytes. `native` is
-    /// their steps, when any pattern lowers.
-    pub(super) fn new(hirs: &[Option<&Hir>], cache: usize, native: Option<&Native>) -> Self {
+    /// parse. `native` is their steps, when any pattern lowers.
+    pub(super) fn new(
+        hirs: &[Option<&Hir>],
+        wide: bool,
+        sifts: bool,
+        native: Option<&Native>,
+    ) -> Self {
         let starts = native.and_then(|_| starts(hirs));
         let searched = starts.is_some() && native.is_some_and(|n| !n.at_start);
         let each: Box<[One]> = hirs.iter().map(|&hir| One::new(hir)).collect();
@@ -183,7 +188,8 @@ impl List {
             size: native
                 .and_then(|n| n.plans.iter().map(Plan::size).max())
                 .unwrap_or(0),
-            fill: cache / hirs.len().saturating_sub(1).max(1),
+            wide,
+            sifts,
             worn: AtomicBool::new(false),
             turns: Score::new(),
             caches: Pool::new(),
@@ -193,6 +199,11 @@ impl List {
     /// Whether pattern `pid` can't match `h`, by what it needs.
     pub(super) fn rejects(&self, pid: usize, h: &[u8]) -> bool {
         self.each[pid].rejects(h)
+    }
+
+    /// The patterns `h` may match, by what each needs.
+    fn may_match(&self, h: &[u8]) -> impl Iterator<Item = usize> {
+        (0..self.each.len()).filter(move |&pid| !self.rejects(pid, h))
     }
 
     /// What `line` is without a search of all of it, the winner's captures in
@@ -354,6 +365,11 @@ impl List {
     /// how long each fill of its cache lasts.
     fn find(&self, direct: &Direct, h: &[u8]) -> Place {
         let pair = direct.pair();
+        // The bytes one fill of the cache has to be searched over to beat a search for each
+        // pattern: building a byte of states takes about as long as one more pattern's pass over a
+        // byte.
+        let others = self.each.len().saturating_sub(1).max(1);
+        let fill = pair.forward().get_config().get_cache_capacity() / others;
         let mut held = self.caches.get(|| Held {
             cache: pair.create_cache(),
             fwd: Fills::default(),
@@ -362,8 +378,8 @@ impl List {
         let Held { cache, fwd, rev } = &mut *held;
         let found = pair.try_search(cache, &Input::new(h));
         let (f, r) = cache.as_parts_mut();
-        let wore = fwd.wore(h.len(), f.clear_count(), self.fill);
-        if rev.wore(h.len(), r.clear_count(), self.fill) || wore {
+        let wore = fwd.wore(h.len(), f.clear_count(), fill);
+        if rev.wore(h.len(), r.clear_count(), fill) || wore {
             self.worn.store(true, Ordering::Relaxed);
         }
         found.map_or(Place::Unasked, |found| {
@@ -382,7 +398,7 @@ impl List {
     /// Whether one pass of the combined DFA says no pattern matches `h`. It
     /// runs while enough of the lines it reads are turned down.
     pub(super) fn turns_down(&self, grok: &Grok, h: &[u8]) -> bool {
-        if self.worn() {
+        if !self.sifts || self.worn() {
             return false;
         }
         let Some(now) = self.turns.due() else {
@@ -478,8 +494,33 @@ impl Grok {
         {
             return found;
         }
+        if list.wide
+            && let Ok(found) = self.apart(list, h, list.may_match(h))
+        {
+            return found;
+        }
         let m = self.regex.engine(h.len()).search(&Input::new(h));
         m.map(|m| (m.pattern().as_usize(), m.start()))
+    }
+
+    /// The first pattern of a wide list that matches from the start of `h`, and that start.
+    pub(super) fn first_at_start(
+        &self,
+        list: &List,
+        h: &[u8],
+    ) -> Result<Option<(usize, usize)>, ParseError> {
+        if let Some(direct) = self.direct()
+            && let Ok(found) = direct.at_start(h)
+        {
+            return Ok(found.map(|pid| (pid, 0)));
+        }
+        let anchored = Input::new(h).anchored(Anchored::Yes);
+        for pid in list.may_match(h) {
+            if self.own_regex(pid)?.search_half(&anchored).is_some() {
+                return Ok(Some((pid, 0)));
+            }
+        }
+        Ok(None)
     }
 
     /// Count a line no pattern of the list matches.

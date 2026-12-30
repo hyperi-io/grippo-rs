@@ -101,7 +101,7 @@ Every grind round does the same few jobs, so each one is a script. They run wher
 | `instr_extend` | What a [field](grok-reference.md#your-own-fields) or a [CEL function](cel-fallback.md#your-own-functions) of your own costs, each beside grippo's own part doing the same job. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_extend --instructions --features grok,expr-cel` |
 | `instr_int` | What `int(v) > 5` costs over 64 records at each of 11 lengths of `v` from 1 to 18 digits, with a string compare on 4-digit records as the floor. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_int --instructions --features expr` |
 | `instr_line_end_d` | What three `$` patterns cost on 27 test strings, read as Java and as PCRE, each beside its fancy-regex spellings. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_line_end_d --instructions --features backtracking` |
-| `instr_other_text` | What a call costs on text its pattern or format isn't written for: a lookahead and a backreference on a novel's chapters, a grok list on JSON, JSON read as `.properties` and as an S3 log line, and CSV read as `key=value` pairs. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_other_text --instructions --features backtracking,grok,format-cloud,format-ini,format-kv` |
+| `instr_other_text` | What a call costs on text its pattern or format isn't written for: a lookahead and a backreference on a novel's chapters, a grok list on JSON, JSON read as `.properties` and as an S3 log line, and CSV read as `key=value` pairs. `s3-line` is an S3 log line read as one. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_other_text --instructions --features backtracking,grok,format-cloud,format-ini,format-kv` |
 | `instr_pairs` | What reading a line's `key=value` pairs costs for syslog structured data, query strings and a FortiGate line, each beside the loop a developer writes. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_pairs --instructions --features format-kv,format-query,format-syslog,grok` |
 | `instr_strmatch_set` | What a `StrMatcherSet` of words and regexes costs a web access log line at 2 to 1,004 patterns, beside one joined regex, `RegexSet` and a regex a pattern. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_strmatch_set --instructions --features strmatch` |
 | `instr_tokio` | What W3's parse and scrub steps cost bare and through `grippo::tokio::sized`, where a sized arm should stay within 2% of its bare arm. | `hyperi-ai remote run --bench -- scripts/bench_optimised.py instr_tokio --instructions --features tokio,scrub,format-syslog` |
@@ -1737,7 +1737,7 @@ The `wide` and `held-store` counts are on [the release page](success-table.md#wh
 
 ## Checking a record whole
 
-A read of a raw JSON record stops at the value it finds. `Json::is_valid` checks the whole record, which a CEL filter runs under `Options::whole_record` and a layer cache runs from `LayerCache::checked`. `instr_open` puts the check beside the read: `json-wide` is the one record of 100 fields or more, `json-mid` the 16 widest of 12 to 18 fields, nested ones included, and `xml` the W4 Sysmon events, read at one value and walked whole. `xml-paths` reads two values of each through `xml::Paths` under the event's namespace.
+A read of a raw JSON record stops at the value it finds. `Json::is_valid` checks the whole record, which a CEL filter runs under `Options::whole_record` and a layer cache runs from `LayerCache::checked`. `instr_open` puts the check beside the read: `json-wide` is the one record of 100 fields or more, `json-mid` the 16 widest of 12 to 18 fields, nested ones included, and `xml` the W4 Sysmon events, read at one value and walked whole. `xml-paths` reads two values of each through `xml::Paths` under the event's namespace, and `xml-paths-strict`, which came after the run below, does with `checking_names` on.
 
 Instructions a record on the bench host (26 Dec 2026):
 
@@ -2069,7 +2069,7 @@ The arms that need what the foundation work adds aren't here: the same calls thr
 
 ## Timestamps against the crates
 
-A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `speedate` or `httpdate`. `crates/grippo/benches/time_vs_crates.rs` times grippo's readers against them on 47 sets of stamps. `crates/grippo/examples/instr_time.rs` counts the instructions. Both columns are from one run on the bench host (26 Dec 2026). The build is the default release build (fat LTO, one codegen unit and `-C target-cpu=x86-64-v3` with PCLMULQDQ from `.cargo/config.toml`), the tuned build of the sections above.
+A developer without grippo reads a timestamp with `jiff`, `chrono`, `time`, `speedate` or `httpdate`. `crates/grippo/benches/time_vs_crates.rs` times grippo's readers against them on the sets of stamps listed below. `java_offset` has no crate beside it: it times the Java reader on a pattern no kernel reads, and came after the run below. `crates/grippo/examples/instr_time.rs` counts the instructions. Both columns are from one run on the bench host (26 Dec 2026). The build is the default release build (fat LTO, one codegen unit and `-C target-cpu=x86-64-v3` with PCLMULQDQ from `.cargo/config.toml`), the tuned build of the sections above.
 
 Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0.10.4, time 0.3.55, speedate 0.19.0 and httpdate 1.0.4. Every arm of a set reads one shared slice of stamps in order, a call each. Before anything is timed each arm is held to jiff's instant on every stamp. An arm that reads one differently stops the run. The check is to the nanosecond, with these held to the microsecond: `speedate` on text because it truncates longer fractions, every arm that reads a float, and the crates on `epoch_s_frac`.
 
@@ -2085,7 +2085,7 @@ Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0
 - Each instruction count runs in its own process, which builds only its own set's stamps so an arm that allocates counts the same whatever other sets exist.
 
 <details>
-<summary>The 47 sets and how grippo reads each</summary>
+<summary>The sets and how grippo reads each</summary>
 
 | Set | Stamps | grippo reader |
 | --- | --- | --- |
@@ -2100,6 +2100,7 @@ Crate versions are from the lockfile: jiff 1.1.1, chrono 0.4.46 with chrono-tz 0
 | epoch_ms | 24 | TimeFormat::Epoch(EpochUnit::Millis) |
 | splunk_n | 24 | strptime PercentN dialect, `%Y-%m-%dT%H:%M:%S.%3NZ` |
 | java_z | 15 | Java pattern `yyyy-MM-dd HH:mm:ss z` |
+| java_offset | 24 | Java pattern `yyyy-MM-dd'T'HH:mm:ss[.SSSSSSSSS]XXX` |
 | zone_rotating | 24 | Java pattern, a TimeDefaults.zone built for each record from TimeZone::get or TimeZone::fixed |
 | zone_ignored | 24 | Iso(IsoProfile::GROK), a TimeDefaults.zone built for each record that the offset in the text overrides |
 | any_after_3 | 24 | parse_any over four Java patterns, the fourth reads the text |

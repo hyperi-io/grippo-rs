@@ -41,18 +41,12 @@ pub fn eq_mask(block: &[u8; BLOCK], byte: u8) -> u64 {
 
 /// For each `i`, the bytes of `block` that equal `wanted[i]` once OR'd with
 /// `fold[i]`, one bit each.
-#[allow(
-    unsafe_code,
-    reason = "a #[target_feature] function is called only where its feature is compiled in"
-)]
 #[inline]
 #[must_use]
 pub fn masks<const N: usize>(block: &[u8; BLOCK], wanted: [u8; N], fold: [u8; N]) -> [u64; N] {
     cfg_select! {
         all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
-            // SAFETY: this arm builds only with `target_feature = "neon"`, so
-            // every CPU this binary runs on has NEON.
-            unsafe { neon(block, wanted, fold) }
+            trust_me!("this arm builds only with NEON", neon(block, wanted, fold))
         }
         _ => {
             let halves = block.as_chunks::<32>().0.iter().zip([0_u32, 32]);

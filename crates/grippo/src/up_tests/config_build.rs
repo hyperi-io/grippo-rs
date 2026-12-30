@@ -713,6 +713,39 @@ fn a_parser_auto_cant_detect_never_replaces_one_it_does() {
     }
 }
 
+/// A parser named `one` the first time it is asked and `two` after.
+struct Renamed(AtomicUsize, Idle);
+
+impl Parser for Renamed {
+    fn name(&self) -> &str {
+        let asked = self.0.fetch_add(1, Ordering::Relaxed);
+        if asked == 0 { "one" } else { "two" }
+    }
+    fn tier(&self) -> Tier {
+        self.1.tier()
+    }
+    fn signature(&self) -> &Signature {
+        self.1.signature()
+    }
+    fn parse<'a>(&self, h: &'a [u8], out: &mut dyn FieldSink<'a>) -> Result<Parsed, ParseError> {
+        self.1.parse(h, out)
+    }
+}
+
+#[test]
+fn a_parser_is_held_under_the_one_name_that_was_checked() {
+    let mut parsers = crate::parse::Parsers::new();
+    let mut formats = Formats::empty();
+    let renamed = || Arc::new(Renamed(AtomicUsize::new(0), idle("one")));
+    parsers.register(renamed()).unwrap();
+    formats.register(renamed()).unwrap();
+    assert_eq!(formats.formats(), ["one"]);
+    for held in [&parsers as &dyn Resolve, &formats] {
+        assert!(held.resolve("one", None).is_ok());
+        assert_eq!(held.candidates().len(), 1);
+    }
+}
+
 /// Settings that build a candidate `auto` detects into one it can't fail the
 /// compile, as registering that parser would.
 #[test]

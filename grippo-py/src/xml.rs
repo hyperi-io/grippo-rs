@@ -27,7 +27,7 @@ use pyo3::{
 };
 
 use crate::arguments::{items_of, not_one_str, wrong_type};
-use crate::errors::{guarded, set_class};
+use crate::errors::{guarded, set_class, value_error};
 use crate::expr::json_bytes;
 use crate::fields::readable;
 use crate::gil::{Serial, detached_over};
@@ -104,8 +104,7 @@ impl XmlConfig {
             ));
         }
         let json = mapping_json(config)?;
-        let built: RustConfig =
-            serde_json::from_slice(&json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let built: RustConfig = serde_json::from_slice(&json).map_err(value_error)?;
         built
             .check()
             .map_err(|e| PyValueError::new_err(e.to_string()))?;

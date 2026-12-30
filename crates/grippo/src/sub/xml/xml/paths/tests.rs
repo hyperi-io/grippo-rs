@@ -600,6 +600,8 @@ fn names_are_checked_when_asked() {
         (br"<r><x><y>1</z></x><a>2</a></r>", text("2"), text("2")),
         (br"<r><x>1</x><a>2</a></r>", text("2"), text("2")),
         (br#"<r><x v="'"/><a>2</a></r>"#, text("2"), text("2")),
+        // No path wants a child of `a`, so its children are passed over unchecked.
+        (br"<r><a><c></d></a></r>", ELEMENT, ELEMENT),
     ] {
         let path = || XmlPath::parse("r.a").unwrap();
         let plain = Paths::new([path()]);

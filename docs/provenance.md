@@ -42,7 +42,7 @@ The crate scaffold and the [tier](strmatch.md#tiers) enum are written new. This 
 
 Credits behind those rows:
 
-- Each stock grok pattern file says in its first line that it derives from the upstream grok pattern library (Apache-2.0), with corrections. `crates/grippo/LICENSES` holds the upstream licence and NOTICE.
+- Each stock grok pattern file says in its first line that it derives from the upstream grok pattern library (Apache-2.0), with corrections. `crates/grippo/LICENSES` holds the upstream licence and NOTICE. `grippo::grok_crate` copies the grok crate's default patterns, and one test file that crate's tests (Apache-2.0, licence beside the others).
 - Grok field parsers take their definitions from the upstream grok library (see `crates/grippo/LICENSES`) and the internal engine's corrected set.
 - KLOG, GLOG, NGINX_ERROR, INGRESS_NGINX, VPC_FLOW_V2 and ALB_ACCESS_LOG (`crates/grippo/src/sub/grok/grok/patterns/formats`) come from each format's documentation. That means the klog and glog header comments, nginx's `ngx_log.c` line prefix, ingress-nginx's default `upstreaminfo` log_format and the cloud provider's flow log and load balancer access log field tables.
 - Cisco's ESM guide (<https://www.cisco.com/c/en/us/td/docs/ios/netmgmt/configuration/guide/12_2sr/nm_12_2sr_book/nm_esm_syslog.html>) and IOS XR logging guide (<https://www.cisco.com/c/en/us/td/docs/routers/xr12000/software/xr12k_r4-3/system_monitoring/configuration/guide/b_sysmon_cg43xxr12k/b_sysmon_cg43xr12k_chapter_0101.pdf>) supply the Cisco header lines the syslog tests quote.

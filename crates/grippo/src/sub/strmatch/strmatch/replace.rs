@@ -486,18 +486,19 @@ fn python_named(
         let number = number.unwrap_or(usize::MAX);
         return numbered(number, at, width, groups, out);
     }
-    let name = String::from_utf8_lossy(name);
-    let valid = name.chars().all(|c| c.is_alphanumeric() || c == '_')
-        && !name.starts_with(|c: char| c.is_ascii_digit());
-    if !valid {
+    let valid = |name: &&str| {
+        name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let Some(name) = std::str::from_utf8(name).ok().filter(valid) else {
         return Err(ReplaceError::BadReference { offset: at });
-    }
-    if let Some(index) = (groups.index_of)(&name) {
+    };
+    if let Some(index) = (groups.index_of)(name) {
         out.push(Part::Group(index));
         return Ok(width);
     }
     Err(ReplaceError::UnknownName {
-        name: name.into_owned(),
+        name: name.to_owned(),
         offset: at,
     })
 }

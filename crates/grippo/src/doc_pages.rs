@@ -99,6 +99,10 @@ mod record_page {}
 #[doc = include_str!("../../../docs/record-layers.md")]
 mod record_layers_page {}
 
+#[cfg(all(doctest, feature = "grok"))]
+#[doc = include_str!("../../../docs/grok-crate.md")]
+mod grok_crate_page {}
+
 #[cfg(all(doctest, feature = "regex"))]
 #[doc = include_str!("../../../docs/regex.md")]
 mod regex_page {}

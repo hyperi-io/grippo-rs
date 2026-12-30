@@ -38,6 +38,7 @@
 use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
 use thiserror::Error;
 
+use crate::sub::core::Brief;
 use crate::sub::grok::grok::{Grok, GrokBuildError, Library};
 use crate::sub::grok::parse::Hint;
 
@@ -292,11 +293,11 @@ enum Join {
 #[non_exhaustive]
 pub enum ComposeError {
     /// [`field`] named no field scanner.
-    #[error("no field scanner is named {0:?}")]
+    #[error("no field scanner is named {:?}", Brief(.0))]
     UnknownField(String),
     /// A field name that's empty, or holds `:`, `{`, `}`, `=`, `%` or a
     /// control character, which grok can't write.
-    #[error("{0:?} can't be a field name")]
+    #[error("{:?} can't be a field name", Brief(.0))]
     Name(String),
     /// Parts that can't make a parser, and why.
     #[error("{0}")]

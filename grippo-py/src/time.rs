@@ -11,6 +11,7 @@
 
 use std::borrow::Cow;
 
+use grippo::__private::Brief;
 use grippo::Value;
 use grippo::number::Number;
 use grippo::time::{
@@ -123,7 +124,8 @@ impl TimeFormat {
             "strict" => IsoProfile::STRICT,
             other => {
                 return Err(PyValueError::new_err(format!(
-                    "profile is one of grok, java_strict, strict, not {other:?}"
+                    "profile is one of grok, java_strict, strict, not {:?}",
+                    Brief(other)
                 )));
             }
         };
@@ -278,7 +280,8 @@ struct RenderFormat {
 fn fraction_of(text: &str) -> PyResult<Fraction> {
     let bad = || {
         PyValueError::new_err(format!(
-            "fraction is digits:N, trimmed:N or groups:N with N from 0 to 9, not {text:?}"
+            "fraction is digits:N, trimmed:N or groups:N with N from 0 to 9, not {:?}",
+            Brief(text)
         ))
     };
     let (rule, count) = text.split_once(':').ok_or_else(bad)?;

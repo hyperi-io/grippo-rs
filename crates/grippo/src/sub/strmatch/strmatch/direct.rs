@@ -23,7 +23,7 @@
 
 use super::dense::{self, Deferred};
 use crate::sub::kernel::kernel::pool::Pool;
-use regex_automata::nfa::thompson::{self, WhichCaptures};
+use regex_automata::nfa::thompson::{self, State, WhichCaptures};
 use regex_automata::util::look::LookMatcher;
 use regex_automata::util::prefilter::Prefilter;
 use regex_automata::util::syntax;
@@ -32,6 +32,13 @@ use regex_syntax::hir::literal::{ExtractKind, Extractor, Seq};
 use regex_syntax::hir::{Hir, HirKind, Look, Properties};
 use std::borrow::Borrow;
 use std::sync::Arc;
+
+/// The most slots a `PikeVM` may hold for a list's combined regex, 16 bytes each: past it the
+/// regex is searched on its pair alone.
+const MOST_SLOTS: usize = 2 << 20;
+
+/// How many of the smallest cache each half of a wide pair builds with it may fill.
+const ROOM: usize = 2;
 
 /// A regex's lazy DFA pair, with a cache a pool slot.
 #[derive(Debug)]
@@ -45,6 +52,12 @@ pub struct Direct {
     span: usize,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Every list built on this thread is wide.
+    pub(crate) static WIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The patterns and settings a `meta::Regex` was built from, to build its
 /// lazy DFA pair from.
 #[derive(Debug, Clone)]
@@ -52,6 +65,15 @@ pub struct DirectPlan {
     regexes: Box<[Box<str>]>,
     syntax: syntax::Config,
     config: meta::Config,
+    wide: bool,
+}
+
+/// The most slots a `PikeVM` on `regex` may hold, with all of its heap but the group names read as
+/// NFA states.
+fn most_slots(regex: &meta::Regex) -> usize {
+    let groups = regex.group_info();
+    let states = regex.memory_usage().saturating_sub(groups.memory_usage()) / size_of::<State>();
+    states.saturating_mul(groups.slot_len())
 }
 
 impl Direct {
@@ -60,7 +82,8 @@ impl Direct {
     /// its pair. No plan where meta's own search is the better call: meta is
     /// accelerated, matches other than leftmost-first, or runs with captures
     /// off, where its search finds nothing, and none on the NFA floor, which
-    /// has no lazy DFA to read the strategy from.
+    /// has no lazy DFA to read the strategy from. A [wide](DirectPlan::is_wide)
+    /// regex has a plan whatever its floor and prefilter.
     ///
     /// # Errors
     ///
@@ -132,8 +155,11 @@ impl Direct {
             },
             Deferred::new,
         )?;
-        let plan = (floor == dense::Floor::Lazy
-            && !regex.lazy().is_accelerated()
+        let wide = regexes.len() > 1 && most_slots(regex.lazy()) > MOST_SLOTS;
+        #[cfg(test)]
+        let wide = wide || regexes.len() > 1 && WIDE.get();
+        let better = floor == dense::Floor::Lazy && !regex.lazy().is_accelerated();
+        let plan = ((better || wide)
             && config.get_match_kind() == MatchKind::LeftmostFirst
             && !matches!(config.get_which_captures(), WhichCaptures::None)
             && config.get_hybrid())
@@ -141,6 +167,7 @@ impl Direct {
             regexes: regexes.iter().map(|&r| r.into()).collect(),
             syntax,
             config,
+            wide,
         });
         Ok((regex, plan))
     }
@@ -199,6 +226,19 @@ impl Direct {
         Ok(self.pair.forward().try_search_fwd(fwd, &input)?.is_some())
     }
 
+    /// The first listed pattern that matches from the start of `h`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::find`].
+    pub(crate) fn at_start(&self, h: &[u8]) -> Result<Option<usize>, MatchError> {
+        let mut cache = self.pool.get(|| self.pair.create_cache());
+        let (fwd, _) = cache.as_parts_mut();
+        let input = Input::new(h).anchored(Anchored::Yes);
+        let end = self.pair.forward().try_search_fwd(fwd, &input)?;
+        Ok(end.map(|end| end.pattern().as_usize()))
+    }
+
     /// Empties the cache this thread's next search takes.
     pub(super) fn clear(&self) {
         let mut cache = self.pool.get(|| self.pair.create_cache());
@@ -212,17 +252,23 @@ impl Direct {
 }
 
 impl DirectPlan {
+    /// Whether a `PikeVM` on the regex would hold more slots than a search may take.
+    pub(crate) const fn is_wide(&self) -> bool {
+        self.wide
+    }
+
     /// The pair, built from the regex's own patterns and settings. `None`
     /// where meta may search literals alone or build a dense DFA, or a build
     /// step fails.
     #[must_use]
     pub fn build(&self) -> Option<Direct> {
         let hirs = syntax::parse_many_with(&self.regexes, &self.syntax).ok()?;
-        Self::build_parsed(&hirs, &self.config)
+        Self::build_parsed(&hirs, &self.config, if self.wide { ROOM } else { 0 })
     }
 
-    /// [`Self::build`] for `hirs` with `config`.
-    pub(super) fn build_parsed(hirs: &[Hir], config: &meta::Config) -> Option<Direct> {
+    /// [`Self::build`] for `hirs` with `config`, each half's cache raised to
+    /// `room` of the smallest it builds with.
+    pub(super) fn build_parsed(hirs: &[Hir], config: &meta::Config, room: usize) -> Option<Direct> {
         // As regex-automata 0.4.19 src/meta/strategy.rs picks meta's prefilter.
         let anchored = hirs
             .iter()
@@ -279,16 +325,22 @@ impl DirectPlan {
             .skip_cache_capacity_check(false)
             .minimum_cache_clear_count(Some(3))
             .minimum_bytes_per_state(Some(10));
+        let sized = |dfa: hybrid::dfa::Config, nfa: &thompson::NFA| {
+            let least = dfa.get_minimum_cache_capacity(nfa).ok()?;
+            let most = dfa.get_cache_capacity().max(room * least);
+            Some(dfa.cache_capacity(most))
+        };
         let fwd = hybrid::dfa::Builder::new()
-            .configure(dfa.clone())
+            .configure(sized(dfa.clone(), &forward)?)
             .build_from_nfa(forward)
             .ok()?;
         let rev = hybrid::dfa::Builder::new()
-            .configure(
+            .configure(sized(
                 dfa.match_kind(MatchKind::All)
                     .prefilter(None)
                     .specialize_start_states(false),
-            )
+                &reverse,
+            )?)
             .build_from_nfa(reverse)
             .ok()?;
         let props = Properties::union(hirs.iter().map(Hir::properties));

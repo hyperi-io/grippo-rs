@@ -66,15 +66,14 @@ pub fn escape<const NAMED_ESCAPES: bool>(out: &mut Vec<u8>, s: &[u8]) -> bool {
 }
 
 /// Appends `s` to `out` as a JSON string, quotes included.
-#[allow(
-    unsafe_code,
-    reason = "an escape swaps an ASCII byte of valid text for ASCII, so `out` stays UTF-8"
-)]
 #[inline]
 pub fn quote_str(out: &mut String, s: &str) {
-    // SAFETY: `s` is UTF-8 and each escape replaces one ASCII byte of it with ASCII, so what is
-    // appended is UTF-8 whole, and nothing can read `out` before this call returns.
-    quote::<true>(unsafe { out.as_mut_vec() }, s.as_bytes());
+    // Nothing can read `out` before this call returns.
+    let bytes = trust_me!(
+        "an escape swaps one ASCII byte of `s` for ASCII, so what is appended is UTF-8 whole",
+        out.as_mut_vec()
+    );
+    quote::<true>(bytes, s.as_bytes());
 }
 
 /// Appends `s` to `out` as a JSON string, quotes included. `false` where `s` isn't UTF-8, with
@@ -105,15 +104,13 @@ pub fn quote_key(out: &mut String, comma: bool, s: &[u8]) -> bool {
 
 /// Runs `put`, which appends `s` with ASCII around and inside it and tells whether `s` held a byte
 /// past ASCII. `false` where `s` isn't UTF-8, with `out` as it was.
-#[allow(
-    unsafe_code,
-    reason = "a string with no byte past ASCII is UTF-8 whole, and any other is checked"
-)]
 #[inline]
 fn utf8_or_cut(out: &mut String, s: &[u8], put: impl FnOnce(&mut Vec<u8>) -> bool) -> bool {
-    // SAFETY: `s` with ASCII escapes is UTF-8 when `s` is, and `cut` takes the bytes off again on
-    // any other outcome, an unwind out of `put` included.
-    let bytes = unsafe { out.as_mut_vec() };
+    // `cut` takes the bytes off on an unwind out of `put` too.
+    let bytes = trust_me!(
+        "`s` with ASCII escapes is UTF-8 when `s` is, and `cut` takes any other bytes off again",
+        out.as_mut_vec()
+    );
     let len = bytes.len();
     let mut cut = DropGuard::new(bytes, |bytes| bytes.truncate(len));
     let utf8 = !put(&mut cut) || std::str::from_utf8(s).is_ok();
@@ -202,20 +199,22 @@ mod x86 {
     #[inline]
     unsafe fn put_escape<const NAMED_ESCAPES: bool>(dst: *mut u8, byte: u8) -> usize {
         let letter = table::<NAMED_ESCAPES>()[usize::from(byte)];
-        // SAFETY: the caller gives 6 bytes at `dst` and this writes at most 6.
-        unsafe {
-            *dst = b'\\';
-            *dst.add(1) = letter;
-            if letter != b'u' {
-                return 2;
+        trust_me!(
+            "the caller gives 6 bytes at `dst` and this writes at most 6",
+            {
+                *dst = b'\\';
+                *dst.add(1) = letter;
+                if letter != b'u' {
+                    return 2;
+                }
+                *dst.add(2) = b'0';
+                *dst.add(3) = b'0';
+                let [hi, lo] = hex::lower(byte);
+                *dst.add(4) = hi;
+                *dst.add(5) = lo;
+                6
             }
-            *dst.add(2) = b'0';
-            *dst.add(3) = b'0';
-            let [hi, lo] = hex::lower(byte);
-            *dst.add(4) = hi;
-            *dst.add(5) = lo;
-        }
-        6
+        )
     }
 
     /// Copies `s` to `dst` from its start to the first byte that needs an escape, or to its end,
@@ -234,87 +233,85 @@ mod x86 {
     unsafe fn first(s: &[u8], dst: *mut u8) -> (usize, bool) {
         let n = s.len();
         let src = s.as_ptr();
-        // SAFETY: every load reads inside `s`, and every store lands in the `n` bytes at `dst`.
         // Counted by `instr_json_write`'s `write` arms.
-        unsafe {
-            if n >= 16 {
-                let mut seen = _mm_setzero_si128();
-                let mut i = 0;
-                while i + 16 <= n {
-                    let v = _mm_loadu_si128(src.add(i).cast());
-                    _mm_storeu_si128(dst.add(i).cast(), v);
-                    seen = _mm_or_si128(seen, v);
-                    let mask = stops(v);
-                    if mask != 0 {
-                        return (i + mask.trailing_zeros() as usize, high(seen));
+        trust_me!(
+            "each load is inside `s`, and each store in the `n` bytes at `dst`",
+            {
+                if n >= 16 {
+                    let mut seen = _mm_setzero_si128();
+                    let mut i = 0;
+                    while i + 16 <= n {
+                        let v = _mm_loadu_si128(src.add(i).cast());
+                        _mm_storeu_si128(dst.add(i).cast(), v);
+                        seen = _mm_or_si128(seen, v);
+                        let mask = stops(v);
+                        if mask != 0 {
+                            return (i + mask.trailing_zeros() as usize, high(seen));
+                        }
+                        i += 16;
                     }
-                    i += 16;
-                }
-                if i < n {
-                    // The last 16 bytes again, which holds the tail and some bytes already seen.
-                    let v = _mm_loadu_si128(src.add(n - 16).cast());
-                    _mm_storeu_si128(dst.add(n - 16).cast(), v);
-                    seen = _mm_or_si128(seen, v);
-                    let mask = stops(v);
-                    if mask != 0 {
-                        return (n - 16 + mask.trailing_zeros() as usize, high(seen));
+                    if i < n {
+                        // The last 16 bytes again, which holds the tail and some bytes already seen.
+                        let v = _mm_loadu_si128(src.add(n - 16).cast());
+                        _mm_storeu_si128(dst.add(n - 16).cast(), v);
+                        seen = _mm_or_si128(seen, v);
+                        let mask = stops(v);
+                        if mask != 0 {
+                            return (n - 16 + mask.trailing_zeros() as usize, high(seen));
+                        }
                     }
+                    return (n, high(seen));
                 }
-                return (n, high(seen));
-            }
-            if n >= 8 {
-                let lo = src.cast::<u64>().read_unaligned();
-                let hi = src.add(n - 8).cast::<u64>().read_unaligned();
-                dst.cast::<u64>().write_unaligned(lo);
-                dst.add(n - 8).cast::<u64>().write_unaligned(hi);
-                let v = _mm_set_epi64x(hi.cast_signed(), lo.cast_signed());
-                let mask = stops(v);
-                let at = match mask.trailing_zeros() as usize {
-                    // No bit set.
-                    32 => n,
-                    // A bit of `lo`, the first 8 bytes.
-                    k @ ..8 => k,
-                    // A bit of `hi`, the last 8 bytes.
-                    k => n + k - 16,
+                if n >= 8 {
+                    let lo = src.cast::<u64>().read_unaligned();
+                    let hi = src.add(n - 8).cast::<u64>().read_unaligned();
+                    dst.cast::<u64>().write_unaligned(lo);
+                    dst.add(n - 8).cast::<u64>().write_unaligned(hi);
+                    let v = _mm_set_epi64x(hi.cast_signed(), lo.cast_signed());
+                    let mask = stops(v);
+                    let at = match mask.trailing_zeros() as usize {
+                        // No bit set.
+                        32 => n,
+                        // A bit of `lo`, the first 8 bytes.
+                        k @ ..8 => k,
+                        // A bit of `hi`, the last 8 bytes.
+                        k => n + k - 16,
+                    };
+                    return (at, high(v));
+                }
+                // Under 8 bytes, one vector and how many of its lanes are filled. Of 1 to 3 bytes the
+                // first lane that stops is its byte's place in `s`.
+                let (word, lanes) = if n >= 4 {
+                    let lo = src.cast::<u32>().read_unaligned();
+                    let hi = src.add(n - 4).cast::<u32>().read_unaligned();
+                    dst.cast::<u32>().write_unaligned(lo);
+                    dst.add(n - 4).cast::<u32>().write_unaligned(hi);
+                    (u64::from(hi) << 32 | u64::from(lo), 8)
+                } else if n > 0 {
+                    let mut word = 0;
+                    for (lane, place) in [0, n / 2, n - 1].into_iter().enumerate() {
+                        let byte = *src.add(place);
+                        *dst.add(place) = byte;
+                        word |= u64::from(byte) << (8 * lane);
+                    }
+                    (word, 3)
+                } else {
+                    return (0, false);
                 };
-                return (at, high(v));
+                let v = _mm_cvtsi64_si128(word.cast_signed());
+                let mask = stops(v) & ((1 << lanes) - 1);
+                let at = match mask.trailing_zeros() as usize {
+                    32 => n,
+                    k @ ..4 => k,
+                    k => n + k - 8,
+                };
+                (at, high(v))
             }
-            // Under 8 bytes, one vector and how many of its lanes are filled. Of 1 to 3 bytes the
-            // first lane that stops is its byte's place in `s`.
-            let (word, lanes) = if n >= 4 {
-                let lo = src.cast::<u32>().read_unaligned();
-                let hi = src.add(n - 4).cast::<u32>().read_unaligned();
-                dst.cast::<u32>().write_unaligned(lo);
-                dst.add(n - 4).cast::<u32>().write_unaligned(hi);
-                (u64::from(hi) << 32 | u64::from(lo), 8)
-            } else if n > 0 {
-                let mut word = 0;
-                for (lane, place) in [0, n / 2, n - 1].into_iter().enumerate() {
-                    let byte = *src.add(place);
-                    *dst.add(place) = byte;
-                    word |= u64::from(byte) << (8 * lane);
-                }
-                (word, 3)
-            } else {
-                return (0, false);
-            };
-            let v = _mm_cvtsi64_si128(word.cast_signed());
-            let mask = stops(v) & ((1 << lanes) - 1);
-            let at = match mask.trailing_zeros() as usize {
-                32 => n,
-                k @ ..4 => k,
-                k => n + k - 8,
-            };
-            (at, high(v))
-        }
+        )
     }
 
     /// Appends `bytes`, which starts at a byte that needs an escape, as the rest of a string, and
     /// tells whether it held a byte past ASCII.
-    #[allow(
-        unsafe_code,
-        reason = "stores through a pointer into room reserved for the worst case"
-    )]
     #[cold]
     #[inline(never)]
     #[target_feature(enable = "sse2")]
@@ -331,76 +328,77 @@ mod x86 {
         let src = bytes.as_ptr();
         let mut seen = _mm_setzero_si128();
         let mut byte_seen = 0_u8;
-        // SAFETY: `start` has `6 * total + 17` bytes of room. A load reads 16 bytes inside `bytes`.
-        // The output is at most 6 bytes on for each byte read, so a store of 16 at `put_at` ends
-        // before `6 * total + 17`, and an escape for a byte not yet read ends before `6 * total`.
-        let written = unsafe {
-            let start = out.as_mut_ptr().add(len);
-            let mut put_at = 0;
-            let mut at = 0;
-            'escape: loop {
-                put_at += put_escape::<NAMED_ESCAPES>(start.add(put_at), *src.add(at));
-                at += 1;
-                loop {
-                    if at + 16 <= total {
-                        let vector = _mm_loadu_si128(src.add(at).cast());
-                        _mm_storeu_si128(start.add(put_at).cast(), vector);
-                        seen = _mm_or_si128(seen, vector);
-                        let mask = stops(vector);
-                        if mask == 0 {
-                            at += 16;
-                            put_at += 16;
-                            continue;
-                        }
-                        let skip = mask.trailing_zeros() as usize;
-                        at += skip;
-                        put_at += skip;
-                        continue 'escape;
-                    }
-                    while at < total {
-                        let byte = *src.add(at);
-                        if letters[usize::from(byte)] != 0 {
+        // A load reads 16 bytes inside `bytes`. The output is at most 6 bytes on for each byte
+        // read, so a store of 16 at `put_at` ends before `6 * total + 17`, and an escape for a byte
+        // not yet read ends before `6 * total`.
+        let written = trust_me!(
+            "`start` has `6 * total + 17` bytes of room",
+            out.capacity() - len >= 6 * total + 17,
+            {
+                let start = out.as_mut_ptr().add(len);
+                let mut put_at = 0;
+                let mut at = 0;
+                'escape: loop {
+                    put_at += put_escape::<NAMED_ESCAPES>(start.add(put_at), *src.add(at));
+                    at += 1;
+                    loop {
+                        if at + 16 <= total {
+                            let vector = _mm_loadu_si128(src.add(at).cast());
+                            _mm_storeu_si128(start.add(put_at).cast(), vector);
+                            seen = _mm_or_si128(seen, vector);
+                            let mask = stops(vector);
+                            if mask == 0 {
+                                at += 16;
+                                put_at += 16;
+                                continue;
+                            }
+                            let skip = mask.trailing_zeros() as usize;
+                            at += skip;
+                            put_at += skip;
                             continue 'escape;
                         }
-                        byte_seen |= byte;
-                        *start.add(put_at) = byte;
-                        put_at += 1;
-                        at += 1;
+                        while at < total {
+                            let byte = *src.add(at);
+                            if letters[usize::from(byte)] != 0 {
+                                continue 'escape;
+                            }
+                            byte_seen |= byte;
+                            *start.add(put_at) = byte;
+                            put_at += 1;
+                            at += 1;
+                        }
+                        break 'escape;
                     }
-                    break 'escape;
                 }
+                if QUOTED {
+                    *start.add(put_at) = b'"';
+                    put_at += 1;
+                }
+                put_at
             }
-            if QUOTED {
-                *start.add(put_at) = b'"';
-                put_at += 1;
-            }
-            put_at
-        };
-        // SAFETY: the `written` bytes after `len` were just stored.
-        unsafe { out.set_len(len + written) };
+        );
+        trust_me!(
+            "the `written` bytes after `len` were just stored",
+            len + written <= out.capacity(),
+            out.set_len(len + written)
+        );
         high(seen) || byte_seen >= 0x80
     }
 
     /// Appends `s` to `out` as a JSON string, and tells whether it held a byte past ASCII. A `KEY`
     /// has a `:` after it, and a `,` before it where `comma` asks for one.
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only where its feature is compiled in"
-    )]
     #[inline]
     pub(super) fn put<const NAMED_ESCAPES: bool, const QUOTED: bool, const KEY: bool>(
         out: &mut Vec<u8>,
         comma: bool,
         s: &[u8],
     ) -> bool {
-        // SAFETY: SSE2 is part of x86-64, so every CPU this binary runs on has it.
-        unsafe { put_sse2::<NAMED_ESCAPES, QUOTED, KEY>(out, comma, s) }
+        trust_me!(
+            "SSE2 is part of x86-64",
+            put_sse2::<NAMED_ESCAPES, QUOTED, KEY>(out, comma, s)
+        )
     }
 
-    #[allow(
-        unsafe_code,
-        reason = "stores through a pointer into room reserved first"
-    )]
     #[inline]
     #[target_feature(enable = "sse2")]
     fn put_sse2<const NAMED_ESCAPES: bool, const QUOTED: bool, const KEY: bool>(
@@ -414,33 +412,36 @@ mod x86 {
         let around = if KEY { 4 } else { 2 };
         out.reserve(n + around);
         let mut len = out.len();
-        // SAFETY: `n + around` bytes are reserved after `len`. A comma is one, the opening quote
-        // the next, `first` writes `n` after it, then the closing quote and a colon. Counted by
-        // `instr_json_write`'s `write` arms.
-        let (at, high) = unsafe {
-            if KEY {
-                *out.as_mut_ptr().add(len) = b',';
-                len += usize::from(comma);
-            }
-            let base = out.as_mut_ptr().add(len);
-            if QUOTED {
-                *base = b'"';
-            }
-            let (at, high) = first(s, base.add(quote));
-            if at == n {
-                if QUOTED {
-                    *base.add(n + 1) = b'"';
-                }
+        // A comma is one byte, the opening quote the next, `first` writes `n` after it, then the
+        // closing quote and a colon. Counted by `instr_json_write`'s `write` arms.
+        let (at, high) = trust_me!(
+            "`n + around` bytes are reserved after `len`",
+            out.capacity() - len >= n + around,
+            {
                 if KEY {
-                    *base.add(n + 2) = b':';
+                    *out.as_mut_ptr().add(len) = b',';
+                    len += usize::from(comma);
                 }
-                out.set_len(len + n + 2 * quote + usize::from(KEY));
-                return high;
+                let base = out.as_mut_ptr().add(len);
+                if QUOTED {
+                    *base = b'"';
+                }
+                let (at, high) = first(s, base.add(quote));
+                if at == n {
+                    if QUOTED {
+                        *base.add(n + 1) = b'"';
+                    }
+                    if KEY {
+                        *base.add(n + 2) = b':';
+                    }
+                    out.set_len(len + n + 2 * quote + usize::from(KEY));
+                    return high;
+                }
+                // The bytes before the first escape are written and are the only ones kept.
+                out.set_len(len + quote + at);
+                (at, high)
             }
-            // The bytes before the first escape are written and are the only ones kept.
-            out.set_len(len + quote + at);
-            (at, high)
-        };
+        );
         let high = rest::<NAMED_ESCAPES, QUOTED>(out, &s[at..]) || high;
         if KEY {
             out.push(b':');

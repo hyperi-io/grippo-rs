@@ -202,8 +202,8 @@ impl Backtrack {
 
     /// [`Self::find`] in a `str`.
     #[inline(never)]
-    fn find_str(&self, hay: &str) -> Result<Option<Match>, BacktrackLimitError> {
-        self.read_str(hay).find(0)
+    fn find_str(&self, hay: &str, from: usize) -> Result<Option<Match>, BacktrackLimitError> {
+        self.read_str(hay).find(from)
     }
 
     /// [`Self::read`], for every match from `from` on, by Java's rule for empty ones when `java`.
@@ -357,7 +357,7 @@ impl Plan {
     pub(super) fn try_find_str(&self, hay: &str) -> Result<Option<Match>, BacktrackLimitError> {
         match self {
             #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
-            Self::Backtrack(r) => r.find_str(hay),
+            Self::Backtrack(r) => r.find_str(hay, 0),
             _ => self.try_find(hay.as_bytes()),
         }
     }
@@ -409,6 +409,21 @@ impl Plan {
             },
             _ => self.find_within(hay, from, hay.len()),
         })
+    }
+
+    /// [`Self::find_from`] in a `str`.
+    pub(super) fn find_from_str(
+        &self,
+        hay: &str,
+        from: usize,
+    ) -> Result<Option<Match>, BacktrackLimitError> {
+        match self {
+            #[cfg(any(feature = "backtracking", feature = "format-kv-patterns"))]
+            Self::Backtrack(r) if from <= hay.len() => {
+                r.find_str(hay, hay.ceil_char_boundary(from))
+            }
+            _ => self.find_from(hay.as_bytes(), from),
+        }
     }
 
     /// Whether each start has one way to match, so where it ends is the only place it can.

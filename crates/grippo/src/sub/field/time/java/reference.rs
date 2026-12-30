@@ -15,11 +15,11 @@ use jiff::tz::{Offset, TimeZone};
 use proptest::prelude::{ProptestConfig, Strategy, TestCaseError, prop, prop_oneof, proptest};
 
 use super::{
-    Clock, JavaPattern, MAX_READINGS, Node, Tok, Year, ZoneRead, ZoneText, Zulu, civil, noon_side,
-    number, text_zone, tree, year_digits,
+    Clock, JavaPattern, MAX_READINGS, Node, Tok, Year, ZoneRead, ZoneText, Zulu, civil, number,
+    text_zone, tree,
 };
 use crate::sub::field::time::{
-    FormatError, RangeError, Stamp, TextZone, TimeDefaults, TimeError, TimeFormat, num,
+    FormatError, RangeError, Stamp, TextZone, TimeDefaults, TimeError, TimeFormat, ZoneError, num,
     parse as read_as, place, resolve_named, run,
 };
 use crate::sub::tzdb::Spelling;
@@ -48,12 +48,11 @@ enum Piece {
     ClockHour,
     /// `G`: `AD` or `BC`.
     Era,
-    /// `yy`: base 2000, where jiff's `%y` reads 69 to 99 as 19xx.
-    Year2,
-    /// `y` or `u` other than `yy`, read as the one-pass reader reads it, so `yyyy` knows how many
-    /// digits it had.
-    Year,
-    /// `H` beside an `a`, kept as read so a meridiem that disagrees is refused.
+    /// `yy`: base 2000, where jiff's `%y` reads 69 to 99 as 19xx, and its letter.
+    Year2(char),
+    /// `y` or `u` other than `yy`, and how many letters it has.
+    Year(char, usize),
+    /// `H`, kept as read so a meridiem that disagrees is refused.
     HourOfDay,
 }
 
@@ -96,8 +95,10 @@ impl Reading {
     fn parse(&self, input: &[u8], d: &TimeDefaults) -> Result<Stamp, TimeError> {
         let mut tm = BrokenDownTime::default();
         let mut zone = None;
-        let mut bc = false;
-        let mut digits = 0;
+        let mut bc = None;
+        let mut year_of_era = None;
+        let mut unknown_zone = false;
+        let mut offset = None;
         let mut hour_of_day = None;
         let mut nano_time = None;
         if let [Piece::Strtime(fmt)] = self.pieces.as_slice() {
@@ -109,16 +110,18 @@ impl Reading {
                     Piece::Strtime(fmt) => {
                         let (part, used) =
                             BrokenDownTime::parse_prefix(fmt, rest).map_err(TimeError::read)?;
-                        merge(&mut tm, &part).map_err(TimeError::read)?;
-                        // The last hour read stands, as in the one-pass reader.
-                        if part.hour().is_some() {
-                            hour_of_day = None;
-                        }
+                        merge(&mut tm, &part)?;
                         used
                     }
                     Piece::Zone(kind) => {
                         let (z, used) = text_zone(rest, *kind)
                             .ok_or(TimeError::Shape("a zone the Java pattern reads"))?;
+                        if let (ZoneText::Offset(_), ZoneRead::Fixed(read)) = (kind, z) {
+                            offset = same(offset, Some(read))?;
+                        }
+                        if let Some(ZoneRead::Named(name)) = zone {
+                            unknown_zone |= resolve_named(name, Spelling::Exact).is_err();
+                        }
                         zone = Some(z);
                         used
                     }
@@ -130,11 +133,12 @@ impl Reading {
                         n
                     }
                     Piece::Era => {
-                        bc = match rest.get(..2) {
+                        let read = match rest.get(..2) {
                             Some(b"AD") => false,
                             Some(b"BC") => true,
                             _ => return Err(TimeError::Shape("a timestamp in the Java pattern")),
                         };
+                        bc = same(bc, Some(read))?;
                         2
                     }
                     Piece::ClockHour => {
@@ -143,8 +147,7 @@ impl Reading {
                             return Err(TimeError::Shape("a timestamp in the Java pattern"));
                         }
                         let hour = i8::try_from(n % 24).map_err(|_| TimeError::Shape("an hour"))?;
-                        tm.set_hour(Some(hour)).map_err(TimeError::read)?;
-                        hour_of_day = Some(hour);
+                        hour_of_day = same(hour_of_day, Some(hour))?;
                         used
                     }
                     Piece::HourOfDay => {
@@ -153,12 +156,15 @@ impl Reading {
                             .ok()
                             .filter(|hour| (0..24).contains(hour))
                             .ok_or(TimeError::Range(RangeError::Hour))?;
-                        tm.set_hour(Some(hour)).map_err(TimeError::read)?;
-                        hour_of_day = Some(hour);
+                        hour_of_day = same(hour_of_day, Some(hour))?;
                         used
                     }
-                    Piece::Year => {
+                    Piece::Year(letter, letters) => {
                         let sign = usize::from(matches!(rest.first(), Some(b'+' | b'-')));
+                        let digits = run(rest[sign..].trim_ascii_start(), 0);
+                        if digits < 4 && *letters >= 4 {
+                            return Err(TimeError::Shape("a 4-digit year"));
+                        }
                         let (n, used) = number(&rest[sign..], 4).map_err(TimeError::from)?;
                         let year = i16::try_from(n).map_err(|_| TimeError::Shape("a year"))?;
                         let year = if rest.first() == Some(&b'-') {
@@ -166,15 +172,14 @@ impl Reading {
                         } else {
                             year
                         };
-                        tm.set_year(Some(year)).map_err(TimeError::read)?;
-                        digits = year_digits(&rest[sign..sign + used]);
+                        hold_year(&mut tm, &mut year_of_era, *letter, year)?;
                         sign + used
                     }
-                    Piece::Year2 => {
+                    Piece::Year2(letter) => {
                         let (n, used) = number(rest, 2).map_err(TimeError::from)?;
                         let year =
                             i16::try_from(n + 2000).map_err(|_| TimeError::Shape("a year"))?;
-                        tm.set_year(Some(year)).map_err(TimeError::read)?;
+                        hold_year(&mut tm, &mut year_of_era, *letter, year)?;
                         used
                     }
                     Piece::DayNanos => {
@@ -198,7 +203,7 @@ impl Reading {
                         }
                         let ns = i32::try_from(num(&rest[..n]))
                             .map_err(|_| TimeError::Shape("a timestamp in the Java pattern"))?;
-                        tm.set_subsec_nanosecond(Some(ns))
+                        tm.set_subsec_nanosecond(same(tm.subsec_nanosecond(), Some(ns))?)
                             .map_err(TimeError::read)?;
                         n
                     }
@@ -208,47 +213,81 @@ impl Reading {
             if !rest.is_empty() {
                 return Err(TimeError::Shape("a timestamp in the Java pattern"));
             }
-            if bc {
-                tm.set_year(tm.year().map(|year| 1 - year))
-                    .map_err(TimeError::read)?;
+            if unknown_zone {
+                return Err(TimeError::Zone(ZoneError::Unknown));
             }
+            let year = era_year(tm.year(), year_of_era, bc)?;
+            tm.set_year(year).map_err(TimeError::read)?;
         }
         if let Some(time) = nano_time {
             take_day_nanos(&mut tm, time, hour_of_day)?;
             hour_of_day = Some(time.hour());
         }
-        if let (Some(hour), Some(m)) = (hour_of_day, tm.meridiem())
-            && (hour >= 12) != (m == Meridiem::PM)
-        {
-            return Err(TimeError::Range(RangeError::Impossible));
+        if let Some(hour) = hour_of_day {
+            take_hour_of_day(&mut tm, hour)?;
         }
         let named;
-        let zone = match zone {
-            None => None,
-            Some(ZoneRead::Fixed(off)) => Some(TextZone::Fixed(off)),
-            Some(ZoneRead::Named(name)) => {
+        let zone = match (zone, offset) {
+            (None, _) => None,
+            (Some(ZoneRead::Fixed(off)), beside) => Some(TextZone::Fixed(beside.unwrap_or(off))),
+            (Some(ZoneRead::Named(name)), beside) => {
                 named = resolve_named(name, Spelling::Exact)?;
-                Some(TextZone::Named(&named))
+                Some(beside.map_or(TextZone::Named(&named), TextZone::Fixed))
             }
         };
-        let dt = civil(&mut tm, (d, zone), (self.year, digits), self.clock)?;
+        let read = (tm.day_of_year(), tm.month(), tm.day());
+        let dt = civil(&mut tm, (d, zone), self.year, self.clock)?;
+        on_day(dt.date(), read)?;
         place(dt, zone, d)
     }
 }
 
-/// Gives `tm` the time `N` read, refusing a clock field that read another. With no `a`, an hour
-/// `H` and `k` didn't read is the 12-hour clock's.
+/// Refuses a day of the year that isn't `date`'s, or one beside a month or a day that isn't.
+fn on_day(
+    date: jiff::civil::Date,
+    (ordinal, month, day): (Option<i16>, Option<i8>, Option<i8>),
+) -> Result<(), TimeError> {
+    if let Some(n) = ordinal {
+        same(Some(days_into_year(date)), Some(i64::from(n)))?;
+        same(Some(date.month()), month)?;
+        same(Some(date.day()), day)?;
+    }
+    Ok(())
+}
+
+/// The day of the year `date` is, 1 January the first.
+fn days_into_year(date: jiff::civil::Date) -> i64 {
+    let new_year = jiff::civil::date(date.year(), 1, 1);
+    1 + date.duration_since(new_year).as_hours() / 24
+}
+
+/// Gives `tm` the hour `H`, `k` or `N` read, refusing an `h` or an `a` that read another.
+fn take_hour_of_day(tm: &mut BrokenDownTime, hour: i8) -> Result<(), TimeError> {
+    // An `h` up to 12 stands for an hour on either half of the day.
+    let stands_for = |h: i8| match h {
+        0..=12 => vec![h, h % 12, h % 12 + 12],
+        _ => vec![h],
+    };
+    if tm.hour().is_some_and(|h| !stands_for(h).contains(&hour)) {
+        return Err(TimeError::Shape("a timestamp in the Java pattern"));
+    }
+    if tm
+        .meridiem()
+        .is_some_and(|m| (hour >= 12) != (m == Meridiem::PM))
+    {
+        return Err(TimeError::Range(RangeError::Impossible));
+    }
+    tm.set_hour(Some(hour)).map_err(TimeError::read)
+}
+
+/// Gives `tm` the time `N` read but its hour, refusing an `H`, `k`, `a`, minute, second or
+/// fraction that read another.
 fn take_day_nanos(
     tm: &mut BrokenDownTime,
     time: jiff::civil::Time,
     hour_of_day: Option<i8>,
 ) -> Result<(), TimeError> {
-    let twelve = hour_of_day.is_none() && tm.meridiem().is_none();
-    let read = match (hour_of_day, tm.meridiem()) {
-        (None, Some(m)) => tm.hour().map(|hour| noon_side(m, hour)),
-        _ => tm.hour(),
-    };
-    let differs = read.is_some_and(|h| h != time.hour() && !(twelve && h % 12 == time.hour() % 12))
+    let differs = hour_of_day.is_some_and(|h| h != time.hour())
         || tm
             .meridiem()
             .is_some_and(|m| (time.hour() >= 12) != (m == Meridiem::PM))
@@ -260,42 +299,82 @@ fn take_day_nanos(
     if differs {
         return Err(TimeError::Shape("a timestamp in the Java pattern"));
     }
-    // Without the `AM` or `PM` jiff gives a time.
-    let mut part = BrokenDownTime::from(time);
-    part.set_meridiem(None);
-    merge(tm, &part).map_err(TimeError::read)
+    tm.set_minute(Some(time.minute()))
+        .map_err(TimeError::read)?;
+    tm.set_second(Some(time.second()))
+        .map_err(TimeError::read)?;
+    tm.set_subsec_nanosecond(Some(time.subsec_nanosecond()))
+        .map_err(TimeError::read)
 }
 
-/// Copy what one strtime run read into the fields read so far.
-fn merge(into: &mut BrokenDownTime, from: &BrokenDownTime) -> Result<(), jiff::Error> {
-    if from.year().is_some() {
-        into.set_year(from.year())?;
+/// The value of a field two letters may read, refused where they read two.
+fn same<T: PartialEq>(held: Option<T>, read: Option<T>) -> Result<Option<T>, TimeError> {
+    match (held, read) {
+        (Some(held), Some(read)) if held != read => {
+            Err(TimeError::Shape("a timestamp in the Java pattern"))
+        }
+        (held, read) => Ok(read.or(held)),
     }
-    if from.month().is_some() {
-        into.set_month(from.month())?;
+}
+
+/// Holds the year `letter` read: a `y` in `of_era`, any other in `tm`.
+fn hold_year(
+    tm: &mut BrokenDownTime,
+    of_era: &mut Option<i16>,
+    letter: char,
+    year: i16,
+) -> Result<(), TimeError> {
+    if letter == 'y' {
+        *of_era = same(*of_era, Some(year))?;
+        return Ok(());
     }
-    if from.day().is_some() {
-        into.set_day(from.day())?;
+    let year = same(tm.year(), Some(year))?;
+    tm.set_year(year).map_err(TimeError::read)
+}
+
+/// The year, where 1 BC is year 0, 2 BC year -1 and so on. `u` and `y` side by side have to name
+/// one year, in the era `G` read or in either where there is none.
+fn era_year(
+    year: Option<i16>,
+    of_era: Option<i16>,
+    bc: Option<bool>,
+) -> Result<Option<i16>, TimeError> {
+    let in_era = |y: i16| match bc {
+        Some(true) => vec![1 - y],
+        Some(false) => vec![y],
+        None if y > 0 => vec![y, 1 - y],
+        None => vec![],
+    };
+    match (year, of_era) {
+        (Some(year), Some(y)) if !in_era(y).contains(&year) => {
+            Err(TimeError::Shape("a timestamp in the Java pattern"))
+        }
+        (Some(_), Some(_)) => Ok(year),
+        _ if bc == Some(true) => Ok(year.or(of_era).map(|y| 1 - y)),
+        _ => Ok(year.or(of_era)),
     }
-    if from.day_of_year().is_some() {
-        into.set_day_of_year(from.day_of_year())?;
-    }
-    if from.meridiem().is_some() {
-        into.set_meridiem(from.meridiem());
-    }
-    if from.hour().is_some() {
-        into.set_hour(from.hour())?;
-    }
-    if from.minute().is_some() {
-        into.set_minute(from.minute())?;
-    }
-    if from.second().is_some() {
-        into.set_second(from.second())?;
-    }
-    if from.subsec_nanosecond().is_some() {
-        into.set_subsec_nanosecond(from.subsec_nanosecond())?;
-    }
-    Ok(())
+}
+
+/// Copy what one directive read into the fields read so far, which it has to agree with. An hour
+/// here is always an `h`'s.
+fn merge(into: &mut BrokenDownTime, from: &BrokenDownTime) -> Result<(), TimeError> {
+    let fault = TimeError::read;
+    into.set_year(same(into.year(), from.year())?)
+        .map_err(fault)?;
+    into.set_month(same(into.month(), from.month())?)
+        .map_err(fault)?;
+    into.set_day(same(into.day(), from.day())?).map_err(fault)?;
+    into.set_day_of_year(same(into.day_of_year(), from.day_of_year())?)
+        .map_err(fault)?;
+    into.set_meridiem(same(into.meridiem(), from.meridiem())?);
+    into.set_hour(same(into.hour(), from.hour())?)
+        .map_err(fault)?;
+    into.set_minute(same(into.minute(), from.minute())?)
+        .map_err(fault)?;
+    into.set_second(same(into.second(), from.second())?)
+        .map_err(fault)?;
+    into.set_subsec_nanosecond(same(into.subsec_nanosecond(), from.subsec_nanosecond())?)
+        .map_err(fault)
 }
 
 /// Every reading of `nodes` after each of `prefixes`, a section present
@@ -368,9 +447,9 @@ fn lower(toks: &[Tok]) -> Result<Reading, String> {
             }),
             ('n', _) => Some(Piece::Nanos),
             ('N', _) => Some(Piece::DayNanos),
-            ('y' | 'u' | 'Y', 2) => Some(Piece::Year2),
-            ('y' | 'u', _) => Some(Piece::Year),
-            ('H', 1 | 2) if meridiem || has(&['N']) => Some(Piece::HourOfDay),
+            ('y' | 'u' | 'Y', 2) => Some(Piece::Year2(c)),
+            ('y' | 'u', _) => Some(Piece::Year(c, n)),
+            ('H', 1 | 2) => Some(Piece::HourOfDay),
             ('k', 1 | 2) => Some(Piece::ClockHour),
             ('G', 1..=3) => Some(Piece::Era),
             ('z' | 'v' | 'V', _) | ('Z', 4) => Some(Piece::Zone(ZoneText::Name)),
@@ -385,6 +464,9 @@ fn lower(toks: &[Tok]) -> Result<Reading, String> {
             pieces.push(piece);
             continue;
         }
+        if !fmt.is_empty() {
+            pieces.push(Piece::Strtime(std::mem::take(&mut fmt)));
+        }
         fmt.push_str(match (c, n) {
             ('y' | 'u' | 'Y', _) => "%Y",
             ('M' | 'L', 1 | 2) => "%m",
@@ -396,7 +478,7 @@ fn lower(toks: &[Tok]) -> Result<Reading, String> {
             ('E', 4) => "%A",
             ('a', 1) => "%p",
             ('h', 1 | 2) if meridiem => "%I",
-            ('H' | 'h', 1 | 2) => "%H",
+            ('h', 1 | 2) => "%H",
             ('m', 1 | 2) => "%M",
             ('s', 1 | 2) => "%S",
             ('S', 1..=9) => "%f",
@@ -410,18 +492,13 @@ fn lower(toks: &[Tok]) -> Result<Reading, String> {
     let (minute, second) = (has(&['m', 'N']), has(&['s', 'N']));
     let fraction = has(&['S', 'n']);
     let gap = hour && (second || fraction) && !(minute && second);
-    let clock = if !has(&['N']) && (gap || (has(&['h']) && !meridiem)) {
+    let clock = if !has(&['N']) && (gap || (has(&['h']) && !has(&['H', 'k']) && !meridiem)) {
         Clock::Dropped
     } else {
         Clock::Kept
     };
     let year = if week {
         Year::WeekBased
-    } else if toks
-        .iter()
-        .any(|t| matches!(t, Tok::Letter('y' | 'u', n) if *n >= 4))
-    {
-        Year::Wide
     } else if calendar_year {
         Year::Plain
     } else {
@@ -663,8 +740,8 @@ const FOUND: &[(&str, &str, Option<i16>, bool)] = &[
     // With no year to default to, the month and day section gives way to the year one.
     ("[MMdd][yyyy]", "1112", None, false),
     ("[MMdd][yyyy][ a] hh", "1112 04", None, false),
-    // An `hh` read after `H` stands, so the `a` between them moves it rather than refuting `H`.
-    ("[[XXXH][[a]]][hh]", "+11:007PM04", None, true),
+    // An `hh` read after `H` is `H`'s hour on the 12-hour clock.
+    ("[[HXXX][[a]]][hh]", "19+11:00PM07", None, true),
 ];
 
 #[test]

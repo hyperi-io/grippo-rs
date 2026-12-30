@@ -295,22 +295,16 @@ pub(super) mod x86 {
     use crate::sub::kernel::kernel::x86::{load16, load32, store16, store32};
 
     /// The AVX2 or SSSE3 steps, whichever this CPU has.
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only after its feature is detected"
-    )]
     pub(in crate::sub::kernel::kernel) fn steps(
         alphabet: &Alphabet,
         symbols: &[u8],
         out: &mut Vec<u8>,
     ) -> usize {
         if is_x86_feature_detected!("avx2") {
-            // SAFETY: this CPU has AVX2, by the check on the line above.
-            return unsafe { avx2(alphabet, symbols, out) };
+            return trust_me!("the line above found AVX2", avx2(alphabet, symbols, out));
         }
         if is_x86_feature_detected!("ssse3") {
-            // SAFETY: this CPU has SSSE3, by the check on the line above.
-            return unsafe { ssse3(alphabet, symbols, out) };
+            return trust_me!("the line above found SSSE3", ssse3(alphabet, symbols, out));
         }
         0
     }
@@ -411,18 +405,15 @@ pub(super) mod neon {
 
     /// [`whole_steps`], from a caller that has NEON only by this build's
     /// `cfg`.
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only where its feature is compiled in"
-    )]
     pub(in crate::sub::kernel::kernel) fn steps(
         alphabet: &Alphabet,
         symbols: &[u8],
         out: &mut Vec<u8>,
     ) -> usize {
-        // SAFETY: this module builds only with `target_feature = "neon"`, so
-        // every CPU this binary runs on has NEON.
-        unsafe { whole_steps(alphabet, symbols, out) }
+        trust_me!(
+            "this module builds only with NEON",
+            whole_steps(alphabet, symbols, out)
+        )
     }
 
     /// 64 symbols to 48 bytes a step.
@@ -463,27 +454,21 @@ pub(super) mod neon {
         })
     }
 
-    #[allow(
-        unsafe_code,
-        reason = "a vector load from a pointer has no safe form that compiles to one load"
-    )]
     #[inline]
     #[target_feature(enable = "neon")]
     fn load4(bytes: &[u8; 64]) -> uint8x16x4_t {
-        // SAFETY: `bytes` is 64 readable bytes, and this load needs no
-        // alignment.
-        unsafe { vld4q_u8(bytes.as_ptr()) }
+        trust_me!(
+            "`bytes` is 64 readable bytes, and this load needs no alignment",
+            vld4q_u8(bytes.as_ptr())
+        )
     }
 
-    #[allow(
-        unsafe_code,
-        reason = "a vector store to a pointer has no safe form that compiles to one store"
-    )]
     #[inline]
     #[target_feature(enable = "neon")]
     fn store3(dst: &mut [u8; 48], bytes: uint8x16x3_t) {
-        // SAFETY: `dst` is 48 writable bytes, and this store needs no
-        // alignment.
-        unsafe { vst3q_u8(dst.as_mut_ptr(), bytes) }
+        trust_me!(
+            "`dst` is 48 writable bytes, and this store needs no alignment",
+            vst3q_u8(dst.as_mut_ptr(), bytes)
+        );
     }
 }

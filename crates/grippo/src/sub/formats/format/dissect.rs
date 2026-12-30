@@ -25,6 +25,7 @@ use std::ops::Range;
 use memchr::memmem;
 use serde::{Deserialize, Serialize};
 
+use crate::sub::core::Brief;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
     FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
@@ -68,7 +69,7 @@ pub enum DissectError {
     #[error("dissect: keys at byte {0} have no delimiter between them")]
     Adjacent(usize),
     /// A modifier this parser doesn't run.
-    #[error("dissect: modifier in %{{{0}}} is not supported")]
+    #[error("dissect: modifier in %{{{}}} is not supported", Brief(.0))]
     Modifier(String),
     /// Text of a format that a pattern reads as a key's start.
     #[error("dissect: a pattern can't write the text %{{ at byte {0}")]
@@ -77,7 +78,7 @@ pub enum DissectError {
     #[error("dissect: the pattern has no key")]
     NoKey,
     /// A `%{*k}` with no `%{&k}`, or the other way round, or either twice.
-    #[error("dissect: reference key {0:?} needs exactly one `*` and one `&`")]
+    #[error("dissect: reference key {:?} needs exactly one `*` and one `&`", Brief(.0))]
     Unpaired(String),
 }
 

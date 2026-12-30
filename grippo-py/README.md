@@ -9,7 +9,17 @@ Bring the fastest Rust Grok, regex, CEL and scrubbing to Python.
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](https://www.apache.org/licenses/LICENSE-2.0)
 <!-- BADGES:END -->
 
-grippo parses, filters and scrubs logs and events. Every call runs grippo's Rust code.
+grippo parses, filters and scrubs logs and events. Its core is Rust.
+
+Using `re`, `regex` or `pygrok` already? Change the import and keep the rest of your code.
+
+```python
+from grippo import re  # was: import re
+from grippo import regex  # was: import regex
+from grippo.pygrok import Grok  # was: from pygrok import Grok
+```
+
+With the last two, keep the `regex` package installed: grippo hands it the patterns it doesn't run itself.
 
 ```sh
 pip install grippo
@@ -22,6 +32,8 @@ grok = Grok("sshd", "from %{IPV4:ip} port %{INT:port:int}")
 grok.parse("Accepted password for root from 10.1.2.3 port 22")
 # {'ip': '10.1.2.3', 'port': 22}
 ```
+
+Saved you some time and CPU? [Star it on GitHub](https://github.com/hyperi-io/grippo-rs).
 
 ## How fast
 
@@ -96,6 +108,7 @@ text, report = Scrubber().scrub_text("login password=hunter2 from alice@example.
 ## Docs and help
 
 - [The Python reference](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python.md): every module, class and keyword.
+- What each one-line swap runs on grippo and what it leaves out: [`re`](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python.md#in-place-of-re), [`regex`](https://github.com/hyperi-io/grippo-rs/blob/main/docs/python.md#in-place-of-regex) and [`pygrok`](https://github.com/hyperi-io/grippo-rs/blob/main/docs/pygrok.md).
 - [How the parts fit together](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md), in the Rust crate the binding runs.
 - [What changed between releases](https://github.com/hyperi-io/grippo-rs/blob/main/docs/upgrading.md).
 

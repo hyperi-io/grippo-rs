@@ -10,6 +10,7 @@
 
 use std::hash::{Hash, Hasher};
 
+use grippo::__private::Brief;
 use grippo::charset::{
     Charset as RustCharset, OnMalformed, TranscodeError as RustTranscodeError,
     Transcoder as RustTranscoder,
@@ -129,8 +130,9 @@ impl Transcoder {
             c.0
         } else if let Ok(label) = charset.cast::<PyString>() {
             let label = label.to_str()?;
-            RustCharset::for_label(label)
-                .ok_or_else(|| PyValueError::new_err(format!("no charset labelled {label:?}")))?
+            RustCharset::for_label(label).ok_or_else(|| {
+                PyValueError::new_err(format!("no charset labelled {:?}", Brief(label)))
+            })?
         } else {
             return Err(PyTypeError::new_err("charset is a Charset or a label"));
         };

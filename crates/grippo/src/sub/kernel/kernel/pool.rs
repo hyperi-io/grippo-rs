@@ -242,7 +242,6 @@ impl<T> Default for Pool<T> {
     }
 }
 
-#[allow(unsafe_code, reason = "the owner's value, as in regex-automata's pool")]
 impl<T> Pool<T> {
     /// A pool with a slot per core, none made yet.
     #[must_use]
@@ -320,9 +319,11 @@ impl<T> Pool<T> {
         let caller = ID.get();
         if let Some(owned) = self.take_owned(caller) {
             let _back = GiveBack(&owned.out);
-            // SAFETY: this caller set `out`, so only it reaches the value until
-            // `_back` drops.
-            return f(unsafe { owned.value.as_mut_unchecked() });
+            return f(trust_me!(
+                "this caller set `out`, so only it reaches the value until `_back` drops",
+                owned.out.load(Ordering::Relaxed),
+                owned.value.as_mut_unchecked()
+            ));
         }
         self.with_slow(caller, make, f)
     }
@@ -338,8 +339,11 @@ impl<T> Pool<T> {
         let caller = ID.get();
         if let Some(owned) = self.take_owned(caller) {
             let _back = GiveBack(&owned.out);
-            // SAFETY: as in `with`.
-            return f(unsafe { owned.value.as_mut_unchecked() });
+            return f(trust_me!(
+                "this caller set `out`, so only it reaches the value until `_back` drops",
+                owned.out.load(Ordering::Relaxed),
+                owned.value.as_mut_unchecked()
+            ));
         }
         f(&mut self.get_slow(caller, make))
     }
@@ -511,28 +515,28 @@ impl Drop for GiveBack<'_> {
     }
 }
 
-#[allow(unsafe_code, reason = "the owner's value, as in regex-automata's pool")]
 impl<T> Deref for Guard<'_, T> {
     type Target = T;
 
     #[inline]
     fn deref(&self) -> &T {
-        // SAFETY: `held` is live until this guard drops, and only its holder
-        // reaches the value.
-        unsafe { self.held.as_ref().value.as_ref_unchecked() }
+        trust_me!(
+            "`held` is live until this guard drops, and only its holder reaches the value",
+            self.held.as_ref().value.as_ref_unchecked()
+        )
     }
 }
 
-#[allow(unsafe_code, reason = "the owner's value, as in regex-automata's pool")]
 impl<T> DerefMut for Guard<'_, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
-        // SAFETY: as for `deref`.
-        unsafe { self.held.as_ref().value.as_mut_unchecked() }
+        trust_me!(
+            "`held` is live until this guard drops, and only its holder reaches the value",
+            self.held.as_ref().value.as_mut_unchecked()
+        )
     }
 }
 
-#[allow(unsafe_code, reason = "a slot's value leaves a guard that ends")]
 impl<T> Drop for Guard<'_, T> {
     #[allow(
         clippy::inline_always,
@@ -541,12 +545,19 @@ impl<T> Drop for Guard<'_, T> {
     #[inline(always)]
     fn drop(&mut self) {
         match self.pool {
-            // SAFETY: the owner's value lives as long as the pool.
-            None => unsafe { self.held.as_ref() }
-                .out
-                .store(false, Ordering::Release),
-            // SAFETY: `spare` leaked this box, and only this drop takes it back.
-            Some(pool) => give_back(pool, unsafe { Box::from_raw(self.held.as_ptr()) }),
+            None => trust_me!(
+                "the owner's value lives as long as the pool",
+                self.held.as_ref()
+            )
+            .out
+            .store(false, Ordering::Release),
+            Some(pool) => give_back(
+                pool,
+                trust_me!(
+                    "`spare` leaked this box, and only this drop takes it back",
+                    Box::from_raw(self.held.as_ptr())
+                ),
+            ),
         }
     }
 }

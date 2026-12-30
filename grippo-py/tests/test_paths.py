@@ -42,6 +42,7 @@ from grippo import (
     Found,
     Marker,
     NumberText,
+    PathSet,
     _detached_calls,
     normalised_number,
     parse_path,
@@ -357,6 +358,25 @@ def test_a_key_on_the_path_an_object_repeats_is_refused(
     for text in (record, record.encode()):
         with pytest.raises(ValueError, match=f"the key {re.escape(repeated)} repeats"):
             read_path(text, keys)
+
+
+@pytest.mark.parametrize("size", [62, 63])
+def test_a_repeated_key_is_named_however_long_its_path(size: int) -> None:
+    parent = "p" * size
+    record = f'{{"{parent}":{{"d":1,"d":2}}}}'
+    reader = PathSet([f"{parent}.d"])
+    for read in (
+        lambda: read_path(record, [parent, "d"]),
+        lambda: reader.read(record),
+        lambda: reader.read_some(record, [0]),
+    ):
+        with pytest.raises(ValueError, match="repeats in its object") as refused:
+            read()
+        shown = str(refused.value)
+        if size <= 62:
+            assert f"the key {parent}.d repeats" in shown
+        else:
+            assert "the key d on the path ppp" in shown and "... repeats" in shown
 
 
 @pytest.mark.parametrize(

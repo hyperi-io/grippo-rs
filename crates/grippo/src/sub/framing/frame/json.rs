@@ -20,6 +20,7 @@ use memchr::{memchr2, memchr3};
 use serde::{Deserialize, Serialize};
 
 use super::Frame;
+use crate::sub::core::Brief;
 use crate::sub::core::path::{index, pointer_keys};
 use crate::sub::core::space::{scalar_byte, skip_space};
 use crate::sub::json::json::{Closed, Closer, string_is};
@@ -57,7 +58,7 @@ pub struct JsonPointer {
 #[non_exhaustive]
 pub enum PointerError {
     /// It's neither empty nor starts with `/`.
-    #[error("a JSON pointer is empty or starts with `/`: {0:?}")]
+    #[error("a JSON pointer is empty or starts with `/`: {:?}", Brief(.0))]
     NoSlash(String),
     /// A `~` not followed by `0` or `1`.
     #[error("a `~` at byte {offset} of a JSON pointer is followed by neither `0` nor `1`")]

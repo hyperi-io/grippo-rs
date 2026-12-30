@@ -809,6 +809,9 @@ def test_skipped_lists_each_rule_left_out_and_why() -> None:
     assert skipped[2][2].startswith("a regex doesn't compile: ")
     assert skipped[3][2] == "the field path is malformed"
     assert scrubber.scrub_text("id secret-42")[0] == "id [FINE_REDACTED]"
+    flag = "f" * 100
+    rule = f'[[rules]]\nid = "x"\n[rules.command]\nprograms = ["curl"]\nnext = ["{flag}"]\n'
+    assert flag in grippo.Scrubber(config=rule, strict=False).skipped()[0][2]
     assert grippo.Scrubber(config=EMAIL_RULE).skipped() == []
     # Strict by default, and a rule gated on a file path fails no build.
     with pytest.raises(ValueError, match="no-regex"):

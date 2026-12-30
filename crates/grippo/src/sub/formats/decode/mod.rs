@@ -26,6 +26,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::sub::core::Brief;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{DECODE_MAX_BYTES, Decoded, FieldSink, ParseError, Parsed, Parser};
 use crate::sub::signature::signature::Signature;
@@ -246,10 +247,10 @@ impl Default for DecoderConfig {
 #[non_exhaustive]
 pub enum DecoderConfigError {
     /// The name's format isn't a decoder this build has.
-    #[error("parser name {0:?} is not a decoder this build has")]
+    #[error("parser name {:?} is not a decoder this build has", Brief(.0))]
     Name(String),
     /// A key set for a decoder it doesn't apply to.
-    #[error("`{key}` doesn't apply to {name:?}")]
+    #[error("`{key}` doesn't apply to {:?}", Brief(.name))]
     NotFor {
         /// The key.
         key: &'static str,
@@ -257,7 +258,7 @@ pub enum DecoderConfigError {
         name: String,
     },
     /// `charset` with no label or instance, or a label no code page has.
-    #[error("charset label {0:?} names no code page")]
+    #[error("charset label {:?} names no code page", Brief(.0))]
     Charset(String),
     /// An rsyslog prefix that isn't one ASCII character.
     #[error("rsyslog prefix {0:?} is not one ASCII character")]

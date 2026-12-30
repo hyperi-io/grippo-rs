@@ -194,6 +194,10 @@ pub mod grok {
     };
 }
 
+#[cfg(feature = "grok")]
+#[doc(inline)]
+pub use crate::sub::grok::grok_crate;
+
 /// The checks grippo's own fields pass, for a field or a CEL function of your
 /// own, called from your own tests.
 ///
@@ -270,9 +274,11 @@ pub mod format {
     pub use crate::sub::registry::{Factory, Formats, missing_feature, resolve_error};
 }
 
-/// What the code `pattern!`, `glob!` and `grok!` write names. Not the contract.
+/// What the code `pattern!`, `glob!` and `grok!` write names, and what grippo-py cuts a
+/// message with. Not the contract.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::sub::core::{Brief, brief_message, whole_names};
     #[cfg(feature = "field")]
     pub use crate::sub::field::field::ByteClass;
     #[cfg(feature = "grok")]
@@ -531,10 +537,11 @@ pub mod tokio;
 // The README's code blocks run as doctests, so an example that drifts from the API fails.
 #[cfg(all(
     doctest,
-    feature = "compose",
     feature = "expr",
     feature = "format-cef",
-    feature = "format-syslog"
+    feature = "format-syslog",
+    feature = "grok",
+    feature = "regex"
 ))]
 #[doc = include_str!("../../../README.md")]
 mod readme_examples {}

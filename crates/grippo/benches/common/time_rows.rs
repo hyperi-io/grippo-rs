@@ -76,6 +76,7 @@ pub mod name {
     pub const EPOCH_S_FRAC: &str = "epoch_s_frac";
     pub const SPLUNK_N: &str = "splunk_n";
     pub const JAVA_Z: &str = "java_z";
+    pub const JAVA_OFFSET: &str = "java_offset";
     pub const ZONE_ROTATING: &str = "zone_rotating";
     pub const ZONE_IGNORED: &str = "zone_ignored";
     pub const INVALID_ISO: &str = "invalid_iso";
@@ -1690,7 +1691,7 @@ fn valid_rows(want: Want, rows: &mut Vec<Row>) {
 
 /// The valid rows that name a zone, or try several patterns.
 fn zone_rows(want: Want, rows: &mut Vec<Row>) {
-    use name::{ANY_AFTER_3, JAVA_Z, ZONE_IGNORED, ZONE_ROTATING};
+    use name::{ANY_AFTER_3, JAVA_OFFSET, JAVA_Z, ZONE_IGNORED, ZONE_ROTATING};
     if want.has(JAVA_Z) {
         rows.push(row(
             JAVA_Z,
@@ -1700,6 +1701,20 @@ fn zone_rows(want: Want, rows: &mut Vec<Row>) {
             vec![grippo(
                 "grippo-java",
                 java("yyyy-MM-dd HH:mm:ss z"),
+                TimeDefaults::default(),
+            )],
+        ));
+    }
+    if want.has(JAVA_OFFSET) {
+        // No kernel reads an `XXX`, so every letter of this one is a step of the pattern reader.
+        rows.push(row(
+            JAVA_OFFSET,
+            "Java pattern `yyyy-MM-dd'T'HH:mm:ss[.SSSSSSSSS]XXX`",
+            samples::ISO_OFFSET,
+            ref_iso,
+            vec![grippo(
+                "grippo-java",
+                java("yyyy-MM-dd'T'HH:mm:ss[.SSSSSSSSS]XXX"),
                 TimeDefaults::default(),
             )],
         ));

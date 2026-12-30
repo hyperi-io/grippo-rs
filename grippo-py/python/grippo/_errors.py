@@ -10,6 +10,7 @@
 
 from collections.abc import Iterable
 
+from grippo._grippo import _brief_message
 from grippo._rows import Diag
 
 
@@ -83,8 +84,12 @@ class Refusal(GrippoError):
 
     def __str__(self) -> str:
         """Return the form and where it sits, as `why at start..end`."""
-        start, end = self.span
-        return f"{self.why} at {start}..{end}"
+        why = _brief_message(self.why)
+        try:
+            start, end = self.span
+        except (TypeError, ValueError):
+            return why
+        return f"{why} at {_brief_message(start)}..{_brief_message(end)}"
 
 
 class TimeError(GrippoError, ValueError):

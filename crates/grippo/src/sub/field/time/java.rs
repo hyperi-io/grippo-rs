@@ -27,8 +27,8 @@ use super::kernel::{Digits, Elem, Kernel};
 use super::render::number as write_number;
 use super::zone::{JAVA_OFFSET_LIMIT, checked_offset, fixed_abbreviation};
 use super::{
-    FormatError, RangeError, Stamp, TextZone, TimeDefaults, TimeError, ZoneRead, check_date, nanos,
-    num, place, resolve_named, run_of, scope, today, year_for,
+    FormatError, RangeError, Stamp, TextZone, TimeDefaults, TimeError, ZoneError, ZoneRead,
+    check_date, nanos, num, place, resolve_named, run_of, scope, today, year_for,
 };
 use crate::sub::field::field::{MONTHS, WEEKDAYS};
 use crate::sub::field::steps::{Field, Names, read_number, word};
@@ -293,7 +293,7 @@ impl JavaPattern {
 /// the same taken or skipped, so it is no part of the layout.
 fn kernel_of(ops: &[Op], base: Facts, split: bool) -> Option<Kernel> {
     if split
-        || !matches!(base.year(), Year::Plain | Year::Wide | Year::Absent)
+        || !matches!(base.year(), Year::Plain | Year::Absent)
         || !matches!(base.clock(), Clock::Kept)
     {
         return None;
@@ -303,7 +303,7 @@ fn kernel_of(ops: &[Op], base: Facts, split: bool) -> Option<Kernel> {
     while let Some(op) = ops.get(at) {
         at += 1;
         let elem = match op {
-            Op::Step(Step::Year) => Elem::Year,
+            Op::Step(Step::Year { .. }) => Elem::Year,
             Op::Step(Step::Month) => Elem::Month,
             Op::Step(Step::MonthAbbrev) => Elem::MonthName,
             Op::Step(Step::Day) => Elem::Day,
@@ -353,10 +353,17 @@ enum Step {
     Text(char),
     /// `G`, written `AD`.
     Era,
-    /// `%Y`: a sign, then up to 4 digits.
-    Year,
+    /// `%Y`: a sign, then up to 4 digits, all 4 where `wide`, so `23` under `yyyy` falls through
+    /// to a `yy` format.
+    Year {
+        wide: bool,
+        /// A `y`, which counts within its era.
+        of_era: bool,
+    },
     /// `yy`: 2000 to 2099, java.time's two-digit year with base 2000.
-    Year2,
+    Year2 {
+        of_era: bool,
+    },
     Month,
     MonthAbbrev,
     MonthName,
@@ -410,8 +417,6 @@ impl Facts {
     const NONE: Self = Self(0);
     /// `y` or `u`.
     const YEAR: Self = Self(1);
-    /// `y` or `u` four times or more.
-    const WIDE_YEAR: Self = Self(1 << 1);
     const WEEK_YEAR: Self = Self(1 << 2);
     const MERIDIEM: Self = Self(1 << 3);
     /// `H`, `k` or `h`.
@@ -422,17 +427,18 @@ impl Facts {
     const SECOND: Self = Self(1 << 7);
     /// `S` or `n`.
     const FRACTION: Self = Self(1 << 8);
+    /// `H` or `k`.
+    const HOUR_OF_DAY: Self = Self(1 << 9);
 
     const fn of(tok: Tok) -> Self {
-        let Tok::Letter(c, n) = tok else {
+        let Tok::Letter(c, _) = tok else {
             return Self::NONE;
         };
         match c {
-            'y' | 'u' if n >= 4 => Self::YEAR.with(Self::WIDE_YEAR),
             'y' | 'u' => Self::YEAR,
             'Y' => Self::WEEK_YEAR,
             'a' => Self::MERIDIEM,
-            'H' | 'k' => Self::HOUR,
+            'H' | 'k' => Self::HOUR.with(Self::HOUR_OF_DAY),
             'h' => Self::HOUR.with(Self::TWELVE),
             'm' => Self::MINUTE,
             's' => Self::SECOND,
@@ -453,8 +459,6 @@ impl Facts {
     const fn year(self) -> Year {
         if self.has(Self::WEEK_YEAR) {
             Year::WeekBased
-        } else if self.has(Self::WIDE_YEAR) {
-            Year::Wide
         } else if self.has(Self::YEAR) {
             Year::Plain
         } else {
@@ -466,7 +470,9 @@ impl Facts {
         let timed = self.has(Self::SECOND) || self.has(Self::FRACTION);
         let gap =
             self.has(Self::HOUR) && timed && !(self.has(Self::MINUTE) && self.has(Self::SECOND));
-        if gap || (self.has(Self::TWELVE) && !self.has(Self::MERIDIEM)) {
+        let half_day =
+            self.has(Self::TWELVE) && !self.has(Self::MERIDIEM) && !self.has(Self::HOUR_OF_DAY);
+        if gap || half_day {
             Clock::Dropped
         } else {
             Clock::Kept
@@ -495,24 +501,29 @@ struct Path<'i> {
     at: usize,
     fields: Fields,
     zone: Option<ZoneRead<'i>>,
+    /// What an offset letter read, which a zone name after it may replace in `zone`.
+    offset: Option<Offset>,
+    /// A zone name another zone replaced isn't one the database holds.
+    unknown_zone: bool,
 }
 
 /// What the steps have read, held as jiff's broken-down time holds it.
 #[derive(Debug, Clone, Copy, Default)]
 struct Fields {
+    /// The year `u` or `Y` read.
     year: Option<i16>,
-    /// The digits the year was written with, which `yyyy` needs four of.
-    year_digits: u8,
-    /// `G` read `BC`: the year read is the year of that era.
-    bc: bool,
+    /// The year `y` read, counted within its era.
+    year_of_era: Option<i16>,
+    /// Whether `G` read `BC`: the year read is the year of that era.
+    bc: Option<bool>,
     month: Option<i8>,
     day: Option<i8>,
     day_of_year: Option<i16>,
     meridiem: Option<Meridiem>,
-    /// A 12-hour clock's hour is moved to the meridiem's side of noon whichever is read first.
+    /// The hour of the day, which `H`, `k` or `N` reads and an `h` gives where none of them does.
     hour: Option<i8>,
-    /// `H` or `k` read the hour, which a meridiem must agree with rather than move.
-    hour_of_day: bool,
+    /// What `h` read.
+    twelve: Option<i8>,
     minute: Option<i8>,
     second: Option<i8>,
     nanos: Option<i32>,
@@ -521,14 +532,24 @@ struct Fields {
 }
 
 impl Fields {
-    fn set_hour(&mut self, hour: i8) {
-        self.hour = Some(self.meridiem.map_or(hour, |m| noon_side(m, hour)));
-        self.hour_of_day = false;
+    fn set_year(&mut self, of_era: bool, year: i16) -> Result<(), Miss> {
+        let slot = if of_era {
+            &mut self.year_of_era
+        } else {
+            &mut self.year
+        };
+        agree(slot, year)
     }
 
-    const fn set_hour_of_day(&mut self, hour: i8) {
-        self.hour = Some(hour);
-        self.hour_of_day = true;
+    /// The year `u`, `y` and `G` read, or says two of them disagree, whatever their order.
+    fn settled_year(&self) -> Result<Option<i16>, TimeError> {
+        let bc = self.bc.unwrap_or(false);
+        let of_era = |year: i16, bc: bool| if bc { 1 - year } else { year };
+        match (self.year, self.year_of_era) {
+            (Some(year), Some(y)) if of_era(y, self.bc.unwrap_or(year <= 0)) != year => Err(miss()),
+            (Some(year), Some(_)) => Ok(Some(year)),
+            (year, y) => Ok(year.or(y).map(|year| of_era(year, bc))),
+        }
     }
 
     /// The clock `count` nanoseconds after midnight, which every other `N` has to read too.
@@ -540,49 +561,40 @@ impl Fields {
             bound(Field::Second, secs % 60)?,
             i32::try_from(count % 1_000_000_000).map_err(|_| Miss::Shape)?,
         );
-        match self.of_day.replace(read) {
-            Some(held) if held != read => Err(Miss::Shape),
+        agree(&mut self.of_day, read)
+    }
+
+    /// Gives the clock the time `N`, `H`, `h` and `a` read, or says two of them disagree,
+    /// whatever their order, as java.time does.
+    fn settle_clock(&mut self) -> Result<(), TimeError> {
+        if let Some((h, m, s, ns)) = self.of_day {
+            if self.meridiem.is_some_and(|half| noon_side(half, h) != h) {
+                return Err(miss());
+            }
+            agree(&mut self.hour, h)?;
+            agree(&mut self.minute, m)?;
+            agree(&mut self.second, s)?;
+            agree(&mut self.nanos, ns)?;
+        }
+        match (self.hour, self.twelve) {
+            (Some(hour), Some(h)) if h != hour && (h > 12 || h % 12 != hour % 12) => {
+                return Err(miss());
+            }
+            (None, Some(h)) => self.hour = Some(self.meridiem.map_or(h, |m| noon_side(m, h))),
+            _ => {}
+        }
+        match (self.hour, self.meridiem) {
+            // `14:30 AM`
+            (Some(hour), Some(m)) if noon_side(m, hour) != hour => {
+                Err(TimeError::Range(RangeError::Impossible))
+            }
             _ => Ok(()),
         }
     }
 
-    /// Gives the clock the time `N` read, or says another letter read another, whatever their
-    /// order, as java.time does. `h` with no `a` is the 12-hour clock's hour, and `N`'s stands.
-    fn take_nano_of_day(&mut self) -> bool {
-        let Some((h, m, s, ns)) = self.of_day else {
-            return true;
-        };
-        let twelve = !self.hour_of_day && self.meridiem.is_none();
-        let hour = self.hour.unwrap_or(h);
-        let agrees = (hour == h || (twelve && hour % 12 == h % 12))
-            && self.meridiem.is_none_or(|half| noon_side(half, h) == h)
-            && self.minute.unwrap_or(m) == m
-            && self.second.unwrap_or(s) == s
-            && self.nanos.unwrap_or(ns) == ns;
-        self.set_hour_of_day(h);
-        (self.minute, self.second, self.nanos) = (Some(m), Some(s), Some(ns));
-        agrees
-    }
-
-    fn set_meridiem(&mut self, m: Meridiem) {
-        if !self.hour_of_day {
-            self.hour = self.hour.map(|hour| noon_side(m, hour));
-        }
-        self.meridiem = Some(m);
-    }
-
-    /// Whether an hour of the day and a meridiem were both read and fall on different sides of
-    /// noon, as `14:30 AM` does, which java.time refuses.
-    const fn clock_conflicts(&self) -> bool {
-        match (self.hour_of_day, self.hour, self.meridiem) {
-            (true, Some(hour), Some(m)) => noon_side(m, hour) != hour,
-            _ => false,
-        }
-    }
-
-    fn broken_down(&self) -> Result<BrokenDownTime, jiff::Error> {
+    fn broken_down(&self, year: Option<i16>) -> Result<BrokenDownTime, jiff::Error> {
         let mut tm = BrokenDownTime::default();
-        tm.set_year(self.year.map(|year| if self.bc { 1 - year } else { year }))?;
+        tm.set_year(year)?;
         tm.set_month(self.month)?;
         tm.set_day(self.day)?;
         tm.set_day_of_year(self.day_of_year)?;
@@ -592,6 +604,18 @@ impl Fields {
         tm.set_second(self.second)?;
         tm.set_subsec_nanosecond(self.nanos)?;
         Ok(tm)
+    }
+}
+
+/// Holds `read` in `slot`, or says the field was read before as another value.
+#[inline]
+fn agree<T: Copy + PartialEq>(slot: &mut Option<T>, read: T) -> Result<(), Miss> {
+    match *slot {
+        Some(held) if held != read => Err(Miss::Shape),
+        _ => {
+            *slot = Some(read);
+            Ok(())
+        }
     }
 }
 
@@ -606,13 +630,15 @@ impl<'i> Path<'i> {
     /// The instant this path read, where it took the whole of `input` and
     /// `seen` holds its letters.
     fn finish(mut self, input: &[u8], d: &TimeDefaults, seen: Facts) -> Result<Stamp, TimeError> {
-        if self.at != input.len() || !self.fields.take_nano_of_day() {
+        if self.at != input.len() {
             return Err(miss());
         }
-        if self.fields.clock_conflicts() {
-            return Err(TimeError::Range(RangeError::Impossible));
+        if self.unknown_zone {
+            return Err(TimeError::Zone(ZoneError::Unknown));
         }
-        let mut tm = self.fields.broken_down().map_err(TimeError::read)?;
+        self.fields.settle_clock()?;
+        let year = self.fields.settled_year()?;
+        let mut tm = self.fields.broken_down(year).map_err(TimeError::read)?;
         let named;
         let zone = match self.zone {
             None => None,
@@ -622,18 +648,36 @@ impl<'i> Path<'i> {
                 Some(TextZone::Named(&named))
             }
         };
+        // java.time takes an offset before the zone beside it.
+        let zone = self.offset.map(TextZone::Fixed).or(zone);
         // `hh` with no `a` drops the clock, but not the time `N` gave.
         let clock = match self.fields.of_day {
             Some(_) => Clock::Kept,
             None => seen.clock(),
         };
-        let dt = civil(
-            &mut tm,
-            (d, zone),
-            (seen.year(), self.fields.year_digits),
-            clock,
-        )?;
+        let dt = civil(&mut tm, (d, zone), seen.year(), clock)?;
+        let date = dt.date();
+        let Fields { month, day, .. } = self.fields;
+        // jiff reads `D` alone where the month or the day beside it is missing.
+        if let Some(n) = self.fields.day_of_year
+            && (n != date.day_of_year()
+                || month.is_some_and(|m| m != date.month())
+                || day.is_some_and(|d| d != date.day()))
+        {
+            return Err(miss());
+        }
         place(dt, zone, d)
+    }
+
+    /// Holds the last zone read, and a name before it still has to be a zone's.
+    fn set_zone(&mut self, kind: ZoneText, zone: ZoneRead<'i>) -> Result<(), Miss> {
+        if let (ZoneText::Offset(_), ZoneRead::Fixed(offset)) = (kind, zone) {
+            agree(&mut self.offset, offset)?;
+        }
+        if let Some(ZoneRead::Named(name)) = self.zone.replace(zone) {
+            self.unknown_zone |= resolve_named(name, Spelling::Exact).is_err();
+        }
+        Ok(())
     }
 
     fn read(&mut self, step: Step, input: &'i [u8]) -> Result<(), Miss> {
@@ -651,52 +695,51 @@ impl<'i> Path<'i> {
                 text.len()
             }
             Step::Era if rest.starts_with(b"AD") => {
-                f.bc = false;
+                agree(&mut f.bc, false)?;
                 2
             }
             Step::Era if rest.starts_with(b"BC") => {
-                f.bc = true;
+                agree(&mut f.bc, true)?;
                 2
             }
-            Step::Year => {
+            Step::Year { wide, of_era } => {
                 let sign = usize::from(matches!(rest.first(), Some(b'+' | b'-')));
                 let (n, used) = number(&rest[sign..], 4)?;
+                if wide && rest[sign..sign + used].trim_ascii_start().len() < 4 {
+                    return Err(Miss::ShortYear);
+                }
                 let year: i16 = bound(Field::Year, n)?;
-                f.year = Some(if rest.first() == Some(&b'-') {
-                    -year
-                } else {
-                    year
-                });
-                f.year_digits = year_digits(&rest[sign..sign + used]);
+                let negative = rest.first() == Some(&b'-');
+                f.set_year(of_era, if negative { -year } else { year })?;
                 sign + used
             }
-            Step::Year2 => {
+            Step::Year2 { of_era } => {
                 let (n, used) = number(rest, 2)?;
-                f.year = Some(bound(Field::Year, n + 2000)?);
+                f.set_year(of_era, bound(Field::Year, n + 2000)?)?;
                 used
             }
             Step::Month => {
                 let (n, used) = number(rest, 2)?;
-                f.month = Some(bound(Field::Month, n)?);
+                agree(&mut f.month, bound(Field::Month, n)?)?;
                 used
             }
             Step::MonthAbbrev => {
-                f.month = Some(name(rest, Names::Month { full: false })?.0);
+                agree(&mut f.month, name(rest, Names::Month { full: false })?.0)?;
                 3
             }
             Step::MonthName => {
                 let (i, used) = name(rest, Names::Month { full: true })?;
-                f.month = Some(i);
+                agree(&mut f.month, i)?;
                 used
             }
             Step::Day => {
                 let (n, used) = number(rest, 2)?;
-                f.day = Some(bound(Field::Day, n)?);
+                agree(&mut f.day, bound(Field::Day, n)?)?;
                 used
             }
             Step::DayOfYear => {
                 let (n, used) = number(rest, 3)?;
-                f.day_of_year = Some(bound(Field::DayOfYear, n)?);
+                agree(&mut f.day_of_year, bound(Field::DayOfYear, n)?)?;
                 used
             }
             Step::WeekdayAbbrev => {
@@ -706,46 +749,43 @@ impl<'i> Path<'i> {
             Step::WeekdayName => name(rest, Names::Weekday { full: true })?.1,
             Step::AmPm => {
                 let half = rest.get(..2).ok_or(Miss::Shape)?;
-                f.set_meridiem(if half.eq_ignore_ascii_case(b"am") {
+                let half = if half.eq_ignore_ascii_case(b"am") {
                     Meridiem::AM
                 } else if half.eq_ignore_ascii_case(b"pm") {
                     Meridiem::PM
                 } else {
                     return Err(Miss::Shape);
-                });
+                };
+                agree(&mut f.meridiem, half)?;
                 2
             }
             Step::Hour(twelve) => {
                 let (n, used) = number(rest, 2)?;
-                let hour = bound(Field::Hour, n)?;
-                if twelve {
-                    f.set_hour(hour);
-                } else {
-                    f.set_hour_of_day(hour);
-                }
+                let slot = if twelve { &mut f.twelve } else { &mut f.hour };
+                agree(slot, bound(Field::Hour, n)?)?;
                 used
             }
             Step::ClockHour => {
                 let (n, used) = number(rest, 2)?;
                 // The clock hour of the day runs 1 to 24, and 24 is hour 0.
                 let hour: i8 = bound(Field::ClockHour, n)?;
-                f.set_hour_of_day(hour % 24);
+                agree(&mut f.hour, hour % 24)?;
                 used
             }
             Step::Hour12 => {
                 let (n, used) = number(rest, 2)?;
-                f.set_hour(bound(Field::Hour12, n)?);
+                agree(&mut f.twelve, bound(Field::Hour12, n)?)?;
                 used
             }
             Step::Minute => {
                 let (n, used) = number(rest, 2)?;
-                f.minute = Some(bound(Field::Minute, n)?);
+                agree(&mut f.minute, bound(Field::Minute, n)?)?;
                 used
             }
             Step::Second => {
                 let (n, used) = number(rest, 2)?;
                 // strtime reads a leap second as 59.
-                f.second = Some(bound::<i8>(Field::Second, n)?.min(59));
+                agree(&mut f.second, bound::<i8>(Field::Second, n)?.min(59))?;
                 used
             }
             Step::Fraction(exact) => {
@@ -753,12 +793,12 @@ impl<'i> Path<'i> {
                 if n == 0 || exact.is_some_and(|exact| n < exact) {
                     return Err(Miss::Shape);
                 }
-                f.nanos = Some(nanos(&rest[..n]));
+                agree(&mut f.nanos, nanos(&rest[..n]))?;
                 n
             }
             Step::Zone(kind) => {
                 let (zone, used) = text_zone(rest, kind).ok_or(Miss::Zone)?;
-                self.zone = Some(zone);
+                self.set_zone(kind, zone)?;
                 used
             }
             Step::Skip { min, max } => {
@@ -773,7 +813,8 @@ impl<'i> Path<'i> {
                 if n == 0 {
                     return Err(Miss::Shape);
                 }
-                f.nanos = Some(i32::try_from(num(&rest[..n])).map_err(|_| Miss::Shape)?);
+                let count = i32::try_from(num(&rest[..n])).map_err(|_| Miss::Shape)?;
+                agree(&mut f.nanos, count)?;
                 n
             }
             Step::DayNanos => {
@@ -807,6 +848,8 @@ const fn context_or(skipped: TimeError, taken: TimeError) -> TimeError {
 enum Miss {
     Shape,
     Zone,
+    /// Fewer than four digits under `yyyy`.
+    ShortYear,
     /// A number outside the range strtime holds the unit to.
     Range(Field),
 }
@@ -816,6 +859,7 @@ impl From<Miss> for TimeError {
         match miss {
             Miss::Shape => Self::Shape("a timestamp in the Java pattern"),
             Miss::Zone => Self::Shape("a zone the Java pattern reads"),
+            Miss::ShortYear => Self::Shape("a 4-digit year"),
             Miss::Range(field) => Self::Range(RangeError::of(field)),
         }
     }
@@ -841,9 +885,8 @@ fn name(rest: &[u8], names: Names) -> Result<(i8, usize), Miss> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Year {
+    /// `y` or `u`.
     Plain,
-    /// `yyyy`: four digits at least, so `23` falls through to a `yy` format.
-    Wide,
     /// `Y`: the week-based year, which names no month or day, so the date is
     /// the Sunday on or before 1 January.
     WeekBased,
@@ -854,7 +897,7 @@ enum Year {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Clock {
     Kept,
-    /// Java resolves no time from `h` with no `a`, or from a second or fraction
+    /// Java resolves no time from `h` alone with no `a`, or from a second or fraction
     /// with no unit above it, so the date is read at midnight.
     Dropped,
 }
@@ -867,37 +910,17 @@ fn to_date(tm: &BrokenDownTime) -> Result<Date, TimeError> {
     tm.to_date().map_err(TimeError::read)
 }
 
-/// The digits in `number`, the text a year step read: all of it but the white space before them.
-fn year_digits(number: &[u8]) -> u8 {
-    let lead = number
-        .iter()
-        .take_while(|b| b.is_ascii_whitespace())
-        .count();
-    u8::try_from(number.len() - lead).unwrap_or(u8::MAX)
-}
-
-/// The date and time `tm` gives, as Java resolves a reading with these letters. `digits` is
-/// how many the year was written with.
+/// The date and time `tm` gives, as Java resolves a reading with these letters.
 fn civil(
     tm: &mut BrokenDownTime,
     (d, zone): (&TimeDefaults, Option<TextZone<'_>>),
-    (year, digits): (Year, u8),
+    year: Year,
     clock: Clock,
 ) -> Result<DateTime, TimeError> {
     // Java resolves the date from its numbers and ignores a day name that disagrees.
     tm.set_weekday(None);
     let date = match year {
         Year::WeekBased => week_start(tm.year().ok_or_else(miss)?).map_err(TimeError::read)?,
-        Year::Wide => {
-            if tm.year().is_none() {
-                return Err(miss());
-            }
-            if digits < 4 {
-                return Err(TimeError::Shape("a 4-digit year"));
-            }
-            first_of_year(tm).map_err(TimeError::read)?;
-            to_date(tm)?
-        }
         Year::Plain => {
             first_of_year(tm).map_err(TimeError::read)?;
             to_date(tm)?
@@ -1426,8 +1449,11 @@ fn lower(tok: Tok, ctx: Ctx) -> Result<Step, String> {
         ('X', 1..=5) | ('Z', 5) => Step::Zone(ZoneText::Offset(Zulu::Accepted)),
         ('x', 1..=5) | ('Z', 1..=3) => Step::Zone(ZoneText::Offset(Zulu::Refused)),
         ('G', 1..=3) => Step::Era,
-        ('y' | 'u' | 'Y', 2) => Step::Year2,
-        ('y' | 'u' | 'Y', _) => Step::Year,
+        ('y' | 'u' | 'Y', 2) => Step::Year2 { of_era: c == 'y' },
+        ('y' | 'u' | 'Y', _) => Step::Year {
+            wide: c != 'Y' && n >= 4,
+            of_era: c == 'y',
+        },
         ('M' | 'L', 1 | 2) => Step::Month,
         ('M' | 'L', 3) => Step::MonthAbbrev,
         ('M' | 'L', 4) => Step::MonthName,

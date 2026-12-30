@@ -37,16 +37,17 @@ from grippo import (
 MANIFEST = Path(__file__).resolve().parents[1] / "Cargo.toml"
 
 
-# `import *` leaves these, which would replace the caller's own `re` and `score`.
-BY_NAME = {"re", "score"}
+# `import *` leaves these, which would replace the caller's own `re`, `regex` and `score`.
+BY_NAME = {"re", "regex", "score"}
 
 
 def test_every_public_name_is_exported() -> None:
     for name in [*grippo.__all__, *BY_NAME]:
         getattr(grippo, name)
     public = {n for n in vars(grippo) if not n.startswith("_")}
-    # `check` is there once a test has imported it.
-    assert set(grippo.__all__) == public - BY_NAME - {"TYPE_CHECKING", "sys", "check"}
+    # `check` and `pygrok` are there once a test has imported them.
+    unlisted = {"TYPE_CHECKING", "sys", "check", "pygrok"}
+    assert set(grippo.__all__) == public - BY_NAME - unlisted
     assert set(dir(grippo)) >= {*grippo.__all__, *BY_NAME, "__version__"}
     assert len(grippo.__all__) == len(set(grippo.__all__))
     assert "__version__" not in grippo.__all__
@@ -79,6 +80,20 @@ def test_one_module_loads_no_other() -> None:
     )
     loaded = {name for name in run.stdout.split() if name.startswith("grippo")}
     assert loaded == {"grippo", "grippo._grippo", "grippo.re"}
+
+
+def test_the_package_lists_its_members_where_regex_is_absent() -> None:
+    script = (
+        "import inspect, sys; sys.modules['regex'] = None; import grippo;"
+        "print(*dict(inspect.getmembers(grippo)))"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        encoding="utf-8",
+        check=True,
+    )
+    assert BY_NAME - {*run.stdout.split()} == {"regex"}
 
 
 @pytest.mark.parametrize(
@@ -131,6 +146,21 @@ def test_a_name_grippo_lacks_is_an_attribute_error() -> None:
 
 def test_the_version_is_the_wheels() -> None:
     assert grippo.__version__ == importlib.metadata.version("grippo")
+
+
+def test_the_wheel_carries_the_licence_of_each_part_copied_in() -> None:
+    root = Path(__file__).parents[2]
+    ours = root / "grippo-py/LICENSES"
+    carried = {
+        path.name: path.read_text(encoding="utf-8")
+        for path in importlib.metadata.files("grippo") or []
+        if ".dist-info/licenses/" in path.as_posix()
+    }
+    assert carried == {
+        path.name: path.read_text(encoding="utf-8") for path in ours.iterdir()
+    }
+    for path in (root / "crates/grippo/LICENSES").iterdir():
+        assert carried[path.name] == path.read_text(encoding="utf-8")
     crate = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["package"]["version"]
     # The wheel writes a prerelease such as 1.2.0-beta.1 as 1.2.0b1.
     assert grippo.__version__.startswith(crate.split("-")[0])

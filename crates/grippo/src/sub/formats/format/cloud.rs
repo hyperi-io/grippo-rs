@@ -22,13 +22,12 @@
 //! oldest layout, and fields past the last name are dropped.
 
 use std::ops::Range;
-use std::sync::LazyLock;
 
-use memchr::memmem::Finder;
-use memchr::{memchr, memchr_iter, memrchr, memrchr_iter};
+use memchr::{memchr, memchr_iter, memchr2, memrchr_iter};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::sub::core::Brief;
 use crate::sub::core::tier::Tier;
 use crate::sub::parser::parse::{
     FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, trim_end_by,
@@ -199,13 +198,13 @@ pub enum CloudLogError {
     #[error("the flow log format names no field")]
     Empty,
     /// A word of the format isn't `${field}`.
-    #[error("{0:?} in a flow log format is not ${{field}}")]
+    #[error("{:?} in a flow log format is not ${{field}}", Brief(.0))]
     Word(String),
     /// The name's format isn't a cloud log layout.
-    #[error("parser name {0:?} is not aws_alb, aws_nlb, aws_elb, aws_s3 or aws_vpc_flow")]
+    #[error("parser name {:?} is not aws_alb, aws_nlb, aws_elb, aws_s3 or aws_vpc_flow", Brief(.0))]
     Name(String),
     /// A format string for a layout other than `aws_vpc_flow`.
-    #[error("{0:?} takes no format: only aws_vpc_flow does")]
+    #[error("{:?} takes no format: only aws_vpc_flow does", Brief(.0))]
     Format(String),
 }
 
@@ -325,49 +324,71 @@ impl CloudLog {
     }
 }
 
-/// The end of one quoted value and the start of the next.
-static GAP: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(b"\" \""));
-
 /// Where the quoted value of the S3 field `name` closes in `rest`, the bytes after its opening
 /// quote. AWS leaves a quote a client sent as it is, so a request or a referer closes at the first
 /// quote the next fields follow as AWS writes them, and a user agent at the line's last one.
-/// `None` for a request that could close at two, or a user agent the referer could run into.
+/// `None` for a request that could close at two, a user agent the referer could run into, or any
+/// other field, as AWS quotes none.
 fn s3_close(name: &str, rest: &[u8]) -> Option<usize> {
-    if !matches!(name, "request_uri" | "referer") {
-        // A client can write the columns after it into a user agent.
-        let ends = |at: &usize| matches!(rest.get(at + 1), None | Some(b' '));
-        let end = memrchr_iter(b'"', rest).find(ends)?;
-        return GAP.find(&rest[..end]).is_none().then_some(end);
-    }
     // The fields before the next quoted one.
-    let plain = if name == "referer" { 0 } else { 6 };
-    let last = memrchr(b'"', rest)?;
+    let plain = match name {
+        "request_uri" => 6,
+        "referer" => 0,
+        "user_agent" => {
+            // A client can write the columns after it into a user agent.
+            let ends = |at: &usize| matches!(rest.get(at + 1), None | Some(b' '));
+            let end = memrchr_iter(b'"', rest).find(ends)?;
+            let opens = |q: usize| {
+                let gap = rest[q + 1..end].iter().take_while(|&&b| b == b' ').count();
+                gap > 0 && rest[q + 1 + gap..end].first() == Some(&b'"')
+            };
+            return (!memchr_iter(b'"', &rest[..end]).any(opens)).then_some(end);
+        }
+        _ => return None,
+    };
     // Whether a quote follows the fields after a close at `at`, or `None` where they don't fit.
     // Each is a number or `-` but the second, the error code.
     let quoted = |at: usize| {
         let after = rest[at + 1..].strip_prefix(b" ")?;
-        let mut n = 0;
-        for (i, &b) in after.iter().enumerate() {
+        let (mut n, mut i) = (0, 0);
+        while let Some(&b) = after.get(i) {
             match b {
+                b' ' if i == 0 || after[i - 1] == b' ' => {}
                 b'"' => return (n == plain).then_some(true),
                 b'-' if n == plain => {
                     // One with no quotes follows a referer only where no quote does.
                     let bare = matches!(after.get(i + 1), None | Some(b' '));
-                    return (bare && (plain > 0 || at == last)).then_some(false);
+                    let last = || memchr(b'"', after).is_none();
+                    return (bare && (plain > 0 || last())).then_some(false);
                 }
                 _ if n == plain => return None,
                 b' ' => n += 1,
+                // A host id after a user agent stands here too, at 76 bytes.
+                _ if n == 1 => i += memchr2(b' ', b'"', &after[i..])? - 1,
                 b'-' | b'0'..=b'9' => {}
-                _ if n == 1 => {}
                 _ => return None,
             }
+            i += 1;
         }
         None
     };
     let at = memchr_iter(b'"', rest).find(|&at| quoted(at).is_some())?;
     // The user agent tells on a referer that could close at two.
-    let mut others = memchr_iter(b'"', &rest[at + 1..last.max(at + 1)]);
-    let twice = plain > 0 && others.any(|q| quoted(at + 1 + q) == Some(true));
+    let mut others = memchr_iter(b'"', &rest[at + 1..]).map(|q| at + 1 + q);
+    // A version id or a user agent can read as a request's fields, but not all the way to a
+    // version id of its own.
+    let whole = |at: usize| {
+        let mut columns = rest[at + 1..]
+            .split(|&b| b == b' ')
+            .filter(|c| !c.is_empty());
+        let status = |c: &[u8]| c.len() == 3 && c.iter().all(u8::is_ascii_digit);
+        columns.next().is_some_and(status)
+            && columns
+                .nth(6)
+                .is_some_and(|agent| agent == b"-" || agent[0] == b'"')
+            && columns.next().is_some()
+    };
+    let twice = plain > 0 && others.any(|q| quoted(q).is_some_and(|quote| quote || whole(q)));
     (!twice).then_some(at)
 }
 
@@ -434,7 +455,12 @@ impl Parser for CloudLog {
             if i >= line.len() {
                 break;
             }
-            let Some((span, next)) = value(line, i, s3.then_some(name)) else {
+            // JSON that holds an S3 line has a quote before the bucket's owner.
+            let json = |span: &Range<usize>| {
+                s3 && written == 0 && memchr(b'"', &line[span.clone()]).is_some()
+            };
+            let found = value(line, i, s3.then_some(name)).filter(|(span, _)| !json(span));
+            let Some((span, next)) = found else {
                 out.rollback(mark);
                 return Err(ParseError::Malformed {
                     offset: i,

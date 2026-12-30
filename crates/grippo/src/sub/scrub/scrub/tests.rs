@@ -2504,6 +2504,14 @@ fn an_unknown_id_is_named_with_its_list() {
         "scrub: unknown rule ids: only_rules names \"github-pta\", only_rules names \"email\", \
          without_rules names \"credit-cards\""
     );
+    let many: Vec<String> = (0..100).map(|i| format!("no-rule-{i}")).collect();
+    let err = ScrubRules::builder()
+        .only_rules(&many)
+        .build(&config)
+        .unwrap_err();
+    assert_eq!(named(&err).len(), many.len());
+    let text = err.to_string();
+    assert!(text.len() <= 1024, "{} bytes: {text}", text.len());
     let err = ScrubRules::new(&config)
         .unwrap()
         .policy()

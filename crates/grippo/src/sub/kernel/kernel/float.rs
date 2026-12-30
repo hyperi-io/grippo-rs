@@ -32,15 +32,13 @@ const WHOLE: i64 = 9_007_199_254_740_992;
 /// `x` as the nearest integer, ties to even, by the instruction C's `llrint` compiles to on x86-64
 /// (`cvtsd2si`). A NaN and an `x` past `i64` give `i64::MIN`, which every caller's size test
 /// refuses.
-#[allow(unsafe_code, reason = "one instruction")]
 #[inline(always)]
 #[must_use]
 pub fn nearest(x: f64) -> i64 {
     cfg_select! {
         all(target_arch = "x86_64", target_feature = "sse2") => {
             use core::arch::x86_64::{_mm_cvtsd_si64, _mm_set_sd};
-            // SAFETY: the arm builds only for a target with SSE2, which the instruction needs.
-            unsafe { _mm_cvtsd_si64(_mm_set_sd(x)) }
+            trust_me!("this arm builds only with SSE2", _mm_cvtsd_si64(_mm_set_sd(x)))
         }
         _ => nearest_portable(x),
     }

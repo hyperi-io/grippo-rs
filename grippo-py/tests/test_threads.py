@@ -45,8 +45,10 @@ from grippo import (
     url_passwords,
     url_userinfos,
 )
+from grippo._grippo import _PygrokMatcher
 from grippo.framing import Frame
 from grippo.grok import Grok
+from grippo.pygrok import Grok as Pygrok
 from grippo.text import collapse_whitespace
 
 GIL_BUILD = not sysconfig.get_config_var("Py_GIL_DISABLED")
@@ -56,6 +58,7 @@ LINE = "2026-12-06T10:00:00Z web-1 sshd[411]: from 10.1.2.3 mac 00:1b:63:84:45:e
 SCRUBBER = Scrubber()
 MATCHER = StrMatcher(r"\d{1,3}(\.\d{1,3}){3} .* never")
 IPV4 = Field("IPV4")
+PYGROK = Pygrok("%{WORD:w} never")
 LITERALS = LiteralSet(["sshd", "mac", "10.1.2.3", "never"])
 # Every run of `a` is a literal, so a text of `a` matches at each start many times over.
 DENSE_LITERALS = ["a" * n for n in range(1, 65)]
@@ -105,6 +108,7 @@ BOUNDED = {
     "url_passwords": lambda t: url_passwords(t),
     "url_userinfos": lambda t: url_userinfos(t),
     "collapse_whitespace": lambda t: collapse_whitespace(t),
+    "pygrok.Grok.match": lambda t: PYGROK.match(t),
 }
 # The scrubbers release the GIL whatever the length.
 ALWAYS = {
@@ -325,6 +329,7 @@ COMPILES = {
     "StrMatcher": lambda: StrMatcher("a"),
     "LiteralSet": lambda: LiteralSet(["abc", "def"], boundary=True),
     "ScrubRules": lambda: ScrubRules(layers=["field"]),
+    "pygrok.Grok": lambda: _PygrokMatcher("a", []),
     "ScrubRules.policy": lambda: RULES.policy(layers=["field"]),
 }
 

@@ -10,8 +10,8 @@
 //! reads one, from raw JSON in one pass or from a parsed `Mapping`.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fmt::Display;
 
+use grippo::__private::Brief;
 use grippo::json::{MAX_DEPTH, Paths, Slot, Wanted, depth_within, read_keys};
 use grippo::path::{Path, PathStep, push_key};
 use memchr::{memchr, memmem};
@@ -224,8 +224,8 @@ fn spelled(steps: &[Step]) -> String {
 }
 
 /// The steps of `path`, a `ValueError` that calls it `name` where it has no one list of them.
-fn steps_of(path: &Path, name: &dyn Display) -> PyResult<Vec<Step>> {
-    let bad = |why: &str| PyValueError::new_err(format!("path {name}: {why}"));
+fn steps_of(path: &Path, name: impl Fn() -> String) -> PyResult<Vec<Step>> {
+    let bad = |why: &str| PyValueError::new_err(format!("path {}: {why}", name()));
     path.to_steps()
         .ok_or_else(|| bad("no one list of steps"))?
         .into_iter()
@@ -248,13 +248,19 @@ fn read_slot(slot: Slot<'_>) -> Result<Read, Fault> {
 }
 
 impl PathSet {
+    /// The fault for a repeat of the key at step `at` of path `i`.
+    fn repeats(&self, i: usize, at: usize) -> Fault {
+        let steps = &self.steps[i];
+        Fault::Repeated(spelled(&steps[..=at]), spelled(&steps[at..=at]))
+    }
+
     /// Every path read from the JSON record `bytes`.
     fn read_bytes(&self, bytes: &[u8]) -> Result<Vec<Read>, Fault> {
         if !depth_within(bytes, MAX_DEPTH) {
             return Err(Fault::TooDeep);
         }
         if let Some((i, at)) = self.guard.repeated(bytes, None) {
-            return Err(Fault::Repeated(spelled(&self.steps[i][..=at])));
+            return Err(self.repeats(i, at));
         }
         self.paths
             .read(bytes, |values| values.iter().map(read_slot).collect())
@@ -266,7 +272,7 @@ impl PathSet {
             return Err(Fault::TooDeep);
         }
         if let Some((i, at)) = self.guard.repeated(bytes, Some(keep)) {
-            return Err(Fault::Repeated(spelled(&self.steps[i][..=at])));
+            return Err(self.repeats(i, at));
         }
         let mut wanted = Wanted::default();
         for (i, _) in keep.iter().enumerate().filter(|&(_, &kept)| kept) {
@@ -305,12 +311,12 @@ impl PathSet {
                 let item = item?;
                 if let Some(path) = as_kind::<PyPath>(&item) {
                     let path = path.get().inner();
-                    steps.push(steps_of(path, path)?);
+                    steps.push(steps_of(path, || Brief(path.to_string()).to_string())?);
                     parsed.push(path.clone());
                 } else {
                     let text = readable(item.cast::<PyString>()?)?;
                     let path = path_of(&text, dots_only)?;
-                    steps.push(steps_of(&path, &format_args!("{text:?}"))?);
+                    steps.push(steps_of(&path, || format!("{:?}", Brief(&text)))?);
                     parsed.push(path);
                 }
             }

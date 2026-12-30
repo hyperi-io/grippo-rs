@@ -12,6 +12,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use grippo::__private::Brief;
 use grippo::strmatch::{
     BacktrackLimitError as RustLimit, BuildError, Captures, Dialect, Hold, Match as Span,
     OnBelowMin, ReplaceSyntax, StrMatcher as RustMatcher, StrMatcherBuilder, Tier,
@@ -26,7 +27,7 @@ use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, intern, pyclass, pymethods
 use smallvec::{SmallVec, smallvec};
 
 use crate::arguments::{DIALECTS, as_kind, named, word_for};
-use crate::errors::{BacktrackLimitError, classed, guarded};
+use crate::errors::{BacktrackLimitError, classed, guarded, value_error};
 use crate::fields::{hand_over, resolve};
 use crate::gil::detached_over;
 use crate::indices::{Indices, byte_of, chars, len_of};
@@ -369,7 +370,7 @@ impl Options {
             let tier = Tier::ALL
                 .iter()
                 .find(|t| t.to_string().eq_ignore_ascii_case(name))
-                .ok_or_else(|| PyValueError::new_err(format!("no tier named {name:?}")))?;
+                .ok_or_else(|| PyValueError::new_err(format!("no tier named {:?}", Brief(name))))?;
             builder = builder.min_tier(*tier);
         }
         Ok(Self { builder, dialect })
@@ -381,7 +382,7 @@ impl Options {
 }
 
 pub fn build_error(e: &BuildError) -> PyErr {
-    PyValueError::new_err(e.to_string())
+    value_error(e)
 }
 
 /// A regex pattern, built once.

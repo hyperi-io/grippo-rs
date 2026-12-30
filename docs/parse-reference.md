@@ -52,7 +52,7 @@ The readers take the same names: `record::Fields`, a hop's `field("...")`, scrub
 
 ## Errors
 
-Every grippo error but `grippo::regex::Error` implements `Classify`. `error.class()` gives its `ErrorClass` with no match on the crate's own variants: `malformed`, `missing`, `limit`, `type`, `range`, `refused`, `state` or `external`, the same words in every crate. A third-party error sits behind `source()`, boxed, so a dependency's next major isn't a change to grippo's types. `ResolveError::Settings`, `ProtobufError::Descriptor`, `GrokError::Json` and `regex::Error` keep only its text.
+Every grippo error implements `Classify`, but for `grippo::regex::Error` and `grippo::grok_crate::Error`, which copy another crate's. `error.class()` gives its `ErrorClass` with no match on the crate's own variants: `malformed`, `missing`, `limit`, `type`, `range`, `refused`, `state` or `external`, the same words in every crate. A third-party error sits behind `source()`, boxed, so a dependency's next major isn't a change to grippo's types. `ResolveError::Settings`, `ProtobufError::Descriptor`, `GrokError::Json` and `regex::Error` keep only its text.
 
 A parser of yours returns `ParseError::Malformed`, `ParseError::Incomplete` for a record whose input ends before it closes, or `ParseError::Limit` where they fit, and `ParseError::Other { class, source }` for any other failure.
 

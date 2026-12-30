@@ -2,6 +2,31 @@
 
 <!-- doc-age: history -->
 
+## To 0.5.13
+
+- The `grok` feature adds `grippo::grok_crate`: the grok crate's API, default patterns and answers. Change `use grok::Grok` to `use grippo::grok_crate::Grok`, except where another crate takes the type ([moving from the grok crate](grok-crate.md)).
+- Python's `grippo.pygrok` has pygrok 1.0.0's `Grok`, default patterns and answers. Change `from pygrok import Grok` to `from grippo.pygrok import Grok`, and keep the `regex` package installed ([moving from pygrok](pygrok.md)).
+- In Python, `from grippo import regex` runs common patterns of the `regex` package on grippo. Keep `regex` installed ([in place of `regex`](python.md#in-place-of-regex)).
+- `field::Edge` has two more checks. A grok definition holding `(?<!\\)` runs on the native steps through `NoBackslashBefore`.
+- `field::Edge::relaxed` leaves `(?:)` where it takes out a check that a quantifier follows, so `a(?![0-9])*b` no longer becomes `a*b`. `Edge::holds` takes a position past the end of the text.
+- `grippo::grok_crate` returns `Error::RegexCompilationFailed` for a pattern it refuses, and the text says why.
+- `GrokBuildError::Backtracking` is there without the `backtracking` feature.
+- A grok line where a field could end in two places runs on the native steps when the first end works. It gave the same fields on the regex.
+- An `aws_s3` line may have more than one space between its columns. A line that reads two ways is `Malformed` however many there are, and so is JSON that holds an S3 line.
+- An error's text cuts a name over 64 bytes and ends it in `...`, and a message past 1 KB loses its middle. Take a long name from the error's field, which holds all of it. `grok_crate::Error` keeps the grok crate's text, a long name whole in it, and a matcher's build error quotes its whole pattern in Rust. The error of `xml::RecordSpec`'s `TryFrom<String>` is the text alone.
+- In Python, `ResolveError.name`, `XmlError.label` and `Refusal.why` hold a long name whole. A plain `ValueError` or `TypeError` has only the cut text, and a `TypeError` for an argument of the wrong type can still print a type's name whole.
+- In Python, the error for a repeated key names the key as well when its path is cut.
+- In Python, `str()` of a `Refusal` or `ParseError` you build gives text whatever its fields hold.
+- In Python, a `width` or `prefix_len` out of range is a `ValueError` at any size, where some were an `OverflowError`.
+- In Python, `convert.to_bool` and `convert.to_ip` fail with the `kind` `not_boolean` or `not_ip` on an `int` past the digit limit, where it was `out_of_range`.
+- In Python, `UaParser` rejects a JSON array, which it read as a table.
+- A search of a `str` from a byte offset no longer returns a match that splits a character.
+- A Java date pattern that reads one field twice refuses a text where the two values differ, as `yyyy-MM-dd yyyy` does `2023-01-01 2024`. A month or a day has to be the one the `D` day of the year is in, and an `h` agrees with an `H` on either half of the day. A zone name before another zone has to be a real one, the last of two names counts, and a day of the week isn't compared.
+- A Java date pattern with `h`, no `a`, and an `H` or `k` reads the time. It read midnight.
+- A Java date pattern reads each year by its own letters, so `yyyy y` takes `0023 23`, and a `u` beside a `y` is that year or the BC year of it.
+- A Java date pattern with an offset and a region takes the offset, as java.time does. `ZZZZ` counts as a zone name there. `2026-11-01T01:30:00-05:00[America/New_York]` is 06:30Z, where it was 05:30Z.
+- `iter(m)` on a match of `grippo.re` raises `TypeError`, as `re`'s does. It went through the groups in 0.5.12. Write `m.groups()`, with `m[0]` before it for the whole match.
+
 ## To 0.5.12
 
 Scrub masks these, which show in 0.5.11:

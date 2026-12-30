@@ -155,7 +155,7 @@ The compiler doesn't check the module rules below, so a review does.
 The code holds four more:
 
 - Every public error type implements `Classify`, in the module that defines it.
-- Only `kernel` has `unsafe`. The crate root is `#![deny(unsafe_code)]`, every other module is `#![forbid(unsafe_code)]`, and `grippo-macros` takes the workspace's `unsafe_code = "deny"` lint.
+- Only `kernel` has `unsafe`, and its `trust_me!` macro opens every block. It takes the reason, a debug test of it where one is cheap, then the code. The crate root is `#![deny(unsafe_code)]`, every other module is `#![forbid(unsafe_code)]`, and `grippo-macros` takes the workspace's `unsafe_code = "deny"` lint.
 - The code the macros write names `::grippo::__private` alone. The crate root defines `__private`, and re-exports into it from the grok module's own `__private`, `strmatch` and `field`.
 - The crate root re-exports items by name, never `*`.
 
@@ -178,6 +178,13 @@ make test                             # the suite, under nextest
 cargo build --target wasm32-wasip2    # the no-runtime-dependency gate
 ```
 
+Run Miri by hand when you add or change a `trust_me!` in `kernel/pool.rs` or `kernel/json.rs`. It steps through each block the tests reach and fails on undefined behaviour they can't see. It takes about two minutes and CI doesn't run it.
+
+```bash
+rustup toolchain install nightly --component miri,rust-src
+env MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-many-seeds=0..4" cargo +nightly --config 'build.warnings="allow"' miri test -p grippo --lib --features full -- kernel::pool short_and_whole_strings grows_a_full_buffer strings_in_a_buffer_of_text
+```
+
 CI decides. Read the result of each CI job, never a local summary. A push that touches `docs/` or `*.md` alone starts no CI run. A pull request into `main` or `beta` from a branch of this repository always starts one. A pull request from a fork skips CI until a maintainer runs it.
 
 The `dialect-oracle` workflow holds each regex dialect and replacement syntax to its engine run live. It runs on every push to `main` and `beta`, on a pull request that touches a dialect reader, `scripts/dialect_oracle.py`, `scripts/python_tables.py` or `tests/fixtures/dialect/`, and every night. It fails when an engine no longer gives the committed answers, and it checks the Python character tables against CPython.
@@ -190,7 +197,7 @@ The `dialect-oracle` workflow holds each regex dialect and replacement syntax to
 | Negate a file inside an excluded directory in `.gitignore` | Exclude with `.cargo/*` so the negation applies | `.cargo/` excludes the directory, so `!.cargo/config.toml` does nothing and the file never commits |
 | Add a default-feature dependency that needs an OS runtime | Put it behind a feature | The `wasm32-wasip2` build fails, and so does every WASM and PyO3 consumer |
 | Edit `crates/grippo/src/sub/grok/grok/stock.rs` by hand | Change the pattern file and regenerate | The stale-file test fails |
-| Call `unwrap`, `expect` or `panic!` in library code, or write `unsafe` | Return an error. `unsafe` goes in `sub/kernel` alone, with its prior art in the module doc | The workspace lints deny all four. Tests may unwrap |
+| Call `unwrap`, `expect` or `panic!` in library code, or write `unsafe` | Return an error. `unsafe` goes in `sub/kernel` alone, inside `trust_me!`, with its prior art in the module doc | The workspace lints deny all four. Tests may unwrap |
 | Name another product in a comment or a doc | Name the format, protocol or standard (syslog, CEF, an RFC). A wire value grippo must match, a required attribution, and a reference implementation named once where grippo matches its behaviour are the exceptions | Other products' names are their trademarks. Credits live in `NOTICE` and `docs/provenance.md` |
 | Write a number into a doc from memory | Run the bench and copy its output into `docs/benchmarks.md` with the date and build | A figure with no run behind it can't be checked |
 

@@ -26,6 +26,7 @@ use crate::sub::strmatch::strmatch;
 mod classify;
 pub mod compose;
 pub mod grok;
+pub mod grok_crate;
 
 /// What the code `grok!` writes names, under one path the crate root re-exports.
 #[doc(hidden)]

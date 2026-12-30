@@ -2570,6 +2570,12 @@ mod ops {
             (r"(?-u:\xA9)a", "\u{e9}a", &[(1, 3)], &[]),
             (r"(?-u:\xC3|a)", "\u{e9}a", &[(0, 1), (2, 3)], &[(2, 3)]),
             (r"(?-u:[\x80-\xFF]+)", "a\u{e9}b", &[(1, 3)], &[(1, 3)]),
+            (
+                r"b*",
+                "\u{e9}a",
+                &[(0, 0), (1, 1), (2, 2), (3, 3)],
+                &[(0, 0), (2, 2), (3, 3)],
+            ),
         ];
         for (pattern, hay, bytes, text) in rows {
             let m = StrMatcher::new(pattern).unwrap();
@@ -2585,6 +2591,15 @@ mod ops {
                 text.first().copied(),
                 "find_str {pattern} on {hay:?}"
             );
+            for from in 0..hay.len() + 2 {
+                let kept = text.iter().copied().find(|m| m.0 >= from);
+                let got = m.try_find_from_str(hay, from).unwrap();
+                let got = got.map(|g| (g.start, g.end));
+                assert_eq!(
+                    got, kept,
+                    "try_find_from_str {pattern} on {hay:?} from {from}"
+                );
+            }
             assert_eq!(
                 m.is_match_str(hay),
                 !text.is_empty(),
@@ -2600,6 +2615,20 @@ mod ops {
             // Cutting at each kept match never panics.
             let pieces = m.split_str(hay).count();
             assert_eq!(pieces, text.len() + 1, "split_str {pattern} on {hay:?}");
+        }
+        // The match skipped at 1..2 rules out the empty one at its end, but not under Java's rule.
+        for (java, first) in [(false, None), (true, Some((2, 2)))] {
+            let m = StrMatcher::builder()
+                .java_empty_matches(java)
+                .build(r"(?-u:\xA9)|$")
+                .unwrap();
+            let hay = "\u{e9}";
+            assert_eq!(m.find_str(hay).map(|g| (g.start, g.end)), first, "{java}");
+            for (from, want) in [(0, first), (1, Some((2, 2))), (2, Some((2, 2))), (3, None)] {
+                let got = m.try_find_from_str(hay, from).unwrap();
+                let got = got.map(|g| (g.start, g.end));
+                assert_eq!(got, want, "java {java} from {from}");
+            }
         }
     }
 

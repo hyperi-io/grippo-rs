@@ -24,7 +24,6 @@ thread_local! {
 }
 
 /// The patterns a list opted into backtracking, each searched on its own.
-#[cfg(feature = "backtracking")]
 pub(super) struct Backtracking {
     patterns: Vec<Pattern>,
 }
@@ -111,7 +110,6 @@ impl Pattern {
     }
 }
 
-#[cfg(feature = "backtracking")]
 impl Backtracking {
     /// The patterns at places `slow` in the list, from their expansions with
     /// the lookarounds as written, `limit` backtracks a search. `None` for

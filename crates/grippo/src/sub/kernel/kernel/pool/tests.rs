@@ -379,6 +379,19 @@ fn an_exited_owners_value_goes_to_the_next_owner() {
     }
 }
 
+/// While the owner thread lives, a caller on another makes a value of its own, even with the
+/// owner's back in the pool.
+#[test]
+fn a_live_owners_value_is_not_handed_on() {
+    for take in TAKES {
+        let pool = Pool::with_slots(4);
+        let first = take.addr(&pool, || ());
+        let other = on_a_thread_that_exits(|| take.addr(&pool, || ()));
+        assert_ne!(other, first, "{take:?}");
+        assert_eq!(pool.made(), 2, "{take:?}");
+    }
+}
+
 /// Short-lived threads, far past the slot count, each find the value of the
 /// one before.
 #[test]

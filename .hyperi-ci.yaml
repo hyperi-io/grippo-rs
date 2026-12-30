@@ -91,3 +91,4 @@ release:
   enabled: true
   names:
     0.5.11: einstein-rule
+    0.5.13: pickup

@@ -462,6 +462,11 @@ mod tests {
             assert!(m.find_str(&text).is_some() && m.captures_str(&text).is_some());
             assert!(m.captures_into_str(&text, &mut caps));
             assert!(m.try_captures_at_str(&text, 0).unwrap().is_some());
+            assert_eq!(
+                m.try_find_from_str(&text, 2).unwrap(),
+                m.find_iter_str(&text).find(|m| m.start >= 2),
+                "{pattern}"
+            );
             assert!(m.find_iter_str(&text).count() + m.captures_iter_str(&text).count() > 1);
             assert!(m.replace_all_str(&text, &rep).len() <= text.len());
             assert!(m.split_str(&text).count() > 1);

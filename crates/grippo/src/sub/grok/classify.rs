@@ -22,7 +22,9 @@ impl Classify for GrokError {
         match self {
             Self::Unknown(_) => ErrorClass::Missing,
             Self::TooDeep(_) | Self::TooLarge(_) => ErrorClass::Limit,
-            Self::Dialect(_) | Self::Taken(_) | Self::Backreference(_) => ErrorClass::Refused,
+            Self::Dialect(_) | Self::Taken(_) | Self::Backreference(_) | Self::Unread(_) => {
+                ErrorClass::Refused
+            }
             Self::Cycle(_)
             | Self::Malformed(_)
             | Self::Date(_)
@@ -39,9 +41,7 @@ impl Classify for GrokBuildError {
     fn class(&self) -> ErrorClass {
         match self {
             Self::Expand { source, .. } => source.class(),
-            Self::Regex(source) => engine_error_class(source.as_ref()),
-            #[cfg(feature = "backtracking")]
-            Self::Backtracking(source) => engine_error_class(source.as_ref()),
+            Self::Regex(source) | Self::Backtracking(source) => engine_error_class(source.as_ref()),
             Self::Empty => ErrorClass::Malformed,
             Self::Atomic { .. } | Self::NotNative { .. } | Self::Possessive { .. } => {
                 ErrorClass::Refused
@@ -100,6 +100,7 @@ mod tests {
             (GrokError::Dialect(Dialect::Pcre), ErrorClass::Refused),
             (GrokError::Backreference(name()), ErrorClass::Refused),
             (GrokError::Taken(name()), ErrorClass::Refused),
+            (GrokError::Unread("x"), ErrorClass::Refused),
         ];
         for (error, class) in rows {
             assert_eq!(error.class(), class, "{error}");
@@ -107,12 +108,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(
-        not(feature = "backtracking"),
-        allow(unused_mut, reason = "the backtracking row needs the feature")
-    )]
     fn each_build_failure_has_its_class() {
-        let mut rows = vec![
+        let rows = vec![
             (
                 GrokBuildError::Expand {
                     index: 0,
@@ -144,12 +141,11 @@ mod tests {
                 },
                 ErrorClass::Refused,
             ),
+            (
+                GrokBuildError::Backtracking("x".into()),
+                ErrorClass::Malformed,
+            ),
         ];
-        #[cfg(feature = "backtracking")]
-        rows.push((
-            GrokBuildError::Backtracking("x".into()),
-            ErrorClass::Malformed,
-        ));
         for (error, class) in rows {
             assert_eq!(error.class(), class, "{error}");
         }

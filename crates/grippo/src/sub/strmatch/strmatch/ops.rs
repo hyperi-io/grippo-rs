@@ -28,6 +28,7 @@ use super::plan::{
 };
 use super::replace::{self, Replacement};
 use super::{Match, StrMatcher, Tier, on_boundaries};
+use crate::sub::core::Brief;
 
 /// The groups of one match. Make one with [`StrMatcher::create_captures`] and
 /// reuse it, so a search allocates nothing.
@@ -163,7 +164,7 @@ pub enum ReplaceError {
         offset: usize,
     },
     /// `${name}` where no group has that name.
-    #[error("`${{{name}}}` at byte {offset} names no group")]
+    #[error("`${{{}}}` at byte {offset} names no group", Brief(.name))]
     NoGroupNamed {
         /// The name read.
         name: String,
@@ -187,7 +188,7 @@ pub enum ReplaceError {
     },
     /// A reference, in a Python replacement, to a group name the pattern
     /// doesn't have.
-    #[error("the reference to group `{name}` at byte {offset} names no group")]
+    #[error("the reference to group `{}` at byte {offset} names no group", Brief(.name))]
     UnknownName {
         /// The name read.
         name: String,

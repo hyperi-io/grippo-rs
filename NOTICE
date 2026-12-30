@@ -5,6 +5,10 @@ This product includes the rule config and test strings of gitleaks
 (https://github.com/gitleaks/gitleaks), Copyright (c) 2019 Zachary Rice,
 licensed under the MIT License. See LICENSES/gitleaks-MIT.txt.
 
+This product includes default patterns of pygrok
+(https://github.com/garyelephant/pygrok), Copyright (c) 2014, licensed under the
+MIT License. See grippo-py/LICENSES/pygrok-MIT.txt.
+
 This product includes log lines copied unchanged from "Security log samples"
 by LogTriage (https://github.com/logtriage-cyber/security-log-samples), licensed
 under the Creative Commons Attribution 4.0 International License

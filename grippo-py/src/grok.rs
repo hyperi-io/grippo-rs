@@ -12,6 +12,7 @@
 use std::borrow::Cow;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use grippo::__private::brief_message;
 use grippo::Hint;
 use grippo::grok::{
     Capture as RustCapture, Expanded as RustExpanded, Filter, Grok as RustGrok,
@@ -392,8 +393,9 @@ impl Grok {
     fn from_config(py: Python<'_>, name: String, config: &Bound<'_, PyAny>) -> PyResult<Self> {
         guarded(|| {
             let json = mapping_json(config)?;
-            let config: GrokConfig = serde_json::from_slice(&json)
-                .map_err(|e| PyValueError::new_err(format!("the grok config: {e}")))?;
+            let config: GrokConfig = serde_json::from_slice(&json).map_err(|e| {
+                PyValueError::new_err(format!("the grok config: {}", brief_message(e)))
+            })?;
             detached(py, || RustGrok::from_config(name, &config))
                 .map(Self::of)
                 .map_err(|e| build_error(py, &e))
