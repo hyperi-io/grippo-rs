@@ -12,7 +12,8 @@ MIT License. See grippo-py/LICENSES/pygrok-MIT.txt.
 This product includes log lines copied unchanged from "Security log samples"
 by LogTriage (https://github.com/logtriage-cyber/security-log-samples), licensed
 under the Creative Commons Attribution 4.0 International License
-(https://creativecommons.org/licenses/by/4.0/legalcode).
+(https://creativecommons.org/licenses/by/4.0/legalcode). See
+LICENSES/LogTriage-CC-BY-4.0.txt.
 
 Java dialect test fixtures
 
@@ -97,14 +98,15 @@ Test corpus
 tests/fixtures/scrub/windows_events.jsonl holds 9 Sysmon events from Splunk
 Attack Data (https://github.com/splunk/attack_data), licensed under the Apache
 License, Version 2.0, datasets/attack_techniques/T1078/defaultaccount/windows-sysmon.log.
-They are changed: rewritten from XML to JSON, with one made-up user_id.
+They are changed: rewritten from XML to JSON, with one made-up user_id. See
+LICENSES/attack_data-Apache-2.0.txt.
 
 The test data under crates/grippo-bench/benches/instr/fixtures/ includes excerpts from projects licensed
 under the Apache License, Version 2.0. Where such a project ships a NOTICE
 file, the attribution notices that pertain to the excerpts follow.
 
 crates/grippo-bench/benches/instr/fixtures/prometheus-textparse/ holds test data from Prometheus
-(https://github.com/prometheus/prometheus), whose NOTICE reads in part:
+(https://github.com/prometheus/prometheus). See LICENSES/prometheus-Apache-2.0.txt. Its NOTICE reads in part:
 
     The Prometheus systems and service monitoring server
     Copyright 2012-2015 The Prometheus Authors
@@ -113,7 +115,259 @@ crates/grippo-bench/benches/instr/fixtures/prometheus-textparse/ holds test data
     SoundCloud Ltd. (https://soundcloud.com/).
 
 crates/grippo-bench/benches/instr/fixtures/cfn-templates/ holds test data from AWS CloudFormation Sample Templates
-(https://github.com/aws-cloudformation/aws-cloudformation-templates), whose NOTICE reads:
+(https://github.com/aws-cloudformation/aws-cloudformation-templates). See
+LICENSES/aws-cloudformation-templates-Apache-2.0.txt. Its NOTICE reads:
 
     AWS CloudFormation Sample Templates
     Copyright 2015 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+Third-party components
+
+Azure-Sentinel, MIT
+  Licence: LICENSES/Azure-Sentinel-MIT.txt
+
+CLDR, Unicode-3.0
+  Licence: LICENSES/CLDR-Unicode-3.0.txt
+
+JSONTestSuite, MIT
+  Licence: LICENSES/JSONTestSuite-MIT.txt
+
+NASA-HTTP, LicenseRef-freely-redistributed
+  Licence: LICENSES/NASA-HTTP-LicenseRef-freely-redistributed.txt
+
+OpenMetrics, Apache-2.0
+  Licence: LICENSES/OpenMetrics-Apache-2.0.txt
+
+PowerShell-Docs, CC-BY-4.0
+  Licence: LICENSES/PowerShell-Docs-CC-BY-4.0.txt
+
+PowerShell-Docs, MIT
+  Licence: LICENSES/PowerShell-Docs-MIT.txt
+
+StandardEbooks-pride-and-prejudice, CC0-1.0
+  Licence: LICENSES/StandardEbooks-pride-and-prejudice-CC0-1.0.txt
+
+Twig, BSD-3-Clause
+  Licence: LICENSES/Twig-BSD-3-Clause.txt
+
+apache-http-logs, CC-BY-4.0
+  Licence: LICENSES/apache-http-logs-CC-BY-4.0.txt
+
+atomic-red-team, MIT
+  Licence: LICENSES/atomic-red-team-MIT.txt
+
+aws-cli, Apache-2.0
+  Licence: LICENSES/aws-cli-Apache-2.0.txt
+
+azure-rest-api-specs, MIT
+  Licence: LICENSES/azure-rest-api-specs-MIT.txt
+
+big-list-of-naughty-strings, MIT
+  Licence: LICENSES/big-list-of-naughty-strings-MIT.txt
+
+black, MIT
+  Licence: LICENSES/black-MIT.txt
+
+cel-conformance, Apache-2.0
+  Licence: LICENSES/cel-conformance-Apache-2.0.txt
+
+chrono, MIT
+  Licence: LICENSES/chrono-MIT.txt
+
+click, BSD-3-Clause
+  Licence: LICENSES/click-BSD-3-Clause.txt
+
+cloud-custodian, Apache-2.0
+  Licence: LICENSES/cloud-custodian-Apache-2.0.txt
+
+composer, MIT
+  Licence: LICENSES/composer-MIT.txt
+
+coreruleset, Apache-2.0
+  Licence: LICENSES/coreruleset-Apache-2.0.txt
+
+crowdsec-hub, MIT
+  Licence: LICENSES/crowdsec-hub-MIT.txt
+
+curl, curl
+  Licence: LICENSES/curl-curl.txt
+
+dateparse, MIT
+  Licence: LICENSES/dateparse-MIT.txt
+
+dateutil, Apache-2.0
+  Licence: LICENSES/dateutil-Apache-2.0.txt
+
+dfdatetime, Apache-2.0
+  Licence: LICENSES/dfdatetime-Apache-2.0.txt
+
+django, BSD-3-Clause
+  Licence: LICENSES/django-BSD-3-Clause.txt
+
+docker-library-docs, MIT
+  Licence: LICENSES/docker-library-docs-MIT.txt
+
+envsubst, MIT
+  Licence: LICENSES/envsubst-MIT.txt
+
+eslint, MIT
+  Licence: LICENSES/eslint-MIT.txt
+
+express, MIT
+  Licence: LICENSES/express-MIT.txt
+
+flask, BSD-3-Clause
+  Licence: LICENSES/flask-BSD-3-Clause.txt
+
+fluent-bit, Apache-2.0
+  Licence: LICENSES/fluent-bit-Apache-2.0.txt
+
+git-extras, MIT
+  Licence: LICENSES/git-extras-MIT.txt
+
+go, BSD-3-Clause
+  Licence: LICENSES/go-BSD-3-Clause.txt
+
+google-cloudevents, Apache-2.0
+  Licence: LICENSES/google-cloudevents-Apache-2.0.txt
+
+heck, MIT
+  Licence: LICENSES/heck-MIT.txt
+
+jc, MIT
+  Licence: LICENSES/jc-MIT.txt
+
+jdcal, BSD-2-Clause
+  Licence: LICENSES/jdcal-BSD-2-Clause.txt
+
+jinja, BSD-3-Clause
+  Licence: LICENSES/jinja-BSD-3-Clause.txt
+
+kubernetes-website, CC-BY-4.0
+  Licence: LICENSES/kubernetes-website-CC-BY-4.0.txt
+
+laravel-framework, MIT
+  Licence: LICENSES/laravel-framework-MIT.txt
+
+logalize, MIT
+  Licence: LICENSES/logalize-MIT.txt
+
+moment, MIT
+  Licence: LICENSES/moment-MIT.txt
+
+msgpack-test-suite, MIT
+  Licence: LICENSES/msgpack-test-suite-MIT.txt
+
+nginx-admins-handbook, MIT
+  Licence: LICENSES/nginx-admins-handbook-MIT.txt
+
+nvm, MIT
+  Licence: LICENSES/nvm-MIT.txt
+
+opentelemetry-collector-contrib, Apache-2.0
+  Licence: LICENSES/opentelemetry-collector-contrib-Apache-2.0.txt
+
+opentelemetry-proto, Apache-2.0
+  Licence: LICENSES/opentelemetry-proto-Apache-2.0.txt
+
+phpunit, BSD-3-Clause
+  Licence: LICENSES/phpunit-BSD-3-Clause.txt
+
+pip, MIT
+  Licence: LICENSES/pip-MIT.txt
+
+postgres-operator, MIT
+  Licence: LICENSES/postgres-operator-MIT.txt
+
+publicsuffix-tests, CC0-1.0
+  Licence: LICENSES/publicsuffix-tests-CC0-1.0.txt
+
+pycodestyle, MIT
+  Licence: LICENSES/pycodestyle-MIT.txt
+
+pydantic, MIT
+  Licence: LICENSES/pydantic-MIT.txt
+
+pyenv, MIT
+  Licence: LICENSES/pyenv-MIT.txt
+
+pytest, MIT
+  Licence: LICENSES/pytest-MIT.txt
+
+python-dotenv, BSD-3-Clause
+  Licence: LICENSES/python-dotenv-BSD-3-Clause.txt
+
+quick-xml, MIT
+  Licence: LICENSES/quick-xml-MIT.txt
+
+rails, MIT
+  Licence: LICENSES/rails-MIT.txt
+
+rbenv, MIT
+  Licence: LICENSES/rbenv-MIT.txt
+
+regex, MIT
+  Licence: LICENSES/regex-MIT.txt
+
+scrapy, BSD-3-Clause
+  Licence: LICENSES/scrapy-BSD-3-Clause.txt
+
+semver, MIT
+  Licence: LICENSES/semver-MIT.txt
+
+semver-crate, MIT
+  Licence: LICENSES/semver-crate-MIT.txt
+
+setuptools, MIT
+  Licence: LICENSES/setuptools-MIT.txt
+
+sql-docs, CC-BY-4.0
+  Licence: LICENSES/sql-docs-CC-BY-4.0.txt
+
+sqlalchemy, MIT
+  Licence: LICENSES/sqlalchemy-MIT.txt
+
+sqlite, blessing
+  Licence: LICENSES/sqlite-blessing.txt
+
+symfony, MIT
+  Licence: LICENSES/symfony-MIT.txt
+
+template-jekyll-site, MIT
+  Licence: LICENSES/template-jekyll-site-MIT.txt
+
+toml-test, MIT
+  Licence: LICENSES/toml-test-MIT.txt
+
+uap-core, Apache-2.0
+  Licence: LICENSES/uap-core-Apache-2.0.txt
+
+validator.js, MIT
+  Licence: LICENSES/validator.js-MIT.txt
+
+valkey, BSD-3-Clause
+  Licence: LICENSES/valkey-BSD-3-Clause.txt
+
+vue-core, MIT
+  Licence: LICENSES/vue-core-MIT.txt
+
+webpack, MIT
+  Licence: LICENSES/webpack-MIT.txt
+
+werkzeug, BSD-3-Clause
+  Licence: LICENSES/werkzeug-BSD-3-Clause.txt
+
+wpt, BSD-3-Clause
+  Licence: LICENSES/wpt-BSD-3-Clause.txt
+
+xlrd, BSD-3-Clause
+  Licence: LICENSES/xlrd-BSD-3-Clause.txt
+
+yaml-test-suite, MIT
+  Licence: LICENSES/yaml-test-suite-MIT.txt
+
+yt-dlp, Unlicense
+  Licence: LICENSES/yt-dlp-Unlicense.txt
+
+zeek, BSD-3-Clause
+  Licence: LICENSES/zeek-BSD-3-Clause.txt
