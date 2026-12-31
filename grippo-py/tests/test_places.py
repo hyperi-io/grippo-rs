@@ -151,9 +151,13 @@ def test_a_text_at_a_freed_ones_address_keeps_no_place_of_it(
         assert id("\u00e90" * size) != address
         for other in others:
             OURS.search(other, 500)
-        text = "\u00e90" * size
-        reused += id(text) == address
+        # A free-threaded build gives a freed block out again once its page has no other.
+        texts = ["\u00e90" * size for _ in range(200)]
+        text = next((text for text in texts if id(text) == address), None)
+        if text is None:
+            continue
         assert read(text)
+        reused += 1
         if reused == 3:
             return
     raise AssertionError(f"an address came back {reused} times")
