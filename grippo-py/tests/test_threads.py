@@ -455,10 +455,12 @@ def test_a_container_another_thread_changes_is_read_whole(name: str) -> None:
                     f"more{i}"
                 )
 
+    # It reads the set once a name, 40 times a round, and each read waits for the writer.
+    rounds = 50 if name == "is_credential_name" else 2_000
     writer = threading.Thread(target=change)
     writer.start()
     try:
-        for _ in range(2_000):
+        for _ in range(rounds):
             assert KEPT.keys() <= set(call(held)), name  # type: ignore[call-overload]
     finally:
         done.set()

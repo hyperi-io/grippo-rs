@@ -1,0 +1,40 @@
+grippo
+Copyright 2026 HYPERI PTY LIMITED
+
+Third-party components
+
+The wheel holds the Rust crate, whose files are under crates/grippo/ in
+https://github.com/hyperi-io/grippo-rs. The rest are under grippo-py/.
+
+chrono 0.4.45, MIT
+  Files: crates/grippo/src/sub/field/time/chrono_format.rs
+  Licence: LICENSES/chrono-MIT.txt
+
+CLDR, Unicode-3.0
+  Files: crates/grippo/src/sub/field/time/windows_zones.rs
+  Licence: LICENSES/CLDR-Unicode-3.0.txt
+
+gitleaks v8.30.1, MIT
+  Files: crates/grippo/src/sub/scrub/scrub/gitleaks.toml
+  Licence: LICENSES/gitleaks-MIT.txt
+
+grok 2.4.1, Apache-2.0
+  Files: crates/grippo/src/sub/grok/grok_crate/patterns.rs
+  Licence: LICENSES/grok-Apache-2.0.txt
+
+logstash-patterns-core, Apache-2.0
+  Files: crates/grippo/src/sub/grok_patterns/patterns/
+  Licence: LICENSES/logstash-patterns-core-Apache-2.0.txt
+  Notice: LICENSES/logstash-patterns-core-NOTICE
+
+opentelemetry-proto v1.11.1, Apache-2.0
+  Files: crates/grippo/src/sub/framing/frame/otlp_logs.binpb
+  Licence: LICENSES/opentelemetry-proto-Apache-2.0.txt
+
+PCRE2 10.49, BSD-3-Clause WITH PCRE2-exception
+  Files: crates/grippo/src/sub/strmatch/strmatch/pcre.rs
+  Licence: LICENSES/pcre2-BSD-3-Clause.txt
+
+pygrok 1.0.0, MIT
+  Files: grippo-py/python/grippo/_pygrok.py
+  Licence: LICENSES/pygrok-MIT.txt

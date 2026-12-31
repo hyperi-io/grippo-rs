@@ -1,0 +1,33 @@
+grippo
+Copyright 2026 HYPERI PTY LIMITED
+
+Third-party components
+
+chrono 0.4.45, MIT
+  Files: src/sub/field/time/chrono_format.rs
+  Licence: LICENSES/chrono-MIT.txt
+
+CLDR, Unicode-3.0
+  Files: src/sub/field/time/windows_zones.rs
+  Licence: LICENSES/CLDR-Unicode-3.0.txt
+
+gitleaks v8.30.1, MIT
+  Files: src/sub/scrub/scrub/gitleaks.toml
+  Licence: LICENSES/gitleaks-MIT.txt
+
+grok 2.4.1, Apache-2.0
+  Files: src/sub/grok/grok_crate/patterns.rs, tests/grok_crate_ported.rs
+  Licence: LICENSES/grok-Apache-2.0.txt
+
+logstash-patterns-core, Apache-2.0
+  Files: src/sub/grok_patterns/patterns/
+  Licence: LICENSES/logstash-patterns-core-Apache-2.0.txt
+  Notice: LICENSES/logstash-patterns-core-NOTICE
+
+opentelemetry-proto v1.11.1, Apache-2.0
+  Files: src/sub/framing/frame/otlp_logs.binpb
+  Licence: LICENSES/opentelemetry-proto-Apache-2.0.txt
+
+PCRE2 10.49, BSD-3-Clause WITH PCRE2-exception
+  Files: src/sub/strmatch/strmatch/pcre.rs
+  Licence: LICENSES/pcre2-BSD-3-Clause.txt
