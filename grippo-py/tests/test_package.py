@@ -148,17 +148,17 @@ def test_the_version_is_the_wheels() -> None:
     assert grippo.__version__ == importlib.metadata.version("grippo")
 
 
-def test_the_wheel_carries_the_licence_of_each_part_copied_in() -> None:
+def test_the_wheel_carries_its_licence_and_that_of_each_part_copied_in() -> None:
     root = Path(__file__).parents[2]
-    ours = root / "grippo-py/LICENSES"
+    package = root / "grippo-py"
+    # The package's LICENSE is a link, so the root's text is what the wheel has to hold.
+    texts = [root / "LICENSE", package / "NOTICE", *(package / "LICENSES").iterdir()]
     carried = {
         path.name: path.read_text(encoding="utf-8")
         for path in importlib.metadata.files("grippo") or []
         if ".dist-info/licenses/" in path.as_posix()
     }
-    assert carried == {
-        path.name: path.read_text(encoding="utf-8") for path in ours.iterdir()
-    }
+    assert carried == {path.name: path.read_text(encoding="utf-8") for path in texts}
     for path in (root / "crates/grippo/LICENSES").iterdir():
         assert carried[path.name] == path.read_text(encoding="utf-8")
     crate = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["package"]["version"]
