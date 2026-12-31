@@ -11,6 +11,7 @@
 from typing import NamedTuple
 
 from grippo._errors import GrippoError
+from grippo._grippo import _brief_message
 
 
 class PlanError(GrippoError, ValueError):
@@ -70,9 +71,10 @@ class ParseError(GrippoError):
 
     def __str__(self) -> str:
         """Return the reason, with the offset when there is one."""
+        reason = _brief_message(self.reason)
         if self.offset is None:
-            return self.reason
-        return f"{self.reason} at byte {self.offset}"
+            return reason
+        return f"{reason} at byte {_brief_message(self.offset)}"
 
 
 class TraceStep(NamedTuple):

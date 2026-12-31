@@ -49,6 +49,8 @@ pub mod tier;
 pub(crate) mod value;
 
 pub use dialect::Dialect;
+#[doc(hidden)]
+pub use error::{Brief, brief_message, whole_names};
 pub use error::{Classify, ErrorClass};
 pub use hint::Hint;
 pub use miss::Miss;

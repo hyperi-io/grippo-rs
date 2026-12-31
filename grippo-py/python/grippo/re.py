@@ -32,12 +32,14 @@ if TYPE_CHECKING:
     from typing import Any
 
 
-def _rebound(value: Any) -> Any:
-    """Return `value`, or a copy that reads this module's names when it is a function of `re`."""
-    if not isinstance(value, types.FunctionType) or value.__globals__ is not vars(_re):
+def _rebound(value: Any, module: Any, names: dict[str, Any]) -> Any:
+    """Return `value`, or a copy that reads `names` when it is a function of `module`."""
+    if not isinstance(value, types.FunctionType) or value.__globals__ is not vars(
+        module
+    ):
         return value
     copy = types.FunctionType(
-        value.__code__, globals(), value.__name__, value.__defaults__, value.__closure__
+        value.__code__, names, value.__name__, value.__defaults__, value.__closure__
     )
     copy.__kwdefaults__ = value.__kwdefaults__
     copy.__doc__ = value.__doc__
@@ -46,26 +48,36 @@ def _rebound(value: Any) -> Any:
     return copy
 
 
-for _name, _value in tuple(vars(_re).items()):
-    # `__path__` would make a package of this module.
-    if _name not in globals() and _name != "__path__":
-        globals()[_name] = _rebound(_value)
+def _fill(names: dict[str, Any], module: Any) -> None:
+    """Add what `names`, those of a module standing in for `module`, lacks of it."""
+    for name, value in tuple(vars(module).items()):
+        # `__path__` would make a package of it.
+        if name not in names and name != "__path__":
+            names[name] = _rebound(value, module, names)
+
+
+_fill(globals(), _re)
 
 
 class _Kind(type):
-    """A type both `re`'s objects and grippo's are instances of, as closed as `re`'s own."""
+    """A type both a library's objects and grippo's are instances of, as closed as its own."""
 
     _kinds: tuple[type, type]
+    _find: Any
 
+    # The types of `grippo.regex` extend those of `grippo.re`, and aren't of this kind.
     def __instancecheck__(cls, instance: object) -> bool:
-        return isinstance(instance, cls._kinds)
+        return instance.__class__ in cls._kinds
 
     def __subclasscheck__(cls, subclass: type) -> bool:
-        return subclass is cls or issubclass(subclass, cls._kinds)
+        return subclass is cls or (
+            issubclass(subclass, cls._kinds) and subclass in cls._kinds
+        )
 
     def __setattr__(cls, name: str, _value: object) -> None:
         raise TypeError(
-            f"cannot set {name!r} attribute of immutable type 're.{cls.__name__}'"
+            f"cannot set {name!r} attribute of immutable type"
+            f" '{cls.__module__}.{cls.__name__}'"
         )
 
     def __delattr__(cls, name: str) -> None:
@@ -85,31 +97,34 @@ def _forward(method: str, theirs: Any, ours: Any) -> Any:
     return forward
 
 
-def _kind(name: str, *kinds: type) -> Any:
+def _kind_of(name: str) -> Any:
+    """Return `Pattern` or `Match`, for a pickle, which would find `re`'s own by its name."""
+    return globals()[name]
+
+
+def _kind(name: str, *kinds: type, find: Any = _kind_of) -> Any:
+    home = kinds[0].__module__
+
     def refuse(*_args: object, **_kwargs: object) -> None:
-        raise TypeError(f"cannot create 're.{name}' instances")
+        raise TypeError(f"cannot create '{home}.{name}' instances")
 
     def closed(_cls: type, **_kwargs: object) -> None:
-        raise TypeError(f"type 're.{name}' is not an acceptable base type")
+        raise TypeError(f"type '{home}.{name}' is not an acceptable base type")
 
     names = {
         "__new__": refuse,
         "__init_subclass__": closed,
-        "__module__": "re",
+        "__module__": home,
         "__doc__": kinds[0].__doc__,
         "__slots__": (),
         "__class_getitem__": classmethod(types.GenericAlias),
         "_kinds": kinds,
+        "_find": staticmethod(find),
     }
     for method, theirs in vars(kinds[0]).items():
         if not method.startswith("_") and callable(theirs):
-            names[method] = _forward(method, theirs, vars(kinds[1])[method])
+            names[method] = _forward(method, theirs, getattr(kinds[1], method))
     return _Kind(name, (), names)
-
-
-def _kind_of(name: str) -> Any:
-    """Return `Pattern` or `Match`, for a pickle, which would find `re`'s own by its name."""
-    return globals()[name]
 
 
 class _Compiler:
@@ -163,4 +178,4 @@ if not TYPE_CHECKING:
     Pattern = _kind("Pattern", _re.Pattern, _RePattern)
     Match = _kind("Match", _re.Match, _ReMatch)
     copyreg.pickle(_RePattern, _pickle)
-    copyreg.pickle(_Kind, lambda kind: (_kind_of, (kind.__name__,)))
+    copyreg.pickle(_Kind, lambda kind: (kind._find, (kind.__name__,)))

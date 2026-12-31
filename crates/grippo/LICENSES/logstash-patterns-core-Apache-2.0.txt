@@ -1,4 +1,4 @@
-logstash-patterns-core: src/grok/patterns/ (the grok pattern definitions)
+logstash-patterns-core: crates/grippo/src/sub/grok_patterns/patterns/ (the grok pattern definitions)
 https://github.com/logstash-plugins/logstash-patterns-core
 
 Its NOTICE reads:

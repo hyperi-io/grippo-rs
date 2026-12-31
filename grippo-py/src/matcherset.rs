@@ -13,12 +13,11 @@ use std::sync::OnceLock;
 use grippo::strmatch::{
     BuildError, GlobMatcher as RustGlob, StrMatcher as RustMatcher, StrMatcherSet as RustSet,
 };
-use pyo3::exceptions::PyValueError;
 use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods, PyModule, PyModuleMethods, PyString};
 use pyo3::{Bound, PyAny, PyResult, Python, pyclass, pymethods};
 
 use crate::arguments::strings;
-use crate::errors::guarded;
+use crate::errors::{guarded, value_error};
 use crate::gil::detached;
 use crate::indices::{Indices, len_of};
 use crate::strmatch::{Hay, Options, build_error, with_hay, with_place};
@@ -259,7 +258,7 @@ impl GlobMatcher {
                 .either_separator(either_separator);
             detached(py, || builder.build(glob))
                 .map(|inner| Self { inner })
-                .map_err(|e| PyValueError::new_err(e.to_string()))
+                .map_err(value_error)
         })
     }
 

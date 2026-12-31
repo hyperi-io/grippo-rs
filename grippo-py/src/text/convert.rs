@@ -10,6 +10,7 @@
 
 use std::borrow::Cow;
 
+use grippo::__private::Brief;
 use grippo::convert::{
     self, ConvertError as RustError, IntSyntax, IpText, Width, java as java_convert,
 };
@@ -17,12 +18,12 @@ use grippo::expr::Value;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::types::{
     PyAnyMethods, PyBool, PyBoolMethods, PyDict, PyFloat, PyFloatMethods, PyInt, PyList, PyModule,
-    PyModuleMethods, PyString, PyTuple, PyTypeMethods,
+    PyModuleMethods, PyString, PyStringMethods, PyTuple, PyTypeMethods,
 };
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python, pyfunction, wrap_pyfunction};
 
 use super::ConvertError;
-use crate::arguments::{Row, as_kind, named};
+use crate::arguments::{Row, as_kind, named, whole};
 use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::mapping::int_digits;
@@ -58,13 +59,11 @@ fn convert_error(error: RustError) -> PyErr {
 }
 
 /// `width` bits as a [`Width`].
-fn width_of(bits: u32) -> PyResult<Width> {
+fn width_of(bits: i64) -> PyResult<Width> {
     match bits {
         32 => Ok(Width::Single),
         64 => Ok(Width::Double),
-        other => Err(PyValueError::new_err(format!(
-            "width is 32 or 64, not {other}"
-        ))),
+        _ => Err(PyValueError::new_err("width is 32 or 64")),
     }
 }
 
@@ -118,7 +117,11 @@ fn java_trim(text: &Bound<'_, PyString>) -> PyResult<String> {
 /// `text` as a `float` held at `width` bits, 32 or 64, in `rust` or `java` syntax.
 #[pyfunction(name = "convert_parse_float")]
 #[pyo3(signature = (text, *, width=64, syntax="rust"))]
-fn parse_float(text: &Bound<'_, PyString>, width: u32, syntax: &str) -> PyResult<f64> {
+fn parse_float(
+    text: &Bound<'_, PyString>,
+    #[pyo3(from_py_with = whole)] width: i64,
+    syntax: &str,
+) -> PyResult<f64> {
     guarded(|| {
         let reads: [(&str, ReadFloat); 2] = [
             ("rust", convert::parse_float),
@@ -184,11 +187,10 @@ fn value_of<'a>(value: &'a Bound<'_, PyAny>) -> PyResult<Value<'a>> {
         if let Ok(n) = value.extract::<u64>() {
             return Ok(Value::UInt(n));
         }
-        // Past 64 bits an `int` reads as its digits do, and past Python's digit limit it's
-        // `out_of_range`.
-        return int_digits(value)
-            .map(|digits| Value::Str(Cow::Owned(digits)))
-            .map_err(|_| convert_error(RustError::OutOfRange));
+        // Past 64 bits an `int` reads as its digits do, and past Python's digit limit as 400
+        // nines, more than any width holds.
+        let digits = int_digits(value).unwrap_or_else(|_| "9".repeat(400));
+        return Ok(Value::Str(Cow::Owned(digits)));
     }
     if let Some(x) = as_kind::<PyFloat>(value) {
         return Ok(Value::Float(x.value()));
@@ -204,7 +206,7 @@ fn value_of<'a>(value: &'a Bound<'_, PyAny>) -> PyResult<Value<'a>> {
     }
     Err(PyTypeError::new_err(format!(
         "a {} is not a value grippo converts",
-        value.get_type().name()?
+        Brief(value.get_type().name()?.to_string_lossy())
     )))
 }
 
@@ -221,7 +223,7 @@ fn to_int(value: &Bound<'_, PyAny>) -> PyResult<i64> {
 /// `value` as a `float` held at `width` bits.
 #[pyfunction(name = "convert_to_float")]
 #[pyo3(signature = (value, *, width=64))]
-fn to_float(value: &Bound<'_, PyAny>, width: u32) -> PyResult<f64> {
+fn to_float(value: &Bound<'_, PyAny>, #[pyo3(from_py_with = whole)] width: i64) -> PyResult<f64> {
     guarded(|| {
         let width = width_of(width)?;
         let read = convert::float(&value_of(value)?, width).map_err(convert_error)?;
@@ -261,6 +263,6 @@ fn truncate(value: f64) -> PyResult<i64> {
 /// single, so `0.1` stays `0.1`.
 #[pyfunction(name = "convert_narrow")]
 #[pyo3(signature = (value, *, width=64))]
-fn narrow(value: f64, width: u32) -> PyResult<f64> {
+fn narrow(value: f64, #[pyo3(from_py_with = whole)] width: i64) -> PyResult<f64> {
     guarded(|| Ok(convert::narrow(value, width_of(width)?)))
 }

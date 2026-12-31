@@ -40,9 +40,9 @@ mod written;
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::sub::core::ErrorClass;
 use crate::sub::core::fold::ends_with_fold;
 use crate::sub::core::lease;
+use crate::sub::core::{Brief, ErrorClass, brief_message};
 use crate::sub::kernel::kernel::pool::Guard;
 use regex_automata::util::captures::Captures;
 use thiserror::Error;
@@ -82,11 +82,11 @@ use written::{Held, Written};
 #[non_exhaustive]
 pub enum ScrubError {
     /// The rule config isn't valid TOML for a gitleaks config.
-    #[error("scrub: the rule config doesn't parse: {0}")]
+    #[error("scrub: the rule config doesn't parse: {}", brief_message(.0))]
     Config(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// An allowlist doesn't build: the config's global one, or one the
     /// caller gave for every rule or for some.
-    #[error("scrub: an allowlist doesn't build: {reason}")]
+    #[error("scrub: an allowlist doesn't build: {}", brief_message(.reason))]
     Allowlist {
         /// What failed.
         reason: String,
@@ -103,13 +103,13 @@ pub enum ScrubError {
         reason: SkipReason,
     },
     /// A rule id in a builder list that no rule has.
-    #[error("scrub: unknown rule ids: {}", unknown_names(.unknown))]
+    #[error("scrub: unknown rule ids: {}", brief_message(unknown_names(.unknown)))]
     UnknownRules {
         /// Each id and the list it was in, in the order the lists are read.
         unknown: Vec<UnknownRule>,
     },
     /// A PII region no row names.
-    #[error("scrub: unknown PII region {region:?}, known: {known}")]
+    #[error("scrub: unknown PII region {:?}, known: {known}", Brief(.region))]
     UnknownRegion {
         /// The region as given.
         region: String,
@@ -117,7 +117,7 @@ pub enum ScrubError {
         known: String,
     },
     /// A credential term with no letter or digit, which no name could spell.
-    #[error("scrub: the credential term {term:?} has no letter or digit to match")]
+    #[error("scrub: the credential term {:?} has no letter or digit to match", Brief(.term))]
     CredentialTerm {
         /// The term as given.
         term: String,
@@ -150,13 +150,13 @@ pub enum ScrubError {
         source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// An id to add that a rule or a check has.
-    #[error("scrub: the id {0:?} is taken")]
+    #[error("scrub: the id {:?} is taken", Brief(.0))]
     Taken(String),
     /// An id to replace that none has.
-    #[error("scrub: nothing to replace has the id {0:?}")]
+    #[error("scrub: nothing to replace has the id {:?}", Brief(.0))]
     Missing(String),
     /// The [`NumberCheck`] of this id can't run as written, and why.
-    #[error("scrub: the check {0:?} can't run: {1}")]
+    #[error("scrub: the check {:?} can't run: {}", Brief(.0), .1)]
     Check(String, &'static str),
     /// The keyword set didn't build.
     #[error(transparent)]
@@ -174,11 +174,11 @@ pub enum SkipReason {
     #[error("it has no regex")]
     NoRegex,
     /// Its regex or one of its allowlist regexes doesn't compile.
-    #[error("a regex doesn't compile: {0}")]
+    #[error("a regex doesn't compile: {}", brief_message(.0))]
     BadRegex(String),
     /// Its regex or one of its allowlists is over the engine's size or
     /// nesting limit.
-    #[error("a regex is too large to compile: {0}")]
+    #[error("a regex is too large to compile: {}", brief_message(.0))]
     TooLarge(String),
     /// A field exception path is empty, has an empty segment, or has a `*`
     /// other than a whole last segment.
@@ -186,7 +186,7 @@ pub enum SkipReason {
     BadFieldPath,
     /// Its command rule names no program, mixes its two places, or sits
     /// beside a regex.
-    #[error("the command rule is malformed: {0}")]
+    #[error("the command rule is malformed: {}", brief_message(.0))]
     BadCommand(String),
     /// Its secret group is past the last group its regex has.
     #[error("secret group {group} is past the regex's {groups} groups")]
@@ -242,8 +242,8 @@ impl SkipTarget {
 impl std::fmt::Display for SkipTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Rule(id) => write!(f, "rule {id:?}"),
-            Self::FieldPath(path) => write!(f, "field path {path:?}"),
+            Self::Rule(id) => write!(f, "rule {:?}", Brief(id)),
+            Self::FieldPath(path) => write!(f, "field path {:?}", Brief(path)),
         }
     }
 }
@@ -299,7 +299,7 @@ pub struct UnknownRule {
 fn unknown_names(unknown: &[UnknownRule]) -> String {
     let named: Vec<String> = unknown
         .iter()
-        .map(|u| format!("{} names {:?}", u.list.as_str(), u.id))
+        .map(|u| format!("{} names {:?}", u.list.as_str(), Brief(&u.id)))
         .collect();
     named.join(", ")
 }

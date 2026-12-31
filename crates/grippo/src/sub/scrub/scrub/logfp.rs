@@ -33,6 +33,7 @@ use std::str::FromStr;
 use super::field::CredentialMatcher;
 use super::pii::{self, Pii};
 use super::written::Held;
+use crate::sub::core::Brief;
 use crate::sub::core::hex::{self, GUID, guid};
 use crate::sub::kernel::kernel::ByteClass;
 
@@ -135,7 +136,7 @@ impl fmt::Display for LogFp {
 
 /// A name that is no [`LogFp`] member.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("no LogFP member is named {0:?}")]
+#[error("no LogFP member is named {:?}", Brief(.0))]
 pub struct UnknownLogFp(pub String);
 
 impl FromStr for LogFp {

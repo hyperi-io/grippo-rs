@@ -1020,25 +1020,60 @@ fn v4_java_wide_year_needs_its_own_four_digits() {
     }
 }
 
-/// A region id that names no zone, or isn't spelled as the database spells it, stops a list in a
-/// stamp with no year as it does in one with a year.
+/// A region id that names no zone, or isn't spelled as the database spells it, stops a list, with
+/// a year in the stamp or none and with an offset beside the id or none.
 #[cfg(feature = "time-tz")]
 #[test]
-fn v4_java_unknown_zone_with_no_year_is_a_zone_error() {
+fn v4_java_unknown_zone_is_a_zone_error() {
     let d = TimeDefaults {
         now: Some(utc("2026-06-01T00:00:00Z")),
         ..TimeDefaults::default()
     };
-    let named = java("MMM dd HH:mm:ss VV");
-    for input in [
-        &b"Jan 01 00:00:00 Mars/Olympus_Mons"[..],
-        b"Jan 01 00:00:00 australia/sydney",
+    for (pattern, input, reads) in [
+        (
+            "MMM dd HH:mm:ss VV",
+            "Jan 01 00:00:00 Mars/Olympus_Mons",
+            "MMM dd HH:mm:ss 'Mars/Olympus_Mons'",
+        ),
+        (
+            "MMM dd HH:mm:ss VV",
+            "Jan 01 00:00:00 australia/sydney",
+            "MMM dd HH:mm:ss 'australia/sydney'",
+        ),
+        (
+            "yyyy-MM-dd VV XXX",
+            "2026-01-02 Mars/Olympus_Mons +00:00",
+            "yyyy-MM-dd 'Mars/Olympus_Mons +00:00'",
+        ),
+        (
+            "yyyy-MM-dd[ VV][ XXX]",
+            "2026-01-02 Mars/Olympus_Mons +00:00",
+            "yyyy-MM-dd 'Mars/Olympus_Mons +00:00'",
+        ),
+        (
+            "yyyy-MM-dd XXX VV",
+            "2026-01-02 +00:00 Mars/Olympus_Mons",
+            "yyyy-MM-dd '+00:00 Mars/Olympus_Mons'",
+        ),
     ] {
-        let got = parse(&named, input, &d);
-        assert!(matches!(got, Err(TimeError::Zone(_))), "{got:?}");
-        let got = parse_any(&[named.clone(), java("MMM dd HH:mm:ss")], input, &d);
-        assert!(matches!(got, Err(TimeError::Zone(_))), "{got:?}");
+        let (named, literal) = (java(pattern), java(reads));
+        assert!(parse(&literal, input.as_bytes(), &d).is_ok(), "{reads}");
+        let got = parse(&named, input.as_bytes(), &d);
+        let unknown = Err(TimeError::Zone(ZoneError::Unknown));
+        assert_eq!(got, unknown, "{pattern} {input}");
+        let got = parse_any(&[named, literal], input.as_bytes(), &d);
+        assert_eq!(got, unknown, "{pattern} {input}");
     }
+    // A pattern the text doesn't fit says nothing of the name in it.
+    let formats = [
+        java("yyyy-MM-dd VV XXX 'end'"),
+        java("yyyy-MM-dd 'Mars/Olympus_Mons +00:00'"),
+    ];
+    let input = b"2026-01-02 Mars/Olympus_Mons +00:00";
+    let got = parse_any(&formats, input, &d);
+    assert_eq!(got, parse(&formats[1], input, &d));
+    assert!(got.is_ok(), "{got:?}");
+    let named = java("MMM dd HH:mm:ss VV");
     let got = parse_time(&named, b"Jan 01 00:00:00 Australia/Sydney", &d);
     assert_eq!(got, Ok(utc("2025-12-31T13:00:00Z")));
 }
@@ -1349,6 +1384,186 @@ const JAVA_ROWS: &[(&str, &str, i8, Option<&str>)] = &[
     (
         "yyyy-MM-dd hh HH N",
         "2026-12-09 01 13 3600000000000",
+        0,
+        None,
+    ),
+    // Four letters need four digits of their own, and a year agrees with its year of era.
+    ("y yyyy", "23 0023", 0, Some("0023-01-01T00:00:00Z")),
+    ("yyyy y", "0023 23", 0, Some("0023-01-01T00:00:00Z")),
+    (
+        "y yyy yyyy-MM-dd",
+        "23 023 0023-05-01",
+        0,
+        Some("0023-05-01T00:00:00Z"),
+    ),
+    ("y yyyy", "23 23", 0, None),
+    (
+        "uuuu yyyy G",
+        "0000 0001 BC",
+        0,
+        Some("0000-01-01T00:00:00Z"),
+    ),
+    ("uuuu yyyy G", "0000 0002 BC", 0, None),
+    ("uuuu yyyy G", "0000 0001 AD", 0, None),
+    (
+        "yyyy uuuu G",
+        "0001 0000 BC",
+        0,
+        Some("0000-01-01T00:00:00Z"),
+    ),
+    ("uuuu yyyy", "0000 0001", 0, Some("0000-01-01T00:00:00Z")),
+    ("yyyy uuuu", "0001 0000", 0, Some("0000-01-01T00:00:00Z")),
+    (
+        "uuuu yyyy",
+        "-2025 2026",
+        0,
+        Some("-002025-01-01T00:00:00Z"),
+    ),
+    ("yyyy yyyy", "0000 0001", 0, None),
+    ("uuuu uuuu", "0000 0001", 0, None),
+    ("yyyy yy", "-2025 26", 0, None),
+    // An `h` past 12 is an hour of the day, and one `h` has to equal another.
+    ("yyyy-MM-dd hh HH", "2026-12-09 13 01", 0, None),
+    ("yyyy-MM-dd HH hh", "2026-12-09 01 13", 0, None),
+    (
+        "yyyy-MM-dd HH hh",
+        "2026-12-09 13 13",
+        0,
+        Some("2026-12-09T13:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd HH hh",
+        "2026-12-09 00 12",
+        0,
+        Some("2026-12-09T00:00:00Z"),
+    ),
+    ("yyyy-MM-dd hh h HH", "2026-12-09 01 13 13", 0, None),
+    ("yyyy-MM-dd hh N", "2026-12-09 13 3600000000000", 0, None),
+    (
+        "yyyy-MM-dd DDD",
+        "2026-01-02 002",
+        0,
+        Some("2026-01-02T00:00:00Z"),
+    ),
+    ("yyyy-MM-dd DDD", "2026-01-02 003", 0, None),
+    ("DDD yyyy-MM-dd", "061 2024-03-02", 0, None),
+    ("yyyy-MM DDD", "2026-02 001", 0, None),
+    (
+        "yyyy-MM DDD",
+        "2026-02 032",
+        0,
+        Some("2026-02-01T00:00:00Z"),
+    ),
+    ("yyyy-dd DDD", "2026-02 001", 0, None),
+    // An offset places the time beside a zone, whichever is first.
+    (
+        "yyyy-MM-dd HH:mm XXX VV",
+        "2026-12-09 12:00 +01:00 UTC",
+        0,
+        Some("2026-12-09T11:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd HH:mm VV XXX",
+        "2026-12-09 12:00 UTC +01:00",
+        0,
+        Some("2026-12-09T11:00:00Z"),
+    ),
+    // A field read twice has to read the same, and the 12-hour clock's hour agrees with either half.
+    (
+        "yyyy-MM-dd yyyy",
+        "2026-01-02 2026",
+        0,
+        Some("2026-01-02T00:00:00Z"),
+    ),
+    ("yyyy-MM-dd yyyy", "23-01-01 2024", 0, None),
+    ("yyyy-MM-dd yyyy", "23-01-01 0023", 0, None),
+    ("yyyy-MM-dd yy", "2026-01-02 25", 0, None),
+    (
+        "yyyy-MM-dd MMM",
+        "2026-01-02 Jan",
+        0,
+        Some("2026-01-02T00:00:00Z"),
+    ),
+    ("yyyy-MM-dd MMM", "2026-01-02 Feb", 0, None),
+    ("yyyy-MM-dd d", "2026-01-02 3", 0, None),
+    ("yyyy D DDD", "2026 32 033", 0, None),
+    ("yyyy G G", "2026 BC AD", 0, None),
+    (
+        "yyyy-MM-dd HH kk",
+        "2026-12-09 00 24",
+        0,
+        Some("2026-12-09T00:00:00Z"),
+    ),
+    ("yyyy-MM-dd HH H", "2026-12-09 01 13", 0, None),
+    (
+        "yyyy-MM-dd HH hh a",
+        "2026-12-09 13 01 PM",
+        0,
+        Some("2026-12-09T13:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd hh a HH",
+        "2026-12-09 01 PM 13",
+        0,
+        Some("2026-12-09T13:00:00Z"),
+    ),
+    ("yyyy-MM-dd HH hh a", "2026-12-09 13 02 PM", 0, None),
+    (
+        "yyyy-MM-dd HH hh",
+        "2026-12-09 13 01",
+        0,
+        Some("2026-12-09T13:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd hh kk:mm",
+        "2026-12-09 01 13:45",
+        0,
+        Some("2026-12-09T13:45:00Z"),
+    ),
+    ("yyyy-MM-dd hh a HH", "2026-12-09 01 PM 14", 0, None),
+    ("yyyy-MM-dd hh h a", "2026-12-09 01 2 PM", 0, None),
+    ("yyyy-MM-dd hh a a", "2026-12-09 01 AM PM", 0, None),
+    (
+        "yyyy-MM-dd HH hh N",
+        "2026-12-09 13 01 3600000000000",
+        0,
+        None,
+    ),
+    ("yyyy-MM-dd HH:mm m", "2026-12-09 12:30 31", 0, None),
+    ("yyyy-MM-dd HH:mm:ss s", "2026-12-09 12:30:15 16", 0, None),
+    (
+        "yyyy-MM-dd HH:mm:ss.SSS n",
+        "2026-12-09 12:30:15.001 1000000",
+        0,
+        Some("2026-12-09T12:30:15.001Z"),
+    ),
+    (
+        "yyyy-MM-dd HH:mm:ss.SSS n",
+        "2026-12-09 12:30:15.001 1",
+        0,
+        None,
+    ),
+    (
+        "yyyy-MM-dd HH:mm XXX Z",
+        "2026-12-09 12:00 +01:00 +0100",
+        0,
+        Some("2026-12-09T11:00:00Z"),
+    ),
+    (
+        "yyyy-MM-dd HH:mm XXX Z",
+        "2026-12-09 12:00 +01:00 +0200",
+        0,
+        None,
+    ),
+    (
+        "yyyy-MM-dd HH:mm XXX VV Z",
+        "2026-12-09 12:00 +01:00 UTC +0200",
+        0,
+        None,
+    ),
+    (
+        "yyyy-MM-dd HH:mm:ss VV XXX",
+        "2026-12-09 12:00:00 Mars/Olympus_Mons +00:00",
         0,
         None,
     ),
@@ -1822,6 +2037,10 @@ fn a_day_of_the_year_takes_no_year_over_the_texts_own() {
 fn a_java_pattern_that_cant_be_read_fails_at_build() {
     let eleven = "yyyy".to_owned() + &"[d]".repeat(11);
     let deep = "[".repeat(100_000);
+    let run = "Q".repeat(100_000);
+    let whole = format!("letter {run}");
+    let beside = format!("YYYY{}", "E".repeat(65));
+    let week = format!("letter {} beside Y", &beside[4..]);
     let rows: &[(&str, &str)] = &[
         // A formatter constant is not a pattern: `I` is no pattern letter.
         ("ISO_INSTANT", "letter I"),
@@ -1834,6 +2053,8 @@ fn a_java_pattern_that_cant_be_read_fails_at_build() {
         ("yyyy]", "a ] with no ["),
         (&eleven, "more than 1024 optional readings"),
         (&deep, "more than 1024 optional readings"),
+        (&run, &whole),
+        (&beside, &week),
         // Without the optional `Y`, `ww` has no meaning.
         ("[YYYY ]ww", "letter ww"),
         ("[YYYY-]MM-dd MMMMM", "letter MMMMM"),
@@ -3409,12 +3630,27 @@ fn a_format_cache_builds_each_text_once() {
     assert_eq!(shared.len(), (10, 0));
 }
 
-/// `ZonedDateTime.parse` with a region id after an offset that the zone has at that time.
+/// `ZonedDateTime.parse` with a region id after an offset, which places the time.
 #[cfg(feature = "time-tz")]
 #[test]
 fn a_java_pattern_reads_a_zone_id_after_the_offset() {
     let d = TimeDefaults::default();
+    let readings = java::reference::build(ISO_ZONED).unwrap();
     for (input, want) in [
+        // A time the clock shows twice.
+        (
+            "2026-11-01T01:30:00-05:00[America/New_York]",
+            Some("2026-11-01T06:30:00Z"),
+        ),
+        (
+            "2026-11-01T01:30:00-04:00[America/New_York]",
+            Some("2026-11-01T05:30:00Z"),
+        ),
+        // An offset the zone doesn't have then.
+        (
+            "2011-07-03T10:15:30+01:00[Europe/Paris]",
+            Some("2011-07-03T09:15:30Z"),
+        ),
         (
             "2011-12-03T10:15:30+01:00[Europe/Paris]",
             Some("2011-12-03T09:15:30Z"),
@@ -3430,6 +3666,8 @@ fn a_java_pattern_reads_a_zone_id_after_the_offset() {
     ] {
         let got = parse_time(&java(ISO_ZONED), input.as_bytes(), &d);
         assert_eq!(got.ok(), want.map(utc), "{input}");
+        let tried = java::reference::parse(&readings, input.as_bytes(), &d);
+        assert_eq!(tried.ok().map(|s| s.timestamp), want.map(utc), "{input}");
     }
 }
 
@@ -3821,7 +4059,11 @@ fn float_cases() -> Vec<f64> {
         f64::NAN,
         f64::INFINITY,
     ];
-    for edge in [2_f64.powi(33), 2_f64.powi(43), 2_f64.powi(53)] {
+    for edge in [
+        8_589_934_592.0_f64,
+        8_796_093_022_208.0,
+        9_007_199_254_740_992.0,
+    ] {
         cases.extend([
             edge.next_down(),
             edge,
@@ -3900,9 +4142,9 @@ fn the_count_kernel_takes_short_decimals_only() {
         1_700_000_000_000_000.0,
         0.0,
         -0.0,
-        2_f64.powi(33),
-        2_f64.powi(43),
-        2_f64.powi(53) - 2.0,
+        8_589_934_592.0,
+        8_796_093_022_208.0,
+        9_007_199_254_740_992.0 - 2.0,
     ] {
         assert!(kernel::count_value(auto, &Value::Float(f)).is_some(), "{f}");
     }
@@ -3912,7 +4154,7 @@ fn the_count_kernel_takes_short_decimals_only() {
         1_700_000_000_000_000.5,
         0.1 + 0.2,
         1e-7,
-        2_f64.powi(53),
+        9_007_199_254_740_992.0,
         1e300,
         f64::NAN,
         f64::INFINITY,

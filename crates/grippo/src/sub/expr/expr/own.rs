@@ -23,7 +23,7 @@ use cel::common::value::CowVal;
 use cel::{Env, ExecutionError};
 use thiserror::Error;
 
-use crate::sub::core::{Classify, CustomPart, ErrorClass, Value};
+use crate::sub::core::{Brief, Classify, CustomPart, ErrorClass, Value};
 
 use super::fallback;
 use super::lex::{self, Lexed, Tok};
@@ -63,20 +63,18 @@ impl Classify for CallError {
 #[non_exhaustive]
 pub enum FunctionError {
     /// The name to add has a function.
-    #[error(
-        "a CEL function named {0:?} is there already: replace_function puts yours in its place"
-    )]
+    #[error("a CEL function named {:?} is there already: replace_function puts yours in its place", Brief(.0))]
     Taken(String),
     /// The name to replace has none.
-    #[error("no CEL function is named {0:?}")]
+    #[error("no CEL function is named {:?}", Brief(.0))]
     Missing(String),
     /// CEL never reads the name as a function's: a reserved word, a macro such
     /// as `has`, or no identifier.
-    #[error("{0:?} is no name CEL can call a function by")]
+    #[error("{:?} is no name CEL can call a function by", Brief(.0))]
     Reserved(String),
     /// The function to replace takes only what a [`Value`] can't hold: a
     /// timestamp, a duration, bytes, an optional or a version.
-    #[error("cel's {0:?} takes a value grippo has no form for")]
+    #[error("cel's {:?} takes a value grippo has no form for", Brief(.0))]
     Argument(String),
 }
 
@@ -279,7 +277,7 @@ impl Function {
             }
             EvalError::OutOfRange => ExecutionError::IndexOutOfBounds(cel::Value::Null),
             EvalError::DuplicateKey => ExecutionError::DuplicateKey(cel::Value::Null),
-            _ => ExecutionError::function_error(&self.name, "failed"),
+            _ => ExecutionError::function_error("function", "failed"),
         };
         let mut stacked = [const { Value::Null }; 4];
         let mut heaped;

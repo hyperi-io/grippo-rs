@@ -73,3 +73,4 @@ instr_strmatch_set/find-iter-open-100-hit	allocations	267	one pass over the line
 instr_strmatch_set/find-iter-open-100-hit	bytes allocated	656	one pass over the line says which patterns match before any of them runs, and the list it fills is a few small blocks, while the line takes 70% fewer instructions
 instr_strmatch_set/find-iter-open-20-hit	allocations	103	one pass over the line says which patterns match before any of them runs, and the list it fills is a few small blocks, while the line takes 27% fewer instructions
 instr_strmatch_set/find-iter-open-20-hit	bytes allocated	23	one pass over the line says which patterns match before any of them runs, and the list it fills is a few small blocks, while the line takes 27% fewer instructions
+instr_time/java_offset/grippo-java	instructions	7	each field a Java date pattern reads is checked against one read before it, so a text that gives a field two values is no match

@@ -6189,7 +6189,7 @@ fn a_run_of_quantifiers_is_rewritten_in_one_pass() {
             let pattern = shape(n);
             let best = (0..3).map(|_| {
                 let start = Instant::now();
-                let out = oniguruma(&pattern, "", Classes::Ascii, Possessive::Greedy).unwrap();
+                let out = oniguruma(&pattern, "", Reads::default(), Possessive::Greedy).unwrap();
                 assert!(out.len() > 2 * pattern.len());
                 start.elapsed()
             });

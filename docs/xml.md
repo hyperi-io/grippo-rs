@@ -186,7 +186,7 @@ A read checks:
 - the attributes of any tag it reads an attribute or a namespace from
 - on a found value, its UTF-8 and its entity references
 
-The five XML entities and character references decode, and a `<!DOCTYPE>` is malformed, so no declared entity is ever read. A read that has every answer stops there, so an attribute can be read before its element closes. A skipped element is checked for its tag brackets and quotes only, and the rest of the document past the last answer isn't read at all. Run a full parser over a document when it has to be well-formed throughout.
+The five XML entities and character references decode, and a `<!DOCTYPE>` is malformed, so no declared entity is ever read. A read that has every answer stops there, so an attribute can be read before its element closes. A skipped element is checked for its tag brackets and quotes only. `checking_names` checks its close tag's name too, but not of a child after the last one wanted, and the rest of the document past the last answer isn't read at all. Run a full parser over a document when it has to be well-formed throughout.
 
 ## As a record
 

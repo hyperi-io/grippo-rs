@@ -17,19 +17,19 @@ use super::{UriRef, extension, split};
 
 /// What a Java reading reports, path and query as their getters decode them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Want {
+struct Want<'a> {
     reading: Reading,
-    scheme: Option<&'static str>,
-    user_info: Option<&'static str>,
-    host: Option<&'static str>,
+    scheme: Option<&'a str>,
+    user_info: Option<&'a str>,
+    host: Option<&'a str>,
     port: Option<u32>,
-    path: Option<&'static str>,
-    extension: Option<&'static str>,
-    query: Option<&'static str>,
-    fragment: Option<&'static str>,
+    path: Option<&'a str>,
+    extension: Option<&'a str>,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
 }
 
-const URI: Want = Want {
+const URI: Want<'static> = Want {
     reading: Reading::Uri,
     scheme: None,
     user_info: None,
@@ -41,17 +41,17 @@ const URI: Want = Want {
     fragment: None,
 };
 
-const URL: Want = Want {
+const URL: Want<'static> = Want {
     reading: Reading::Url,
     ..URI
 };
 
-const OPAQUE: Want = Want {
+const OPAQUE: Want<'static> = Want {
     reading: Reading::Opaque,
     ..URI
 };
 
-const fn path(path: &'static str) -> Want {
+const fn path(path: &str) -> Want<'_> {
     Want {
         path: Some(path),
         ..URI
@@ -59,9 +59,9 @@ const fn path(path: &'static str) -> Want {
 }
 
 /// A reading's spans, with the decoded path, its extension and the decoded query beside them.
-type Seen = (Want, Option<String>, Option<String>, Option<String>);
+type Seen<'a> = (Want<'a>, Option<String>, Option<String>, Option<String>);
 
-fn seen(p: &JavaParts<'_>) -> Seen {
+fn seen<'a>(p: &JavaParts<'a>) -> Seen<'a> {
     let decoded_path = p.decoded_path().map(Cow::into_owned);
     let ext = decoded_path
         .as_deref()
@@ -70,20 +70,26 @@ fn seen(p: &JavaParts<'_>) -> Seen {
     let query = p.decoded_query().map(Cow::into_owned);
     let shape = Want {
         reading: p.reading,
-        scheme: p.scheme.map(leak),
-        user_info: p.user_info.map(leak),
-        host: p.host.map(leak),
+        scheme: p.scheme,
+        user_info: p.user_info,
+        host: p.host,
         port: p.port,
         path: None,
         extension: None,
         query: None,
-        fragment: p.fragment.map(leak),
+        fragment: p.fragment,
     };
     (shape, decoded_path, ext, query)
 }
 
-fn leak(s: &str) -> &'static str {
-    Box::leak(s.to_owned().into_boxed_str())
+/// `java.net.URI` takes no control, no space and none of a few ASCII characters in a path.
+#[test]
+fn java_parts_take_each_character_a_path_may_hold() {
+    for c in '\0'..='\u{3100}' {
+        let illegal = c.is_control() || c.is_whitespace() || r#""<>\^`{|}%[]"#.contains(c);
+        let found = parts(&format!("/a{c}b")).is_some();
+        assert_eq!(found, !illegal, "{c:?}");
+    }
 }
 
 /// The consumer's URI cases, the reference engine's captured answers among
@@ -91,7 +97,7 @@ fn leak(s: &str) -> &'static str {
 #[test]
 #[allow(clippy::too_many_lines, reason = "one table of cases")]
 fn java_parts_read_as_the_jdk_does() {
-    let cases: Vec<(&str, Option<Want>)> = vec![
+    let cases: Vec<(&str, Option<Want<'_>>)> = vec![
         // Captured from the reference engine.
         ("/config/", Some(path("/config/"))),
         ("/", Some(path("/"))),

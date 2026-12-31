@@ -26,18 +26,19 @@ fn on_this_cpu<T>([avx2, ssse3]: [T; 2]) -> Vec<(&'static str, T)> {
 type Tier = fn(&[u8; 16], &[u8]) -> usize;
 
 /// Each vector tier this CPU can run, by name: its steps over members, and those up to the first.
-#[allow(
-    unsafe_code,
-    reason = "a #[target_feature] function is called only after its feature is detected"
-)]
 fn tiers() -> Vec<(&'static str, [Tier; 2])> {
     cfg_select! {
         target_arch = "x86_64" => {
             use super::x86::{avx2, ssse3};
-            // SAFETY: `on_this_cpu` keeps a tier only where this CPU has its feature.
             on_this_cpu::<[Tier; 2]>([
-                [|l, h| unsafe { avx2::<true>(l, h) }, |l, h| unsafe { avx2::<false>(l, h) }],
-                [|l, h| unsafe { ssse3::<true>(l, h) }, |l, h| unsafe { ssse3::<false>(l, h) }],
+                [
+                    |l, h| trust_me!("kept only with AVX2", avx2::<true>(l, h)),
+                    |l, h| trust_me!("kept only with AVX2", avx2::<false>(l, h)),
+                ],
+                [
+                    |l, h| trust_me!("kept only with SSSE3", ssse3::<true>(l, h)),
+                    |l, h| trust_me!("kept only with SSSE3", ssse3::<false>(l, h)),
+                ],
             ])
         }
         all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
@@ -331,18 +332,13 @@ mod base64_steps {
     type Tier = fn(&Alphabet, &[u8], &mut Vec<u8>) -> usize;
 
     /// Each vector tier this CPU can run, by name.
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only after its feature is detected"
-    )]
     fn tiers() -> Vec<(&'static str, Tier)> {
         cfg_select! {
             target_arch = "x86_64" => {
                 use crate::sub::kernel::kernel::base64::x86::{avx2, ssse3};
-                // SAFETY: `on_this_cpu` keeps a tier only where this CPU has its feature.
                 super::on_this_cpu::<Tier>([
-                    |a, s, o| unsafe { avx2(a, s, o) },
-                    |a, s, o| unsafe { ssse3(a, s, o) },
+                    |a, s, o| trust_me!("kept only with AVX2", avx2(a, s, o)),
+                    |a, s, o| trust_me!("kept only with SSSE3", ssse3(a, s, o)),
                 ])
             }
             all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
@@ -576,18 +572,13 @@ mod hex_steps {
     type Tier = fn(&[u8], &mut [u8]) -> usize;
 
     /// Each vector tier this CPU can run, by name.
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only after its feature is detected"
-    )]
     fn tiers() -> Vec<(&'static str, Tier)> {
         cfg_select! {
             target_arch = "x86_64" => {
                 use crate::sub::kernel::kernel::hex::x86::{avx2, ssse3};
-                // SAFETY: `on_this_cpu` keeps a tier only where this CPU has its feature.
                 super::on_this_cpu::<Tier>([
-                    |t, d| unsafe { avx2(t, d) },
-                    |t, d| unsafe { ssse3(t, d) },
+                    |t, d| trust_me!("kept only with AVX2", avx2(t, d)),
+                    |t, d| trust_me!("kept only with SSSE3", ssse3(t, d)),
                 ])
             }
             all(target_arch = "aarch64", target_endian = "little", target_feature = "neon") => {
@@ -1007,8 +998,8 @@ fn a_float_is_a_count_of_a_decimal_unit_or_nothing() {
         f64::NAN,
         f64::INFINITY,
         f64::NEG_INFINITY,
-        2_f64.powi(33),
-        -(2_f64.powi(33)),
+        8_589_934_592.0,
+        -8_589_934_592.0,
         1e300,
         0.1 + 0.2,
         1_700_000_000.123_456_7,
@@ -1017,9 +1008,9 @@ fn a_float_is_a_count_of_a_decimal_unit_or_nothing() {
         assert_eq!(micros(f), None, "{f}");
     }
     assert_eq!(thousandths(1.2345), None);
-    assert_eq!(thousandths(2_f64.powi(43)), None);
+    assert_eq!(thousandths(8_796_093_022_208.0), None);
     assert_eq!(whole(0.5), None);
-    assert_eq!(whole(2_f64.powi(53)), None);
+    assert_eq!(whole(9_007_199_254_740_992.0), None);
 }
 
 #[cfg(feature = "time")]

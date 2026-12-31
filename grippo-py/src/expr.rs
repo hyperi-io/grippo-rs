@@ -13,6 +13,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use grippo::__private::{Brief, brief_message};
 use grippo::expr::{
     Engine, EvalError, Fallback, MAX_FIELDS, MAX_SET_FIELDS, Options, Outcome as RustOutcome,
     Program as RustProgram, ProgramSet as RustProgramSet, RefusalError as RustRefusal, Value,
@@ -22,7 +23,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
     PyAnyMethods, PyBool, PyDict, PyDictMethods, PyFloat, PyList, PyListMethods, PyModule,
-    PyModuleMethods, PyString, PyTuple,
+    PyModuleMethods, PyString, PyStringMethods, PyTuple, PyTypeMethods,
 };
 use pyo3::{
     Bound, IntoPyObject, PyAny, PyErr, PyResult, Python, pyclass, pyfunction, pymethods,
@@ -45,6 +46,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Names>()?;
     m.add_class::<Call>()?;
     m.add_function(wrap_pyfunction!(names, m)?)?;
+    m.add_function(wrap_pyfunction!(_brief_message, m)?)?;
     m.add("MAX_FIELDS", MAX_FIELDS)?;
     m.add("MAX_SET_FIELDS", MAX_SET_FIELDS)?;
     let names: Vec<&str> = ERROR_NAMES.iter().map(|&(_, name)| name).collect();
@@ -121,6 +123,21 @@ pub(crate) fn refusal_parts(
         refusal.class().as_str(),
         index,
     )
+}
+
+/// `part` of an error as its text shows it, a long name in it cut.
+#[pyfunction]
+fn _brief_message(part: &Bound<'_, PyAny>) -> PyResult<String> {
+    guarded(|| match part.str() {
+        Ok(text) => Ok(brief_message(text.to_string_lossy())),
+        Err(_) => {
+            let kind = part.get_type().name()?;
+            Ok(format!(
+                "<unprintable {} object>",
+                Brief(kind.to_string_lossy())
+            ))
+        }
+    })
 }
 
 /// `refusal`, a refusal of `text`, raised as Python's `Refusal`.

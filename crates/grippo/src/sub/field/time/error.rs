@@ -9,6 +9,7 @@
 use thiserror::Error;
 
 use super::{Resolution, ZoneError};
+use crate::sub::core::{Brief, brief_message};
 use crate::sub::field::steps::Field;
 
 /// Why a timestamp didn't convert.
@@ -114,11 +115,11 @@ impl RangeError {
 #[non_exhaustive]
 pub enum FormatError {
     /// A strptime directive with no jiff equivalent, such as `%Z`.
-    #[error("strptime directive {0} can't be parsed")]
+    #[error("strptime directive {} can't be parsed", Brief(.0))]
     Directive(String),
     /// A Java-style date pattern that doesn't build: a letter grippo doesn't
     /// read, such as `I` or `Q`, an unclosed quote, or a `]` with no `[`.
-    #[error("Java-style date pattern {pattern:?} has {part}")]
+    #[error("Java-style date pattern {:?} has {}", Brief(.pattern), brief_message(.part))]
     Pattern {
         /// The pattern as written.
         pattern: String,

@@ -22,9 +22,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use super::Expanded;
-#[cfg(feature = "backtracking")]
-use super::backtrack::Backtracking;
-use super::backtrack::{Hit, Pattern};
+use super::backtrack::{Backtracking, Hit, Pattern};
 use super::ends::Ends;
 use super::needs::Needs;
 use super::ondemand::{AT_ONCE, OnDemand};
@@ -32,8 +30,8 @@ use super::plan::{First, Outcome, Plan, Tail, Terms};
 use super::shadow::{Clock, Shadow};
 use super::spec::{Steps, Undecided, run_steps};
 use super::{
-    Capture, Classes, Dialect, GrokError, Library, Possessive, Reads, Render, Span, define_unknown,
-    expand_as, inline_definitions, layer_aliases, unmark,
+    Capture, Classes, Dialect, Exact, GrokError, Library, Possessive, Reads, Render, Span,
+    define_unknown, expand_as, inline_definitions, layer_aliases, unmark,
 };
 use crate::sub::grok::cost::{Cost, Linear, REFERENCE_BYTES};
 use crate::sub::grok::field::Edge;
@@ -73,7 +71,6 @@ pub struct Grok {
     /// Per pattern on `regex`, its place in the list and its lookarounds.
     checks: Vec<Checks>,
     /// The patterns that opted into backtracking and needed it.
-    #[cfg(feature = "backtracking")]
     backtracking: Option<Backtracking>,
     signature: Signature,
     /// What every match of a lone pattern holds, tested before an engine runs.
@@ -87,7 +84,7 @@ pub struct Grok {
     list: Option<List>,
     /// The regex's lazy DFA pair, which finds a match with the first try off,
     /// built on the first such line. `None` where the list starts with `^` or
-    /// meta searches better on its own.
+    /// meta searches better on its own, unless the list is wide.
     direct: Option<Pair>,
     /// Per pattern, what kept it on the regex.
     blocked: Vec<Option<&'static str>>,
@@ -319,7 +316,6 @@ pub struct GrokBuilder {
     /// Every this many lines also runs the regex, to compare and time.
     shadow: Option<NonZeroU32>,
     /// The patterns that may run on the backtracking engine.
-    #[cfg(feature = "backtracking")]
     backtrack: Vec<usize>,
 }
 
@@ -341,8 +337,7 @@ pub enum GrokBuildError {
     #[error("the expanded patterns don't compile: {0}")]
     Regex(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// A pattern that opted into backtracking doesn't compile there either.
-    #[cfg(feature = "backtracking")]
-    #[error("a backtracking pattern doesn't compile: {0}")]
+    #[error("a backtracking pattern doesn't compile: {}", crate::sub::core::brief_message(.0))]
     Backtracking(#[source] Box<dyn std::error::Error + Send + Sync>),
     /// `atomic_number` was set and a pattern holds a `NUMBER` that the steps
     /// can't show gives back no digit: read as the greedy number it would
@@ -400,7 +395,6 @@ impl Grok {
             strict: false,
             readings: Readings::default(),
             shadow: None,
-            #[cfg(feature = "backtracking")]
             backtrack: Vec::new(),
         }
     }
@@ -419,7 +413,12 @@ impl GrokBuilder {
     /// worst-case bound, so each such pattern opts in on its own.
     #[cfg(feature = "backtracking")]
     #[must_use]
-    pub fn backtracking_pattern(mut self, pattern: impl Into<String>) -> Self {
+    pub fn backtracking_pattern(self, pattern: impl Into<String>) -> Self {
+        self.may_backtrack(pattern)
+    }
+
+    /// [`GrokBuilder::backtracking_pattern`] in a build without the feature.
+    pub(in crate::sub::grok) fn may_backtrack(mut self, pattern: impl Into<String>) -> Self {
         self.backtrack.push(self.patterns.len());
         self.patterns.push(pattern.into());
         self
@@ -437,6 +436,15 @@ impl GrokBuilder {
     #[must_use]
     pub const fn strict(mut self, strict: bool) -> Self {
         self.strict = strict;
+        self
+    }
+
+    /// Read the patterns as `reads` says, and write each capture as a field named by its
+    /// number, for a caller that maps the names and keeps the last value written for one.
+    pub(in crate::sub::grok) const fn exact(mut self, reads: Reads) -> Self {
+        self.readings.atomic_number = reads.atomic;
+        self.readings.classes = reads.classes;
+        self.readings.exact = reads.exact;
         self
     }
 
@@ -596,10 +604,10 @@ impl GrokBuilder {
                 (pattern, library)
             })
             .collect();
-        let (span, number) = (self.span, self.readings.atomic_number);
+        let (span, reads) = (self.span, self.readings.reads(self.readings.atomic_number));
         let lowered: Vec<Result<Plan, &'static str>> = patterns
             .iter()
-            .map(|(p, l)| Plan::lower_with(p, l, self.dialect, span, number, Ends::force_if_cheap))
+            .map(|(p, l)| Plan::lower_with(p, l, self.dialect, span, reads, Ends::force_if_cheap))
             .collect();
         let (atomic, possessive) =
             not_greedy(&patterns, &lowered, self.dialect, span, self.readings)?;
@@ -616,10 +624,7 @@ impl GrokBuilder {
             unproven: &unproven,
             readings: self.readings,
         };
-        #[cfg(feature = "backtracking")]
         let opted = |i: usize| self.backtrack.contains(&i);
-        #[cfg(not(feature = "backtracking"))]
-        let opted = |_: usize| false;
         let (expanded, rendered) = expansion.all(&opted)?;
         let (linear, slow) = split(&expanded, &opted, &unproven);
         if let Some(&index) = linear.iter().find(|&&i| unproven(i)) {
@@ -640,10 +645,9 @@ impl GrokBuilder {
         let floor = list_floor(&slow, &lowered);
         let (regex, plan) = list_regex(&linear, &expanded, &hir_refs, syntax, floor)?;
         let groups = capture_groups(regex.lazy(), &linear, &expanded);
-        let limit = share(&linear, &expanded, slow.len());
+        let limit = share(self.readings.exact, &linear, &expanded, slow.len());
         #[cfg(test)]
         let limit = BACKTRACKS.get().unwrap_or(limit);
-        #[cfg(feature = "backtracking")]
         let backtracking = Backtracking::new(&slow, &rendered, limit)
             .map_err(|e| GrokBuildError::Backtracking(e))?;
         let checks = Checks::each(regex.lazy(), &linear, &expanded, &hir_refs, rendered, limit)?;
@@ -660,10 +664,7 @@ impl GrokBuilder {
         }
         let labels = |tier: &str| [("parser", self.name.clone()), ("tier", tier.to_owned())];
         let on_field = counter("grippo_parse_tier_total", &labels("field"));
-        #[cfg(feature = "backtracking")]
         let slow = backtracking.is_some();
-        #[cfg(not(feature = "backtracking"))]
-        let slow = false;
         let on_regex = counter(
             "grippo_parse_tier_total",
             &labels(if slow { "backtracking" } else { "regex" }),
@@ -682,12 +683,17 @@ impl GrokBuilder {
         let native = (!slow)
             .then(|| Native::of(lowered, captures, &hir_refs))
             .flatten();
+        let wide = plan.as_ref().is_some_and(DirectPlan::is_wide);
         let direct = plan
-            .filter(|_| native.as_ref().map_or(linear.len() > 1, |n| !n.at_start))
+            .filter(|_| wide || native.as_ref().map_or(linear.len() > 1, |n| !n.at_start))
             .map(Pair::new);
         let list = (linear.len() > 1).then(|| {
             let hirs: Vec<Option<&Hir>> = linear.iter().map(|&i| hir_refs[i]).collect();
-            List::new(&hirs, cache_limit(linear.len()), native.as_ref())
+            // One pass over every line would only slow a list that looks for literals or at the
+            // line's start alone.
+            let sifts =
+                !regex.lazy().is_accelerated() && native.as_ref().is_none_or(|n| !n.at_start);
+            List::new(&hirs, wide, sifts, native.as_ref())
         });
         let compilable = compilable && native.is_some();
         if compilable {
@@ -709,7 +715,6 @@ impl GrokBuilder {
             regex,
             groups,
             checks,
-            #[cfg(feature = "backtracking")]
             backtracking,
             signature,
             needs,
@@ -752,6 +757,7 @@ struct Readings {
     atomic_number: bool,
     /// How Oniguruma reads `\d`, `\w` and `\s`.
     classes: Classes,
+    exact: Exact,
 }
 
 impl Readings {
@@ -767,6 +773,7 @@ impl Readings {
         Reads {
             atomic,
             classes: self.classes,
+            exact: self.exact,
         }
     }
 }
@@ -835,7 +842,7 @@ impl Expansion<'_> {
         };
         let kept = self.atomic[index] && unproven;
         let (pattern, library) = &self.patterns[index];
-        expand_as(
+        let mut expanded = expand_as(
             pattern,
             library,
             self.dialect,
@@ -847,7 +854,13 @@ impl Expansion<'_> {
         .map_err(|source| GrokBuildError::Expand {
             index,
             source: unmark(source),
-        })
+        })?;
+        if self.readings.exact != Exact::No {
+            for (i, capture) in expanded.captures.iter_mut().enumerate() {
+                capture.field = i.to_string();
+            }
+        }
+        Ok(expanded)
     }
 }
 
@@ -979,15 +992,19 @@ impl Pair {
     }
 }
 
-/// Each fancy-regex search's share of [`RECORD_BACKTRACKS`]: a record runs
-/// at most one search a pattern that holds a lookaround on the linear engine,
-/// and one a pattern on the backtracking engine, `slow` of them.
-fn share(linear: &[usize], expanded: &[Expanded], slow: usize) -> usize {
+/// Each fancy-regex search's share of the backtracks a record may take: it
+/// runs at most one search a pattern that holds a lookaround on the linear
+/// engine, and one a pattern on the backtracking engine, `slow` of them.
+fn share(exact: Exact, linear: &[usize], expanded: &[Expanded], slow: usize) -> usize {
     let edged = linear
         .iter()
         .filter(|&&i| !expanded[i].edges.is_empty())
         .count();
-    RECORD_BACKTRACKS / (edged + slow).max(1)
+    let most = match exact {
+        Exact::No => RECORD_BACKTRACKS,
+        Exact::Yes | Exact::LineStarts => EXACT_BACKTRACKS,
+    };
+    most / (edged + slow).max(1)
 }
 
 /// The patterns that stay on the linear engine, by place in the list, and
@@ -1074,7 +1091,6 @@ impl Parser for Grok {
     }
 
     fn tier(&self) -> Tier {
-        #[cfg(feature = "backtracking")]
         if self.backtracking.is_some() {
             return Tier::Backtracking;
         }
@@ -1097,7 +1113,6 @@ impl Parser for Grok {
     /// on the regex. `None` for a list or the backtracking engine.
     fn cost(&self) -> Option<Cost> {
         let Some(native) = self.native.as_ref() else {
-            #[cfg(feature = "backtracking")]
             if self.backtracking.is_some() {
                 return None;
             }
@@ -1445,10 +1460,21 @@ impl Grok {
         m.map(|m| (m.pattern().as_usize(), m.start()))
     }
 
+    /// The list, where a search on the combined regex could take a `PikeVM` too big to hold.
+    #[inline]
+    fn wide_list(&self) -> Option<&List> {
+        self.list.as_ref().filter(|list| list.wide)
+    }
+
     /// The first listed pattern that matches from the line's start, on the
     /// regex, and that start.
     #[inline]
     fn at_zero(&self, input: &[u8]) -> Option<(usize, usize)> {
+        if let Some(list) = self.wide_list()
+            && let Ok(found) = self.first_at_start(list, input)
+        {
+            return found;
+        }
         let anchored = Input::new(input).anchored(Anchored::Yes);
         let half = self.regex.engine(input.len()).search_half(&anchored);
         half.map(|h| (h.pattern().as_usize(), 0))
@@ -1568,6 +1594,19 @@ impl Grok {
                 self.tier(tally, Engine::Field);
                 return Ok(None);
             }
+            if !spent && line.reads_as_regex(plan) {
+                let mut steps = super::scratch::steps();
+                let found = plan.search(input, &mut steps);
+                if matches!(found, First::Matched | First::Missed) {
+                    native.score(Went::First);
+                    self.tier(tally, Engine::Field);
+                    let won = found == First::Matched;
+                    if won {
+                        native.write(0, &steps, input, out);
+                    }
+                    return Ok(won.then_some(0));
+                }
+            }
             let Some((pid, start)) = self.locate(native, input) else {
                 native.score(missed);
                 self.tier(tally, Engine::Field);
@@ -1585,7 +1624,6 @@ impl Grok {
         }
         // Every match holds the signature's literals. Its scans cost more
         // than the linear regex's own reject, less than a backtracking search.
-        #[cfg(feature = "backtracking")]
         if self.backtracking.is_some() && !self.signature.may_match(input) {
             self.tier(tally, Engine::Regex);
             if let Some(slot) = regex_ns {
@@ -1745,7 +1783,6 @@ impl Grok {
     pub fn explain(&self) -> String {
         let mut out = String::new();
         for (i, (blocked, regex)) in self.blocked.iter().zip(self.regexes.iter()).enumerate() {
-            #[cfg(feature = "backtracking")]
             if self.backtracking.as_ref().is_some_and(|b| b.holds(i)) {
                 let _ = writeln!(
                     out,
@@ -1854,6 +1891,13 @@ impl Grok {
         }
         let located = plan.run_at(input, 0, &mut Vec::new());
         Some(located.outcome == Outcome::Matched && located.first_fits)
+    }
+
+    /// Whether the steps match `input` with no regex.
+    #[cfg(test)]
+    pub(in crate::sub::grok) fn settles(&self, input: &[u8]) -> bool {
+        self.native_outcome(input)
+            .is_some_and(|(outcome, _)| outcome == Outcome::Matched)
     }
 
     /// The native steps' own answer for the first pattern, without the
@@ -2007,7 +2051,6 @@ impl Grok {
         place: Place,
     ) -> Result<Option<usize>, ParseError> {
         let answer = self.linear_answer(input, place)?;
-        #[cfg(feature = "backtracking")]
         if let Some(hit) = self
             .backtracking
             .as_ref()
@@ -2045,16 +2088,19 @@ impl Grok {
         let found = || match place {
             Place::At(found) => found,
             Place::Spent(pid, start) => Some((pid, start)),
-            Place::Unasked => {
-                let m = self.regex.engine(input.len()).search(&search);
-                m.map(|m| (m.pattern().as_usize(), m.start()))
-            }
+            Place::Unasked => self.wide_list().map_or_else(
+                || {
+                    let m = self.regex.engine(input.len()).search(&search);
+                    m.map(|m| (m.pattern().as_usize(), m.start()))
+                },
+                |list| self.leftmost(list, input),
+            ),
         };
         // `shape` is the regex whose slots were filled and the pattern's id
         // on it, which is 0 on a pattern's own regex whatever its place in
         // the list.
-        let regex = self.regex.engine(input.len());
         let (pid, shape, slots) = if self.fallback.each.is_none() {
+            let regex = self.regex.engine(input.len());
             let mut slots = super::scratch::slots(regex.group_info().slot_len());
             let pid = regex.search_slots(&search, &mut slots);
             (pid, pid.map(|pid| (regex, pid)), slots)
@@ -2190,6 +2236,10 @@ impl Grok {
 /// step a search takes, so a search's time is bounded by its length too.
 const RECORD_BACKTRACKS: usize = 1_000_000;
 
+/// [`RECORD_BACKTRACKS`] for the grok crate's stand-in, as many as Oniguruma
+/// takes from one start.
+const EXACT_BACKTRACKS: usize = 10_000_000;
+
 #[cfg(test)]
 thread_local! {
     /// Records this thread ran regex-first because the shadow switched.
@@ -2229,7 +2279,6 @@ impl Answer<'_> {
     }
 
     /// Its start and its pattern's place in the list.
-    #[cfg(feature = "backtracking")]
     fn place(&self, grok: &Grok) -> (usize, usize) {
         match self {
             Self::Slots { pid, .. } => (self.start(), grok.checks[pid.as_usize()].index),

@@ -16,6 +16,7 @@
 //! name would split the line somewhere else.
 
 use super::dissect::{Dissect, DissectConfig, DissectError};
+use crate::sub::core::Brief;
 
 /// An nginx `log_format` string as a dissect pattern. The text `%{` in it is left as it is, which
 /// dissect reads as a key and [`nginx`] refuses.
@@ -73,7 +74,7 @@ const fn apache_name(directive: char) -> Option<&'static str> {
 #[non_exhaustive]
 pub enum AccessError {
     /// A directive this doesn't translate, or a `%` that starts none.
-    #[error("the Apache directive {0:?} isn't one this translates")]
+    #[error("the Apache directive {:?} isn't one this translates", Brief(.0))]
     Directive(String),
     /// The translated pattern didn't compile.
     #[error(transparent)]

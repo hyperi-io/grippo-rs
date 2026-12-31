@@ -10,9 +10,12 @@
 //! raises a panic as `PanicError`.
 
 use std::any::Any;
+use std::fmt::Display;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use grippo::__private::brief_message;
 use grippo::Classify;
+use pyo3::exceptions::PyValueError;
 use pyo3::types::PyAnyMethods;
 #[cfg(debug_assertions)]
 use pyo3::types::{PyModule, PyModuleMethods};
@@ -36,6 +39,11 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 pub fn guarded<T>(f: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
     catch_unwind(AssertUnwindSafe(f))
         .unwrap_or_else(|payload| Err(PanicError::new_err(message(payload.as_ref()))))
+}
+
+/// `error` as a `ValueError`, each long name it quotes cut.
+pub fn value_error(error: impl Display) -> PyErr {
+    PyValueError::new_err(brief_message(error))
 }
 
 /// `object` with its `error_class` set to the class grippo gives `source`.

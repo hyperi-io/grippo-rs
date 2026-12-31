@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::sub::core::fold::ends_with_fold;
+use crate::sub::core::{Brief, brief_message};
 use crate::sub::xml::path::keys;
 
 pub use paths::{Paths, Raw, Slot, Slots, Values, XmlKind, XmlPath, XmlPathError};
@@ -64,12 +65,17 @@ impl TryFrom<String> for RecordSpec {
         }
         let path: Vec<String> = s
             .strip_prefix('/')
-            .ok_or_else(|| format!("record: {s:?} is neither `auto` nor a path from `/`"))?
+            .ok_or_else(|| {
+                format!(
+                    "record: {:?} is neither `auto` nor a path from `/`",
+                    Brief(&s)
+                )
+            })?
             .split('/')
             .map(str::to_owned)
             .collect();
         if path.iter().any(String::is_empty) {
-            return Err(format!("record: {s:?} has an empty step"));
+            return Err(format!("record: {:?} has an empty step", Brief(&s)));
         }
         Ok(Self::Path(path))
     }
@@ -479,7 +485,7 @@ pub fn slash_path(path: &str) -> Cow<'_, str> {
 #[non_exhaustive]
 pub enum XmlError {
     /// Not well-formed XML.
-    #[error("xml: malformed at byte {offset}: {reason}")]
+    #[error("xml: malformed at byte {offset}: {}", brief_message(.reason))]
     Malformed {
         /// Where, from the start of the document.
         offset: u64,
@@ -509,13 +515,13 @@ pub enum XmlError {
     #[error("xml: a <!DOCTYPE> is refused")]
     Doctype,
     /// The document declares an encoding other than UTF-8.
-    #[error("xml: the declared encoding {label:?} isn't UTF-8")]
+    #[error("xml: the declared encoding {:?} isn't UTF-8", Brief(.label))]
     Encoding {
         /// The declared label.
         label: String,
     },
     /// The document is a SOAP Fault.
-    #[error("xml: a {} fault: {}", .0.version, .0.reason)]
+    #[error("xml: a {} fault: {}", Brief(&.0.version), brief_message(&.0.reason))]
     SoapFault(Box<SoapFault>),
     /// A chunk fed after the document's end or after an error.
     #[error("xml: a chunk fed after the end or after an error")]
@@ -643,7 +649,7 @@ pub struct EnvelopeSpec {
 #[non_exhaustive]
 pub enum EnvelopeError {
     /// Two envelopes for one namespace and element.
-    #[error("xml: two envelopes for {{{namespace}}}{element}")]
+    #[error("xml: two envelopes for {{{}}}{}", Brief(.namespace), Brief(.element))]
     Duplicate {
         /// The namespace.
         namespace: String,
@@ -652,13 +658,13 @@ pub enum EnvelopeError {
     },
     /// A path in the envelope, named here by its root, is empty or has an
     /// empty step.
-    #[error("xml: envelope {0}: a path is empty or has an empty step")]
+    #[error("xml: envelope {}: a path is empty or has an empty step", brief_message(.0))]
     BadPath(String),
     /// `attr_prefix` is empty.
     #[error("xml: attr_prefix is empty")]
     EmptyAttrPrefix,
     /// A `carry` element entry at or inside an earlier entry's element.
-    #[error("xml: carry {key}: {path:?} is at or inside an earlier entry's element")]
+    #[error("xml: carry {}: {:?} is at or inside an earlier entry's element", Brief(.key), Brief(.path))]
     CarryOverlap {
         /// The entry's output key.
         key: String,
@@ -666,7 +672,7 @@ pub enum EnvelopeError {
         path: String,
     },
     /// `record` or a `carry` entry isn't a path of local names.
-    #[error("xml: {setting}: {path:?} is not a path of local names")]
+    #[error("xml: {}: {:?} is not a path of local names", brief_message(.setting), Brief(.path))]
     NotAPath {
         /// `record`, or `carry` and the entry's output key.
         setting: String,

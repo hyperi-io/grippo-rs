@@ -71,7 +71,7 @@ impl Joined {
             .which_captures(WhichCaptures::None)
             .utf8_empty(false)
             .dfa(false);
-        let Some(first) = DirectPlan::build_parsed(hirs, &config) else {
+        let Some(first) = DirectPlan::build_parsed(hirs, &config, 0) else {
             return Err(matchers);
         };
         let one = first.pair().forward();

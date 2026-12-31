@@ -9,7 +9,8 @@
 //! `json-*-find` reads one key of a record in place, and `json-*-valid` checks
 //! the whole record first. `xml-find` reads one value of a Sysmon event, and
 //! `xml-walk` is the walk that checks the whole event. `xml-paths` reads two
-//! values with `xml::Paths`, each step in the event's namespace.
+//! values with `xml::Paths`, each step in the event's namespace, and
+//! `xml-paths-strict` does with the names checked.
 
 #![allow(
     clippy::unwrap_used,
@@ -116,8 +117,8 @@ fn xml_events() -> Vec<Vec<u8>> {
     events
 }
 
-fn xml_paths_arm() -> Arm {
-    Arm::new("xml-paths", || {
+fn xml_paths_arm(name: &'static str, strict: bool) -> Arm {
+    Arm::new(name, move || {
         let events = xml_events();
         let ns = [("e", "http://schemas.microsoft.com/win/2004/08/events/event")];
         let paths = Paths::new(
@@ -127,6 +128,11 @@ fn xml_paths_arm() -> Arm {
             ]
             .map(|p| XmlPath::parse_prefixed(p, &ns).unwrap()),
         );
+        let paths = if strict {
+            paths.checking_names()
+        } else {
+            paths
+        };
         let mut slots = Slots::new();
         held_find(&events);
         for event in &events {
@@ -142,7 +148,7 @@ fn xml_paths_arm() -> Arm {
                     _ => None,
                 };
                 let want = Some(xml.text(at).unwrap());
-                assert_eq!(got, want, "xml-paths: {path:?}");
+                assert_eq!(got, want, "{name}: {path:?}");
             }
         }
         Box::new(move |i: usize| {
@@ -184,7 +190,8 @@ fn main() -> ExitCode {
         json_arm("json-mid-valid", 12..=18, true),
         xml_arm("xml-find", false),
         xml_arm("xml-walk", true),
-        xml_paths_arm(),
+        xml_paths_arm("xml-paths", false),
+        xml_paths_arm("xml-paths-strict", true),
     ];
     instr::run("instr_open", &arms)
 }

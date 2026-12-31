@@ -36,6 +36,7 @@ use std::mem::MaybeUninit;
 use httparse::{EMPTY_HEADER, Header, ParserConfig, Request, Response, Status};
 use serde::{Deserialize, Serialize};
 
+use crate::sub::core::Brief;
 use crate::sub::core::fold::{ends_with_fold, find_fold};
 use crate::sub::core::number::Number;
 use crate::sub::core::path::key_part;
@@ -66,7 +67,7 @@ pub struct HttpConfig {
 #[non_exhaustive]
 pub enum HttpConfigError {
     /// The name's format isn't `http` or `headers`.
-    #[error("parser name {0:?} is not `http` or `headers`, with or without an instance")]
+    #[error("parser name {:?} is not `http` or `headers`, with or without an instance", Brief(.0))]
     Name(String),
 }
 

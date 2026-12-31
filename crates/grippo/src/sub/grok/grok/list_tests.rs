@@ -13,6 +13,7 @@
 
 use std::sync::LazyLock;
 
+use grippo_testkit::alloc::live;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
@@ -23,6 +24,7 @@ use super::plan::LOCATED;
 use super::{Dialect, Grok, GrokBuilder, Library, Span, expand, expand_linear};
 use crate::sub::grok::parse::{Fields, Parsed, Parser, ParserCounts};
 use crate::sub::grok::shared_tests::corpus::{file_bytes, lines};
+use crate::sub::grok::strmatch::WIDE;
 use crate::sub::grok::tier::Tier;
 
 type Pairs = Vec<(String, Vec<u8>)>;
@@ -290,7 +292,8 @@ fn short_line() -> impl Strategy<Value = Vec<u8>> {
 
 /// The list reads each line as the reference does, and as its own combined
 /// regex does, errors included, on a fresh parser and on one its misses have
-/// warmed, over enough rounds that a try goes off and comes back.
+/// warmed, over enough rounds that a try goes off and comes back. A wide list,
+/// which never searches the combined regex, reads each line the same.
 fn agrees(
     dialect: Dialect,
     patterns: &[String],
@@ -298,7 +301,12 @@ fn agrees(
     worn: bool,
 ) -> Result<(), TestCaseError> {
     let build = || list_in(dialect, patterns);
-    let parsers = [build(), warmed(build())];
+    let parsers = [build(), warmed(build()), {
+        WIDE.set(true);
+        let wide = build();
+        WIDE.set(false);
+        wide
+    }];
     let reference = Reference::new(dialect, patterns);
     let regex: Vec<Read> = lines.iter().map(|l| by_regex(&parsers[0], l)).collect();
     let _worn = Worn::set(worn);
@@ -306,7 +314,7 @@ fn agrees(
         for (line, want) in lines.iter().zip(&regex) {
             let text = std::str::from_utf8(line).ok();
             let fancy = text.and_then(|t| reference.won(t));
-            for (g, how) in parsers.iter().zip(["fresh", "warmed"]) {
+            for (g, how) in parsers.iter().zip(["fresh", "warmed", "wide"]) {
                 let got = read(g, line);
                 let at = (dialect, patterns, String::from_utf8_lossy(line), round, how);
                 prop_assert_eq!(&got, want, "{:?}", &at);
@@ -733,4 +741,95 @@ fn steps_that_ran_out_at_the_start_run_at_a_later_match() {
     let before = LOCATED.get();
     assert_eq!(read(&g, line.as_bytes()), Ok(Some((0, Vec::new()))));
     assert_eq!(LOCATED.get() - before, 1);
+}
+
+/// The messages a syslog list holds a pattern each for.
+const MESSAGES: [&str; 30] = [
+    "Accepted %{WORD:m} for %{USER:u} from %{IP:ip} port %{INT:p} ssh2",
+    "Failed password for %{USER:u} from %{IP:ip} port %{INT:p} ssh2",
+    "Failed password for invalid user %{USER:u} from %{IP:ip} port %{INT:p} ssh2",
+    "Invalid user %{USER:u} from %{IP:ip}",
+    "Connection closed by %{IP:ip} port %{INT:p}",
+    "Received disconnect from %{IP:ip}: %{GREEDYDATA:r}",
+    r"pam_unix\(%{DATA:s}\): session opened for user %{USER:u}",
+    r"pam_unix\(%{DATA:s}\): session closed for user %{USER:u}",
+    r"reverse mapping checking getaddrinfo for %{HOSTNAME:h} \[%{IP:ip}\] failed",
+    r"\(%{USER:u}\) CMD \(%{GREEDYDATA:c}\)",
+    r"connect from %{HOSTNAME:h}\[%{IP:ip}\]",
+    r"disconnect from %{HOSTNAME:h}\[%{IP:ip}\]",
+    "%{WORD:q}: to=<%{DATA:to}>, relay=%{DATA:r}, delay=%{NUMBER:d}, status=%{WORD:st}",
+    "%{WORD:q}: from=<%{DATA:f}>, size=%{INT:n}",
+    r"%{WORD:q}: client=%{HOSTNAME:h}\[%{IP:ip}\]",
+    "DHCPACK on %{IP:ip} to %{MAC:mac} via %{WORD:i}",
+    "DHCPDISCOVER from %{MAC:mac} via %{WORD:i}",
+    "DHCPREQUEST for %{IP:ip} from %{MAC:mac} via %{WORD:i}",
+    "DHCPOFFER on %{IP:ip} to %{MAC:mac} via %{WORD:i}",
+    r"query\[%{WORD:t}\] %{HOSTNAME:h} from %{IP:ip}",
+    "IN=%{WORD:i} OUT=%{WORD:o} SRC=%{IP:s} DST=%{IP:d} LEN=%{INT:l}",
+    r"Started %{GREEDYDATA:u}\.",
+    r"Stopped %{GREEDYDATA:u}\.",
+    "%{PATH:f}: %{GREEDYDATA:e}",
+    "usb %{DATA:b}: new %{DATA:s} USB device number %{INT:n}",
+    "link is %{WORD:s} at %{INT:mb} Mbps",
+    r"Out of memory: Killed process %{INT:k} \(%{DATA:n}\)",
+    "TCP: request_sock_TCP: Possible SYN flooding on port %{INT:p}",
+    r"sudo: %{USER:u} : TTY=%{DATA:t} ; PWD=%{PATH:p} ; COMMAND=%{GREEDYDATA:c}",
+    "%{TIMESTAMP_ISO8601:t} %{LOGLEVEL:l} %{GREEDYDATA:m}",
+];
+
+/// `count` patterns, each `head`, a syslog header and one message.
+fn messages(head: &str, count: usize) -> Vec<String> {
+    let last = "link is down on %{WORD:i}".to_owned();
+    let one = |i: usize| "again ".repeat(i / MESSAGES.len()) + MESSAGES[i % MESSAGES.len()];
+    (0..count - 1)
+        .map(one)
+        .chain([last])
+        .map(|message| format!("{head}%{{SYSLOGBASE}} {message}"))
+        .collect()
+}
+
+/// A long list holds at most twice the bytes its patterns do one at a time,
+/// after a line that matches none of them or the last.
+#[test]
+fn a_long_list_holds_no_more_than_its_patterns_apart() {
+    let last = MESSAGES.len() - 1;
+    let mut cases: Vec<(&str, Vec<String>, String, Option<usize>)> = Vec::new();
+    for (name, head) in [("messages", ""), ("messages at the start", "^")] {
+        for (host, message, won) in [
+            ("web1", "worker 7 finished job 88121 in 42 ms", None),
+            ("web1", "worker 7 finished job caf\u{e9} in 42 ms", None),
+            ("caf\u{e9}", "worker 7 finished job 88121 in 42 ms", None),
+            ("web1", "link is down on eth0", Some(last)),
+            ("web1", "link is down on eth0 \u{e9}", Some(last)),
+        ] {
+            let line = format!("Dec 27 09:41:02 {host} app[912]: {message}");
+            cases.push((name, messages(head, last + 1), line, won));
+        }
+    }
+    let empties: Vec<String> = (0..50).map(|i| format!("(?<f{i}>)")).collect();
+    let captures = vec![format!(r"\b{}", empties.concat()); 100];
+    cases.push(("empty captures", captures, "\u{2603}".repeat(256), None));
+    let words = "%{WORD:a} %{WORD:b} %{WORD:c}";
+    let words = (0..40).map(|i| format!("{words} code {i};")).collect();
+    let line = "caf\u{e9} opened the door for nobody at noon ".repeat(8);
+    cases.push(("words", words, line, None));
+
+    let mut over = Vec::new();
+    for (name, patterns, line, won) in cases {
+        let before = live();
+        let all = list(&patterns);
+        assert_eq!(parse(&all, line.as_bytes()).map(|(pid, _)| pid), won);
+        let together = live() - before;
+        drop(all);
+        let before = live();
+        let one = |p: &String| list(std::slice::from_ref(p));
+        let each: Vec<Grok> = patterns.iter().map(one).collect();
+        let hit = |g: &Grok| parse(g, line.as_bytes()).is_some();
+        assert_eq!(each.iter().position(hit), won);
+        let apart = live() - before;
+        if together > 2 * apart {
+            over.push((name, line, together >> 10, apart >> 10));
+        }
+    }
+    assert!(over.is_empty(), "KiB the list holds, then apart: {over:#?}");
 }

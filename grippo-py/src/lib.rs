@@ -26,6 +26,7 @@ mod mapping;
 mod matcherset;
 mod paths;
 mod pathset;
+mod pygrok;
 mod re;
 mod re_gate;
 mod records;
@@ -44,6 +45,7 @@ mod zones;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
+use grippo::__private::{Brief, whole_names};
 use grippo::scrub::field::{self, CredentialMatcher};
 use grippo::scrub::{
     AllowMarker, AllowlistConfig, BUNDLED, FIELD_RULE, HASH_ALGORITHM, HashKey, Layer, Layers,
@@ -273,7 +275,8 @@ fn allowlist(list: &Bound<'_, PyMapping>) -> PyResult<AllowlistConfig> {
             "condition" => out.condition = Some(value.extract()?),
             other => {
                 return Err(PyValueError::new_err(format!(
-                    "an allowlist has no key {other:?}"
+                    "an allowlist has no key {:?}",
+                    Brief(other)
                 )));
             }
         }
@@ -292,7 +295,8 @@ fn log_fp_members(arg: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<LogFp>> {
             return Ok(LogFp::ALL.to_vec());
         }
         return Err(PyValueError::new_err(format!(
-            "log_fp is \"all\" or a list of names, not {name:?}"
+            "log_fp is \"all\" or a list of names, not {:?}",
+            Brief(name)
         )));
     }
     arg.extract::<Vec<String>>()?
@@ -316,7 +320,12 @@ fn layer_names(names: Option<Vec<String>>) -> PyResult<Option<Layers>> {
             "field" => Layers::FIELD,
             "pii" => Layers::PII,
             "text" => Layers::TEXT,
-            other => return Err(PyValueError::new_err(format!("no layer named {other:?}"))),
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "no layer named {:?}",
+                    Brief(other)
+                )));
+            }
         };
         all = Some(all.map_or(layer, |a| a.with(layer)));
     }
@@ -357,7 +366,8 @@ fn redaction(
             "hash_key is for redaction=\"hash\" only",
         )),
         (other, _) => Err(PyValueError::new_err(format!(
-            "redaction is \"mask\", \"observe\" or \"hash\", not {other:?}"
+            "redaction is \"mask\", \"observe\" or \"hash\", not {:?}",
+            Brief(other)
         ))),
     }
 }
@@ -670,10 +680,8 @@ fn skipped_rows<'py>(py: Python<'py>, skipped: &[Skipped]) -> PyResult<Vec<Bound
     skipped
         .iter()
         .map(|s| {
-            SKIPPED.of(
-                py,
-                (s.target.name(), s.target.as_str(), s.reason.to_string()),
-            )
+            let reason = whole_names(|| s.reason.to_string());
+            SKIPPED.of(py, (s.target.name(), s.target.as_str(), reason))
         })
         .collect()
 }
@@ -993,6 +1001,7 @@ fn grippo_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     zones::register(m)?;
     tables::register(m)?;
     grok::register(m)?;
+    pygrok::register(m)?;
     compose::register(m)?;
     #[cfg(debug_assertions)]
     errors::register(m)?;

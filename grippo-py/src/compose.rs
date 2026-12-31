@@ -10,6 +10,7 @@
 //! characters, a run up to a literal, a choice of literals or an anchor, and
 //! parts join into a `Grok`.
 
+use grippo::__private::Brief;
 use grippo::compose as rust;
 use grippo::compose::{Chars as RustChars, ComposeError as RustComposeError, Part as RustPart};
 use pyo3::exceptions::PyValueError;
@@ -48,7 +49,7 @@ pub struct Chars {
 /// The one character of `text`.
 fn one_char(text: &str) -> PyResult<char> {
     text.parse()
-        .map_err(|_| PyValueError::new_err(format!("{text:?} is not one character")))
+        .map_err(|_| PyValueError::new_err(format!("{:?} is not one character", Brief(text))))
 }
 
 #[pymethods]

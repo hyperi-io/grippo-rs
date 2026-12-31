@@ -793,8 +793,9 @@ GROUPS = (
     score_rows,
 )
 # What the tests read, and `grippo.re`, which has its own table.
-LEFT = {"_detached_calls", "_counted_characters", "_panic"}
-LEFT |= {"_RePattern", "_ReMatch", "_re_compile"}
+LEFT = {"_brief_message", "_detached_calls", "_counted_characters", "_panic"}
+LEFT |= {"_RePattern", "_ReMatch", "_re_compile", "_PygrokMatcher", "_pygrok_patterns"}
+LEFT |= {"_RegexPattern", "_RegexMatch", "_regex_compile", "_regex_own"}
 
 
 def missing(g: Any, seen: set[str]) -> set[str]:

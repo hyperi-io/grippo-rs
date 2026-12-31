@@ -306,6 +306,9 @@ def test_truncate_and_narrow() -> None:
         lambda: convert.parse_int("1", syntax="octal"),
         lambda: convert.parse_bool("true", syntax="c"),
         lambda: convert.narrow(1.0, width=0),
+        lambda: convert.parse_float("1", width=-1),
+        lambda: convert.to_float("1", width=2**80),
+        lambda: convert.narrow(1.0, width=-(2**80)),
     ],
 )
 def test_convert_bad_arguments(call: Any) -> None:
@@ -968,6 +971,25 @@ def test_network_refuses_what_is_not_cidr(text: str) -> None:
         ip.IpNetwork.parse(text)
 
 
+@pytest.mark.parametrize("prefix_len", [2**80, -(2**80)])
+def test_a_prefix_out_of_range_is_a_value_error(prefix_len: int) -> None:
+    with pytest.raises(ValueError, match="0 to 255"):
+        ip.IpNetwork("10.0.0.0", prefix_len)
+
+
+def test_an_int_past_the_digit_limit_is_no_bool_and_no_address() -> None:
+    for call, kind in (
+        (convert.to_bool, "not_boolean"),
+        (convert.to_ip, "not_ip"),
+        (convert.to_int, "out_of_range"),
+        (convert.to_float, "out_of_range"),
+    ):
+        for value in (10**400, -(10**5000)):
+            with pytest.raises(convert.ConvertError) as caught:
+                call(value)
+            assert caught.value.kind == kind
+
+
 def test_network_argument_types() -> None:
     with pytest.raises(TypeError):
         ip.IpNetwork.parse(5)  # type: ignore[arg-type]
@@ -1136,6 +1158,9 @@ def test_ua_bad_tables() -> None:
         ua.UaParser({"user_agent_parsers": 5})
     with pytest.raises(ValueError, match="not a rule table"):
         ua.UaParser("{")
+    for listed in ("[]", " \n[]", b"[[], [], []]"):
+        with pytest.raises(ValueError, match="not a rule table"):
+            ua.UaParser(listed)
     assert ua.UaParser({}).parse("anything") == (None, None, None)
 
 

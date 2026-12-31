@@ -9,6 +9,7 @@
 //! `grippo.path`: a field path in grippo's grammar, and the helpers a parser's
 //! field names are read with.
 
+use grippo::__private::Brief;
 use grippo::path::{
     MAX_DOTTED_PARTS, Path as RustPath, PathError, PathStep, after_key, below, canonical,
     first_key, key_part, keys, needs_quotes, push_key,
@@ -43,7 +44,9 @@ fn invalid(error: &PathError) -> PyErr {
 
 /// The path `text` spells in grippo's grammar, or split at each `.` when `dots_only`.
 pub(crate) fn path_of(text: &str, dots_only: bool) -> PyResult<RustPath> {
-    let bad = |why: &dyn std::fmt::Display| PyValueError::new_err(format!("path {text:?}: {why}"));
+    let bad = |why: &dyn std::fmt::Display| {
+        PyValueError::new_err(format!("path {:?}: {why}", Brief(text)))
+    };
     if !dots_only {
         return RustPath::parse(text).map_err(|e| bad(&e));
     }

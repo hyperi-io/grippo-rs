@@ -42,9 +42,32 @@ use crate::re_gate;
 use crate::strmatch::{limit_error, to_isize};
 use crate::text_from_bytes;
 
+mod package;
+
 /// `re.UNICODE` and `re.ASCII`.
 const UNICODE: u32 = 32;
 const ASCII: u32 = 256;
+
+/// The library whose answers a pattern gives, which reads what grippo leaves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Library {
+    /// Python's `re`.
+    Re,
+    /// The `regex` package.
+    Regex,
+}
+
+/// The texts a pattern leaves to its library.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Left {
+    None,
+    /// A short one with a character past U+07FF. The first would build an engine, which costs more
+    /// than thousands of searches on it save.
+    Wide,
+    /// A `str` past ASCII with a character from U+0540 on, where [`package::spelled`] stops, or
+    /// too long to look for one.
+    PastShared,
+}
 
 /// Add the types and `_re_compile` to the module, which names a `Match` already.
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -57,7 +80,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     m.add("_RePattern", pattern)?;
     m.add("_ReMatch", py.get_type::<Match>())?;
-    m.add_function(pyo3::wrap_pyfunction!(re_compile, m)?)
+    m.add_function(pyo3::wrap_pyfunction!(re_compile, m)?)?;
+    package::register(m)
 }
 
 /// `pattern` compiled: grippo's `Pattern` where it takes the pattern, else `re`'s.
@@ -68,7 +92,7 @@ fn re_compile<'py>(
     pattern: &Bound<'py, PyAny>,
     flags: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if let Some(taken) = guarded(|| Ok(Pattern::take(pattern, flags)))? {
+    if let Some(taken) = guarded(|| Ok(Pattern::take(pattern, flags, Library::Re)))? {
         return Ok(Bound::new(pattern.py(), taken)?.into_any());
     }
     compile_on_re(pattern, flags)
@@ -80,6 +104,15 @@ fn compile_on_re<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     static COMPILE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let compile = COMPILE.import(pattern.py(), "re._compiler", "compile")?;
+    compile.call1((pattern, flags))
+}
+
+fn compile_on_regex<'py>(
+    pattern: &Bound<'py, PyAny>,
+    flags: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    static COMPILE: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    let compile = COMPILE.import(pattern.py(), "regex", "compile")?;
     compile.call1((pattern, flags))
 }
 
@@ -196,8 +229,12 @@ impl<'a, 'py> Filter<'a, 'py> {
         if !text.contains(&b'\\') {
             return Some(Self::Parts(smallvec![Part::Text(text.into())]));
         }
+        let groups = pattern.get().groups;
         let own = |part: Bound<'_, PyAny>| match part.cast_exact::<PyInt>() {
-            Ok(group) => group.extract().ok().map(Part::Group),
+            Ok(group) => {
+                let group = group.extract().ok().filter(|&group| group <= groups);
+                group.map(Part::Group)
+            }
             Err(_) => plain(&part, bytes).map(|text| Part::Text(text.to_vec().into())),
         };
         let parts = read_template(pattern, repl).ok()?;
@@ -239,25 +276,45 @@ fn plain<'a>(text: &'a Bound<'_, PyAny>, bytes: bool) -> Option<&'a [u8]> {
 /// time doesn't read all of it at each step.
 const WIDE_CAP: usize = 1024;
 
-/// Whether `text`, the UTF-8 of `string`, is short and has a character past U+07FF, the last of two
-/// bytes.
+/// Whether `left` holds `text`, the UTF-8 of `string`. U+07FF is the last character of two bytes,
+/// and U+053F the last whose first byte is 0xD4.
 ///
 /// A `str` that is all ASCII keeps its text inside the object, after 40 bytes or 48, so where
 /// `text` starts is enough for one. Any other's UTF-8 is a copy, and its object is longer than 56.
 #[inline]
-fn is_wide(string: &Bound<'_, PyAny>, text: &[u8]) -> bool {
+fn is_wide(string: &Bound<'_, PyAny>, text: &[u8], left: Left) -> bool {
     #[inline(never)]
     fn highest(text: &[u8]) -> u8 {
         text.iter().fold(0, |most, &byte| byte.max(most))
     }
     let inside = text.as_ptr().addr().wrapping_sub(string.as_ptr().addr()) < 56;
-    !inside && text.len() <= WIDE_CAP && highest(text) > 0xDF
+    !inside
+        && match left {
+            Left::None => false,
+            Left::Wide => text.len() <= WIDE_CAP && highest(text) > 0xDF,
+            Left::PastShared => text.len() > DETACH_MIN || highest(text) > 0xD4,
+        }
 }
 
 /// Whether `text` is a `str` with no character past ASCII, which it knows without a look.
 fn is_ascii(text: &Bound<'_, PyAny>) -> bool {
     let ascii = text.call_method0(intern!(text.py(), "isascii"));
     ascii.is_ok_and(|ascii| ascii.is_truthy().unwrap_or(false))
+}
+
+/// The fewest bytes past ASCII that cost less to copy from the `str` they are in than to read again.
+const FAR: usize = 128;
+
+/// The indices of `string` for the bytes of `text`, its UTF-8. `None` where they are the same, and
+/// for `re`, as a copy by index takes more instructions.
+#[inline]
+fn indices<'t>(
+    library: Library,
+    string: &Bound<'_, PyAny>,
+    text: &'t [u8],
+) -> PyResult<Option<Indices<'t>>> {
+    let same = library == Library::Re || text.len() < FAR || string.len()? == text.len();
+    Ok((!same).then(|| Indices::between(text, (0, 0), text.len())))
 }
 
 /// `text[start:end]` from its own indices, which reads no more of it.
@@ -278,6 +335,9 @@ fn read_template<'py>(
     repl: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyList>> {
     static READ: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    if pattern.get().library == Library::Regex {
+        return package::read_template(pattern, repl);
+    }
     let py = pattern.py();
     let templates = pattern.get().templates.bind(py);
     if let Some(parts) = templates.get_item(repl)? {
@@ -288,9 +348,10 @@ fn read_template<'py>(
 }
 
 /// Compiled regular expression object.
-#[pyclass(frozen, weakref, generic, module = "re")]
+#[pyclass(frozen, subclass, weakref, generic, module = "re")]
 pub struct Pattern {
     matcher: RustMatcher,
+    library: Library,
     /// The pattern string from which the RE object was compiled.
     #[pyo3(get)]
     pattern: Py<PyAny>,
@@ -304,9 +365,7 @@ pub struct Pattern {
     groups: usize,
     /// The group that closes last, 0 for none.
     last: usize,
-    /// Whether a short text with a character past U+07FF is left to `re`. The first one would
-    /// build an engine, which costs more than thousands of searches on it save.
-    narrow: bool,
+    left: Left,
     /// Each named group's number.
     names: Py<PyDict>,
     /// The fewest bytes a match has, and the most, `usize::MAX` where it isn't a list of texts.
@@ -319,16 +378,26 @@ pub struct Pattern {
 }
 
 impl Pattern {
-    /// `pattern` on grippo, or `None` for one that `re` compiles.
-    fn take(pattern: &Bound<'_, PyAny>, flags: &Bound<'_, PyAny>) -> Option<Self> {
+    /// `pattern` on grippo, or `None` for one that `library` compiles.
+    fn take(
+        pattern: &Bound<'_, PyAny>,
+        flags: &Bound<'_, PyAny>,
+        library: Library,
+    ) -> Option<Self> {
         let (py, bytes) = (pattern.py(), pattern.is_exact_instance_of::<PyBytes>());
         let flags: u32 = flags.extract().ok()?;
         let text = std::str::from_utf8(plain(pattern, bytes)?).ok()?;
-        if !text.is_ascii() || !matches!(flags, 0 | ASCII) && (bytes || flags != UNICODE) {
+        if !text.is_ascii() {
             return None;
         }
-        let ascii = bytes || flags == ASCII;
-        let (matcher, shortest, longest, last, narrow) = if let Some(texts) = re_gate::texts(text) {
+        let (ascii, flags) = match (library, flags) {
+            (Library::Regex, _) => package::flags(flags, bytes)?,
+            (Library::Re, ASCII) => (true, ASCII),
+            (Library::Re, 0) if bytes => (true, 0),
+            (Library::Re, 0 | UNICODE) if !bytes => (false, UNICODE),
+            (Library::Re, _) => return None,
+        };
+        let (matcher, shortest, longest, last, left) = if let Some(texts) = re_gate::texts(text) {
             let ends = texts.iter().map(String::len);
             let spelled = |text: &String| {
                 let bytes = text.bytes();
@@ -336,12 +405,24 @@ impl Pattern {
             };
             let any = texts.iter().map(spelled).collect::<Vec<_>>();
             let matcher = RustMatcher::new(&any.join("|")).ok()?;
-            (matcher, ends.clone().min()?, ends.max()?, 0, false)
+            (matcher, ends.clone().min()?, ends.max()?, 0, Left::None)
         } else {
-            let known = ascii || unicode_is_ours(py);
-            let (shortest, last, narrow) = re_gate::row(text, known, ascii, !bytes)?;
-            let matcher = Self::chained(text, bytes, flags == ASCII)?;
-            (matcher, shortest, usize::MAX, last, narrow)
+            let spelled = match library {
+                Library::Regex if !ascii => package::spelled(text),
+                _ => None,
+            };
+            // `$` and the ASCII classes are the same in both libraries.
+            let held = ascii || library == Library::Regex && spelled.is_none();
+            let known = ascii || library == Library::Regex || unicode_is_ours(py);
+            let (shortest, last, dear) = re_gate::row(text, known, held, !bytes)?;
+            let (text, left) = match &spelled {
+                Some((text, true)) => (text.as_str(), Left::PastShared),
+                Some((text, false)) => (text.as_str(), Left::None),
+                None if dear => (text, Left::Wide),
+                None => (text, Left::None),
+            };
+            let matcher = Self::chained(text, bytes, held)?;
+            (matcher, shortest, usize::MAX, last, left)
         };
         let names = PyDict::new(py);
         for (at, name) in matcher.group_names().enumerate() {
@@ -352,11 +433,12 @@ impl Pattern {
         Some(Self {
             groups: matcher.group_len() - 1,
             last,
-            narrow,
+            left,
             matcher,
+            library,
             pattern: pattern.clone().unbind(),
             bytes,
-            flags: if ascii { flags } else { UNICODE },
+            flags,
             names: names.unbind(),
             shortest,
             longest,
@@ -379,11 +461,16 @@ impl Pattern {
         matcher.ok().filter(|m| m.reason().starts_with("byte:"))
     }
 
-    /// The pattern on `re`, compiled by the first call that needs it.
+    /// The pattern on its library, compiled by the first call that needs it.
     fn on_re<'py>(&self, py: Python<'py>) -> PyResult<&Bound<'py, PyAny>> {
         let compile = || {
             let flags = PyInt::new(py, self.flags);
-            compile_on_re(self.pattern.bind(py), &flags).map(Bound::unbind)
+            let pattern = self.pattern.bind(py);
+            let made = match self.library {
+                Library::Re => compile_on_re(pattern, &flags),
+                Library::Regex => compile_on_regex(pattern, &flags),
+            };
+            made.map(Bound::unbind)
         };
         // With no lock held, as a signal handler may use the pattern while `re` compiles.
         Ok(once(&self.on_re, py, compile)?.bind(py))
@@ -397,7 +484,7 @@ impl Pattern {
     #[inline(always)]
     fn text_of<'a>(&self, string: &'a Bound<'_, PyAny>) -> Option<&'a [u8]> {
         let text = plain(string, self.bytes)?;
-        (!self.narrow || !is_wide(string, text)).then_some(text)
+        (self.left == Left::None || !is_wide(string, text, self.left)).then_some(text)
     }
 
     /// What `re`'s `method` gives, for what [`Self::text_of`] has no bytes of.
@@ -410,6 +497,24 @@ impl Pattern {
         args: impl PyCallArgs<'py>,
     ) -> PyResult<Bound<'py, PyAny>> {
         self.on_re(py)?.call_method1(method, args)
+    }
+
+    /// [`Self::by_re`] on `string` from `pos` to `endpos`.
+    #[cold]
+    #[inline(never)]
+    fn by_re_within<'py>(
+        &self,
+        method: &Bound<'py, PyString>,
+        string: &Bound<'py, PyAny>,
+        pos: isize,
+        endpos: isize,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = method.py();
+        match endpos {
+            // `regex` reads an index into a C `long`, which is 32 bits on Windows.
+            isize::MAX => self.by_re(py, method, (string, pos)),
+            _ => self.by_re(py, method, (string, pos, endpos)),
+        }
     }
 
     /// Room for the spans of a match.
@@ -474,6 +579,8 @@ impl Pattern {
     }
 
     /// What `findall` gives for a match: its text, its one group or a tuple of them.
+    #[allow(clippy::inline_always, reason = "as for `text_of`")]
+    #[inline(always)]
     fn found<'py>(
         &self,
         py: Python<'py>,
@@ -518,7 +625,7 @@ impl Pattern {
         // that it doesn't go by `text_of` either.
         if (short(len) || this.bytes || is_ascii(string))
             && let Some(bytes) = plain(string, this.bytes)
-            && !(this.narrow && is_wide(string, bytes))
+            && !(this.left != Left::None && is_wide(string, bytes, this.left))
             && (held || short(bytes.len()))
             && (all || len == bytes.len())
         {
@@ -590,11 +697,7 @@ impl Pattern {
                 Hold::Start => intern!(py, "match"),
                 Hold::Whole => intern!(py, "fullmatch"),
             };
-            let found = match (pos, endpos) {
-                (0, isize::MAX) => this.by_re(py, method, (string,))?,
-                _ => this.by_re(py, method, (string, pos, endpos))?,
-            };
-            return Ok(Some(found));
+            return this.by_re_within(method, string, pos, endpos).map(Some);
         };
         let mut window = Window::new(string, text, pos, endpos)?;
         // A held search ends with its match, so it never repays the release.
@@ -650,23 +753,32 @@ impl Pattern {
             Filter::Parts(parts) => parts,
         };
         let written = || this.written(text, &parts, count);
-        Ok(match detached_over(py, text.len(), written)? {
-            Some((out, done)) => (made(py, &out, this.bytes)?, done),
-            None => (string.clone(), 0),
-        })
+        let Some((out, done, first)) = detached_over(py, text.len(), written)? else {
+            return Ok((string.clone(), 0));
+        };
+        if done == 1
+            && let Some(mut index) = indices(this.library, string, text)?
+        {
+            let (start, end) = (index.of(first.start), index.of(first.end));
+            let filled = &out[first.start..out.len() - (text.len() - first.end)];
+            let head = slice(string, 0, start)?.add(made(py, filled, false)?)?;
+            return Ok((head.add(slice(string, end, string.len()?)?)?, 1));
+        }
+        Ok((made(py, &out, this.bytes)?, done))
     }
 
-    /// `text` with `parts` for each match, and how many there were. `None` for none.
+    /// `text` with `parts` for each match, how many there were and the first. `None` for none.
     fn written(
         &self,
         text: &[u8],
         parts: &[Part<'_>],
         count: isize,
-    ) -> PyResult<Option<(Vec<u8>, usize)>> {
-        let (mut out, mut from, mut done) = (Vec::new(), 0, 0);
+    ) -> PyResult<Option<(Vec<u8>, usize, Span)>> {
+        let (mut out, mut from, mut done, mut first) = (Vec::new(), 0, 0, None);
         self.each(text, 0, count, |m, spans| {
             if done == 0 {
                 out.reserve(text.len());
+                first = Some(m);
             }
             out.extend_from_slice(&text[from..m.start]);
             let place = |group: usize| spans.get(group)?.map(|m| (m.start, m.end));
@@ -674,11 +786,11 @@ impl Pattern {
             from = m.end;
             done += 1;
         })?;
-        if done == 0 {
+        let Some(first) = first else {
             return Ok(None);
-        }
+        };
         out.extend_from_slice(&text[from..]);
-        Ok(Some((out, done)))
+        Ok(Some((out, done, first)))
     }
 
     /// [`Self::replace`] with what `call` gives for each match.
@@ -753,6 +865,8 @@ impl Pattern {
 
     /// Return a list of all non-overlapping matches of pattern in string.
     #[pyo3(signature = (string, pos=0, endpos=isize::MAX))]
+    #[allow(clippy::inline_always, reason = "as for `text_of`")]
+    #[inline(always)]
     fn findall<'py>(
         slf: &Bound<'py, Self>,
         string: &Bound<'py, PyAny>,
@@ -761,7 +875,7 @@ impl Pattern {
     ) -> PyResult<Bound<'py, PyList>> {
         let (py, this) = (slf.py(), slf.get());
         let Some(text) = this.text_of(string) else {
-            let all = this.by_re(py, intern!(py, "findall"), (string, pos, endpos))?;
+            let all = this.by_re_within(intern!(py, "findall"), string, pos, endpos)?;
             return Ok(all.cast_into()?);
         };
         if (pos, endpos) == (0, isize::MAX) && text.len() < DETACH_MIN {
@@ -842,7 +956,11 @@ impl Pattern {
             detached_over(py, text.len(), || {
                 this.each(text, 0, maxsplit, |m, spans| all.push((m, spans.clone())))
             })?;
-            let part = |start, end| piece(string, text, (start, end), this.bytes);
+            let mut index = indices(this.library, string, text)?;
+            let mut part = |start, end| match &mut index {
+                Some(index) if end - start >= FAR => slice(string, index.of(start), index.of(end)),
+                _ => piece(string, text, (start, end), this.bytes),
+            };
             let out = PyList::empty(py);
             let mut from = 0;
             for (m, spans) in all {
@@ -951,7 +1069,7 @@ impl<'py> FromPyObject<'_, 'py> for Key<'py> {
 /// The result of re.match() and re.search().
 ///
 /// Match objects always have a boolean value of True.
-#[pyclass(frozen, generic, module = "re")]
+#[pyclass(frozen, subclass, mapping, generic, module = "re")]
 pub struct Match {
     /// The string passed to match() or search().
     #[pyo3(get)]
@@ -989,6 +1107,9 @@ impl Match {
             pos,
             endpos,
         };
+        if re.get().library == Library::Regex {
+            return package::matched(re.py(), found);
+        }
         Bound::new(re.py(), found)
     }
 
@@ -1212,8 +1333,7 @@ impl Scanner {
     ) -> PyResult<Result<Self, Bound<'py, PyAny>>> {
         let re = pattern.get();
         let Some(text) = re.text_of(string) else {
-            let theirs = re.by_re(pattern.py(), method, (string, pos, endpos));
-            return theirs.map(Err);
+            return re.by_re_within(method, string, pos, endpos).map(Err);
         };
         Ok(Ok(Self {
             pattern: pattern.clone().unbind(),

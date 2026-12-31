@@ -130,6 +130,8 @@ pub use crate::sub::signature::signature::{
     MAX_ALL_OF, MAX_VERIFY, Signature, SignatureBuilder, SignatureError, SignatureMatch,
     SignatureScratch, SignatureSet, Specificity, Verify,
 };
+#[cfg(test)]
+pub(crate) use direct::WIDE;
 /// A regex's lazy DFA pair searched without meta's front door, for the crates
 /// whose regex tiers reject on the hot path.
 #[doc(hidden)]
@@ -453,6 +455,35 @@ impl StrMatcher {
         from: usize,
     ) -> Result<Option<Match>, BacktrackLimitError> {
         self.plan.find_from(hay, from)
+    }
+
+    /// [`Self::try_find_from`] in a `str`, with the matches [`Self::find_str`] keeps. A `from`
+    /// inside a character is read as the next one's start.
+    ///
+    /// # Errors
+    ///
+    /// [`BacktrackLimitError`] when the search didn't finish.
+    #[doc(hidden)]
+    pub fn try_find_from_str(
+        &self,
+        hay: &str,
+        from: usize,
+    ) -> Result<Option<Match>, BacktrackLimitError> {
+        let mut from = hay.ceil_char_boundary(from).max(from);
+        let mut skipped = None;
+        loop {
+            match self.plan.find_from_str(hay, from)? {
+                // As in the iterators, no empty match stands at the end of the match before it.
+                Some(m) if m.start == m.end && skipped == Some(m.end) && !self.java_empty => {
+                    from = m.end + 1;
+                }
+                Some(m) if !on_boundaries(hay, m) => {
+                    from = m.end.max(m.start + 1);
+                    skipped = Some(m.end);
+                }
+                found => return Ok(found),
+            }
+        }
     }
 
     /// The leftmost match lying wholly inside `hay[from..to]`. Unlike a

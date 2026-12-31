@@ -2,6 +2,8 @@
 
 Grok is regex with named sub-patterns: `%{IPV4:client} %{WORD:verb}`. grippo runs each sub-pattern on a typed scanner where it can, and keeps the regex as the exact fallback. A pattern with no `%{...}` is a regex, and its named groups are the fields. It is the Grok box in [grippo architecture](architecture.md).
 
+If your code uses the grok crate, [move its dependency and import to grippo](grok-crate.md). Python code on pygrok [changes its import](pygrok.md).
+
 The module, its features and where it lives:
 
 | Module | Features | Source | Reports |

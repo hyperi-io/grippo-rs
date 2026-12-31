@@ -21,8 +21,8 @@ use std::fmt::Write as _;
 
 use thiserror::Error;
 
-use crate::sub::core::CustomPart;
 use crate::sub::core::dialect::posix_end;
+use crate::sub::core::{Brief, CustomPart, brief_message};
 use crate::sub::grok::field::{EXTRA, Edge, FIELDS, Field, verbatim};
 use crate::sub::grok::parse::{FieldSink, FieldValue, Hint};
 use crate::sub::grok::path::{Path, push_key};
@@ -35,6 +35,7 @@ mod date;
 #[cfg(feature = "time")]
 mod date_chrono;
 mod ends;
+mod exact;
 mod needs;
 mod ondemand;
 mod parser;
@@ -70,7 +71,7 @@ const ATOMIC: [&str; 2] = ["NUMBER", "BASE10NUM"];
 /// How Oniguruma's `\d`, `\w` and `\s` read: its Ruby syntax has them ASCII,
 /// and its default syntax Unicode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Classes {
+pub(in crate::sub::grok) enum Classes {
     #[default]
     Ascii,
     Unicode,
@@ -79,11 +80,12 @@ pub(super) enum Classes {
 /// What [`expand_as`] reads in place of the stock definitions and the
 /// dialect's usual rewrites.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct Reads {
+pub(in crate::sub::grok) struct Reads {
     /// Each reference to a name in [`ATOMIC`] is an atomic group.
-    pub(super) atomic: bool,
+    pub(in crate::sub::grok) atomic: bool,
     /// Oniguruma's classes. Another dialect reads none of this.
-    pub(super) classes: Classes,
+    pub(in crate::sub::grok) classes: Classes,
+    pub(in crate::sub::grok) exact: Exact,
 }
 
 /// Named grok definitions.
@@ -289,6 +291,8 @@ impl Library {
 }
 
 pub use crate::sub::core::Dialect;
+pub(in crate::sub::grok) use exact::{Exact, exactly};
+use exact::{folded_set, ligature, opener, unread};
 
 /// How much of a line a pattern has to match. Config writes it `part` or
 /// `whole`.
@@ -403,7 +407,7 @@ impl Expanded {
 
 /// How an expansion writes the lookarounds of the fields it holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Render {
+pub(in crate::sub::grok) enum Render {
     /// Each as an empty group, for the linear engine, with the check in
     /// [`Expanded::edges`].
     Groups,
@@ -416,33 +420,31 @@ pub(super) enum Render {
 #[non_exhaustive]
 pub enum GrokError {
     /// `%{NAME}` with no definition.
-    #[error("no grok definition named {0:?}")]
+    #[error("no grok definition named {:?}", Brief(.0))]
     Unknown(String),
     /// [`Library::add_field`] of a name that has a definition.
-    #[error(
-        "a grok definition named {0:?} is there already: replace_field puts yours in its place"
-    )]
+    #[error("a grok definition named {:?} is there already: replace_field puts yours in its place", Brief(.0))]
     Taken(String),
     /// A definition that reaches itself.
-    #[error("grok definition {0:?} refers to itself")]
+    #[error("grok definition {:?} refers to itself", Brief(.0))]
     Cycle(String),
     /// Definitions nested deeper than 64.
-    #[error("grok definitions nest deeper than 64 at {0:?}")]
+    #[error("grok definitions nest deeper than 64 at {:?}", Brief(.0))]
     TooDeep(String),
     /// A pattern that expands to more than 1 MiB of regex. A definition that
     /// uses the one before it twice doubles at every level.
-    #[error("grok expansion passes 1 MiB at {0:?}")]
+    #[error("grok expansion passes 1 MiB at {:?}", Brief(.0))]
     TooLarge(String),
     /// A `%{` with no closing `}`, a type suffix grok doesn't have, or a name
     /// for [`Library::add_field`] that no reference can hold.
-    #[error("malformed grok reference {0:?}")]
+    #[error("malformed grok reference {:?}", Brief(.0))]
     Malformed(String),
     /// A `date(FORMAT)` with a directive [`date_pattern`] can't match, or a
     /// `chrono(FORMAT)` with one the chrono dialect can't.
-    #[error("date format {0}")]
+    #[error("date format {}", brief_message(.0))]
     Date(String),
     /// Definitions given as JSON that aren't an object of strings.
-    #[error("grok definitions as JSON: {0}")]
+    #[error("grok definitions as JSON: {}", brief_message(.0))]
     Json(String),
     /// A dialect grok doesn't read yet.
     #[error("grok doesn't read {0:?} patterns yet")]
@@ -450,11 +452,15 @@ pub enum GrokError {
     /// An Oniguruma `\x{...}` or `\o{...}` whose code points aren't each 1 to
     /// 8 hex or 1 to 11 octal digits naming a character, apart by spaces or
     /// newlines, or whose `-` in a class follows a range's `-`.
-    #[error("{0:?} isn't a run of Oniguruma code points")]
+    #[error("{:?} isn't a run of Oniguruma code points", Brief(.0))]
     CodePoints(String),
     /// A backreference to a name that more than one group before it has.
-    #[error("a backreference to {0:?}, which names more than one group")]
+    #[error("a backreference to {:?}, which names more than one group", Brief(.0))]
     Backreference(String),
+    /// Never returned: `grippo::grok_crate` words it in its own error.
+    #[doc(hidden)]
+    #[error("{0} isn't read here as Oniguruma reads it")]
+    Unread(&'static str),
 }
 
 /// Expand `pattern` against `library`, then apply `dialect`.
@@ -504,7 +510,7 @@ pub(super) fn expand_linear(
 /// [`expand`] over `span`, with a pattern's possessive repeats written
 /// as asked, the readings in `reads`, and the fields' lookarounds written as
 /// `render` says.
-pub(super) fn expand_as(
+pub(in crate::sub::grok) fn expand_as(
     pattern: &str,
     library: &Library,
     dialect: Dialect,
@@ -533,8 +539,11 @@ pub(super) fn expand_as(
         names: vec![HashMap::new()],
         keep_groups,
         numbered: false,
+        exact: reads.exact,
     };
-    let mut e = new(false);
+    // An unnamed group in a lookbehind is one more thing `exactly` has to see.
+    let behind = reads.exact == Exact::Yes && pattern.contains("(?<!");
+    let mut e = new(behind && render == Render::Lookarounds);
     e.text(pattern)?;
     // A numbered backreference counts groups as they were written.
     if e.numbered {
@@ -547,7 +556,7 @@ pub(super) fn expand_as(
         Span::Whole => ("(?s)\\A(?:", ")\\z"),
     };
     let regex = if dialect == Dialect::Oniguruma {
-        oniguruma(&format!("{head}{}", e.out), tail, reads.classes, possessive)?
+        oniguruma(&format!("{head}{}", e.out), tail, reads, possessive)?
     } else if span == Span::Part {
         e.out
     } else {
@@ -586,6 +595,7 @@ struct Expander<'l> {
     keep_groups: bool,
     /// The text holds a numbered backreference, `\1` to `\9`.
     numbered: bool,
+    exact: Exact,
 }
 
 impl Expander<'_> {
@@ -601,6 +611,9 @@ impl Expander<'_> {
             // A backreference by name follows the group's new name.
             if class == 0
                 && let Some(name) = backreference(rest)
+                // Oniguruma takes a `.` or a `[` in a group's name, but not in a reference to it.
+                && (self.exact == Exact::No
+                    || !name.contains(|c: char| !c.is_alphanumeric() && c != '_'))
                 && let Some(group) = self.names.iter().rev().find_map(|n| n.get(name))
             {
                 let i = group.ok_or_else(|| GrokError::Backreference(name.to_owned()))?;
@@ -609,6 +622,15 @@ impl Expander<'_> {
                 self.out.push('>');
                 rest = &rest[name.len() + 4..];
                 continue;
+            }
+            // The groups written here are `(?P<g0>` and `(?P<e0>`, so a pattern can name none.
+            if self.exact != Exact::No && class == 0 {
+                if rest.starts_with("(?P") {
+                    return Err(GrokError::Unread("a (? or (* group or option"));
+                }
+                if rest.starts_with("\\k") {
+                    return Err(GrokError::Unread(exact::BACKREFERENCE));
+                }
             }
             self.numbered |=
                 class == 0 && c == '\\' && matches!(rest.as_bytes().get(1), Some(b'1'..=b'9'));
@@ -627,24 +649,25 @@ impl Expander<'_> {
                 rest = &after[end + 1..];
                 continue;
             }
-            // A field's lookaround, which a definition alone holds.
-            if !self.stack.is_empty()
+            if c == '^' && self.exact == Exact::LineStarts {
+                self.out.push('^');
+                self.edge(Edge::TextToCome);
+                rest = &rest[1..];
+                continue;
+            }
+            // A field's lookaround, which a definition alone holds, but for the
+            // grok crate's text, which is all in one.
+            if (!self.stack.is_empty() || self.exact != Exact::No)
                 && let Some((edge, len)) = Edge::at_start(rest)
+                // Under `(?i)` a letter takes one past ASCII, which the check doesn't.
+                && (self.exact == Exact::No || !edge.lookaround().contains("A-Z"))
             {
-                match self.render {
-                    Render::Groups => {
-                        self.out.push_str("(?P<e");
-                        self.out.push_str(&self.edges.len().to_string());
-                        self.out.push_str(">)");
-                        self.edges.push(edge);
-                    }
-                    Render::Lookarounds => self.out.push_str(&rest[..len]),
-                }
+                self.edge(edge);
                 rest = &rest[len..];
                 continue;
             }
-            let group = named_group(rest, self.onig).map(|(raw, after)| {
-                let named = if self.onig {
+            let group = named_group(rest, self.onig, self.exact).map(|(raw, after)| {
+                let named = if self.onig && self.exact == Exact::No {
                     capture_name(raw)
                 } else {
                     (raw, Hint::Text)
@@ -652,11 +675,20 @@ impl Expander<'_> {
                 (raw, named, after)
             });
             if let Some((raw, (name, hint), after)) = group {
+                // `[%]{` stands for a `%{` that is text.
+                if self.exact != Exact::No && (raw.contains("%{") || raw.contains("[%]{")) {
+                    return Err(GrokError::Unread("a %{ in a group's name"));
+                }
                 let i = self.capture(field_path(name), hint);
                 self.name(raw.to_owned(), Some(i));
                 self.group(i);
                 rest = after;
                 continue;
+            }
+            // A name that never ends is searched for once.
+            let named = rest.starts_with("(?'") || rest.starts_with("(?<");
+            if self.exact != Exact::No && named && !rest[3..].starts_with(['=', '!']) {
+                return Err(GrokError::Unread("a group with no name, or one past ASCII"));
             }
             // An unnamed group writes no field, so it needs no capture slot.
             if c == '(' && !self.keep_groups && !rest[1..].starts_with(['?', '*']) {
@@ -668,6 +700,19 @@ impl Expander<'_> {
             rest = &rest[w..];
         }
         self.within_budget()
+    }
+
+    /// Write a check as the engine the text is for needs it.
+    fn edge(&mut self, edge: Edge) {
+        match self.render {
+            Render::Groups => {
+                self.out.push_str("(?P<e");
+                self.out.push_str(&self.edges.len().to_string());
+                self.out.push_str(">)");
+                self.edges.push(edge);
+            }
+            Render::Lookarounds => self.out.push_str(edge.lookaround()),
+        }
     }
 
     /// An error once the output is past [`MAX_EXPANDED`], named for the
@@ -721,6 +766,9 @@ impl Expander<'_> {
             Some(field) => {
                 let i = self.capture(field_path(field), hint);
                 self.captures[i].filter = filter;
+                if self.exact != Exact::No {
+                    self.name(field.to_owned(), Some(i));
+                }
                 self.group(i);
             }
             None => self.out.push_str("(?:"),
@@ -770,8 +818,25 @@ impl Expander<'_> {
 /// A `(?<name>` or `(?P<name>` group at the start of `rest`: the name and the
 /// text after `>`. Lookbehinds `(?<=` and `(?<!` aren't groups. Under
 /// `onig`, a `(?'name'` group is one too, and a name may hold the `:` of the
-/// `NAME:field:type` form the Oniguruma dialect writes its references as.
-fn named_group(rest: &str, onig: bool) -> Option<(&str, &str)> {
+/// `NAME:field:type` form the Oniguruma dialect writes its references as. Under
+/// `exact` a name is what Oniguruma's own is, of ASCII alone.
+pub(in crate::sub::grok) fn named_group(
+    rest: &str,
+    onig: bool,
+    exact: Exact,
+) -> Option<(&str, &str)> {
+    if exact != Exact::No {
+        let (body, close) = rest
+            .strip_prefix("(?<")
+            .map(|body| (body, '>'))
+            .or_else(|| rest.strip_prefix("(?'").map(|body| (body, '\'')))?;
+        if !body.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            return None;
+        }
+        let end = body.find(|c: char| c == close || c == ')' || !c.is_ascii())?;
+        let named = body[end..].starts_with(close);
+        return named.then(|| (&body[..end], &body[end + 1..]));
+    }
     let quoted = quoted_name(rest).filter(|_| onig);
     let (name, after) = if let Some(name) = quoted {
         (name, &rest[name.len() + 4..])
@@ -953,22 +1018,36 @@ fn opened(out: String, mut opens: Vec<usize>) -> String {
 /// [`GrokError::CodePoints`] for a `\x{...}` or `\o{...}` that isn't a run of
 /// code points. `tail` closes a wrapper `expanded` opens: it is written as it
 /// is after the rewrites, and a final `$` before it stays a line end.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm a character, on one set of states"
+)]
 fn oniguruma(
     expanded: &str,
     tail: &str,
-    classes: Classes,
+    reads: Reads,
     possessive: Possessive,
 ) -> Result<String, GrokError> {
+    let exact = reads.exact != Exact::No;
     let mut out = String::with_capacity(expanded.len() + tail.len() + 24);
     out.push_str("(?m)");
     let mut rest = expanded;
     // Brackets open at the cursor: a class may hold another.
     let mut depth = 0_usize;
     let mut member = Member::Start;
+    // Whether the last member of a class was a set, as `\d` or `[:alpha:]`.
+    let mut set = false;
+    // Whether a set in the class may hold a character `(?i)` reads as two letters.
+    let mut pairs = false;
     // Under `(?x)` Oniguruma skips spaces and `#` comments outside a class.
     let mut extended = false;
-    // The `(?x)` setting each open group restores at its `)`, and where in
-    // `out` it starts.
+    // Whether `(?i)` is on, whether an option was set partway along a
+    // branch of this group, and whether a lookbehind is open. An exact reading alone asks.
+    let (mut fold, mut partway, mut behind) = (false, false, false);
+    // Where in `out` this branch starts.
+    let mut branch = out.len();
+    // The settings each open group restores at its `)`, and where in `out` it
+    // starts.
     let mut groups = Vec::new();
     // Where in `out` what a quantifier repeats starts.
     let mut piece = 0;
@@ -981,7 +1060,18 @@ fn oniguruma(
     // The last `#` comment ran to the end of the pattern with no line end.
     let mut open_comment = false;
     while let Some(c) = rest.chars().next() {
+        if exact && let Some(what) = unread(rest, depth > 0, fold) {
+            return Err(GrokError::Unread(what));
+        }
+        if exact
+            && fold
+            && depth > 0
+            && let Some(what) = folded_set(rest, out[piece..].starts_with("[^"))
+        {
+            return Err(GrokError::Unread(what));
+        }
         let mut len = c.len_utf8();
+        let after_set = std::mem::take(&mut set);
         let was = member;
         member = was.then_one();
         let skipped =
@@ -999,7 +1089,12 @@ fn oniguruma(
         }
         match c {
             '\\' => {
-                (len, member) = escape(rest, classes, (depth > 0).then_some(was), &mut out)?;
+                (len, member) = escape(rest, reads, (depth > 0).then_some(was), &mut out)?;
+                set = rest[1..].starts_with(['d', 'D', 'w', 'W', 's', 'S', 'h', 'H', 'p', 'P']);
+                pairs |= fold && set && depth > 0 && !rest[1..].starts_with(['d', 's', 'h']);
+                if exact && set && was == Member::Dash {
+                    return Err(GrokError::Unread("a - beside a set in a class"));
+                }
                 // A run of code points is an atom each, and a quantifier takes the last.
                 if depth == 0
                     && rest[1..].starts_with(['x', 'o'])
@@ -1009,11 +1104,15 @@ fn oniguruma(
                 }
             }
             '[' => {
-                if let Some((set, end)) = posix(rest).filter(|_| depth > 0) {
+                if let Some((items, end)) = posix(rest, reads.exact).filter(|_| depth > 0) {
                     // A POSIX bracket in a class is a Unicode set, where Rust's is ASCII.
-                    out.push_str(&set);
-                    len = end;
+                    out.push_str(&items);
+                    (set, pairs, len) = (true, fold, end);
                 } else {
+                    let inside = depth > 0 && (fold || out[piece..].starts_with("[^"));
+                    if exact && inside && rest.starts_with("[^") {
+                        return Err(GrokError::Unread("a [^...] in a [^...] or under (?i)"));
+                    }
                     depth += 1;
                     // A `]` first in a class, or after `^`, is the bracket itself.
                     let lead = ["^]", "^", "]"]
@@ -1025,19 +1124,41 @@ fn oniguruma(
                     } else {
                         Member::Start
                     };
-                    out.push_str(&rest[..len]);
+                    match lead.and_then(|l| l.strip_suffix(']')).filter(|_| exact) {
+                        // Rust starts no range at a `]` that leads.
+                        Some(not) => {
+                            let _ = write!(out, "[{not}\\x{{5D}}");
+                        }
+                        None => out.push_str(&rest[..len]),
+                    }
                 }
             }
             ']' if depth > 0 => {
                 depth -= 1;
                 member = Member::Range;
                 out.push(']');
+                // Two letters at once come to the same as one at a time in a `*` or a `+`.
+                let once = !rest[1..].starts_with(['*', '+']) && !out[piece..].starts_with("[^");
+                if exact && depth == 0 && std::mem::take(&mut pairs) && once {
+                    let what = "a set in a class with no * or + after it under (?i)";
+                    return Err(GrokError::Unread(what));
+                }
             }
             // A `-` before `&&` is the character, and `&&` starts the class again.
             '&' if depth > 0 && rest[1..].starts_with('&') => {
                 class_and(&mut out, was);
                 len = 2;
                 member = Member::Start;
+            }
+            // Rust reads a `-` or a `~` beside another as a set operation.
+            '~' if exact && depth > 0 => out.push_str("\\~"),
+            '-' if exact && depth > 0 && (was != Member::One || rest.starts_with("-]")) => {
+                member = was.then_dash();
+                out.push_str("\\-");
+            }
+            // A set can start no range, and a bracket can end none.
+            '-' if exact && depth > 0 && (after_set || rest.starts_with("-[")) => {
+                return Err(GrokError::Unread("a - beside a set in a class"));
             }
             '-' if depth > 0 => {
                 member = was.then_dash();
@@ -1046,6 +1167,9 @@ fn oniguruma(
             // A `{` that opens no interval is the brace itself.
             '{' if depth == 0 => {
                 if let Some((end, low_left_out)) = interval(rest) {
+                    if exact && branch == out.len() {
+                        return Err(GrokError::Unread("a repeat of nothing"));
+                    }
                     before.close(&mut out, &mut opens, piece);
                     out.push_str(if low_left_out { "{0" } else { "{" });
                     out.push_str(&rest[1..end]);
@@ -1077,19 +1201,52 @@ fn oniguruma(
             }
             '(' if depth == 0 => {
                 let flags = inline_flags(rest, extended);
-                if flags.is_none_or(|(_, _, opens)| opens) {
-                    groups.push((extended, piece));
+                let alone = flags.is_some_and(|(_, _, opens)| !opens);
+                partway |= alone && branch != out.len();
+                if !alone {
+                    groups.push((extended, fold, partway, behind, piece));
+                    partway = false;
+                    behind |= rest.starts_with("(?<=") || rest.starts_with("(?<!");
+                    len = if exact { opener(rest) } else { len };
                 }
                 if let Some((x, end, _)) = flags {
+                    let (on, off) = rest[..end].split_once('-').unwrap_or((&rest[..end], ""));
+                    fold = (fold || on.contains('i')) && !off.contains('i');
                     extended = x;
                     len = end;
                 }
                 // Oniguruma's `m` flag is Rust's `s`: `.` crosses a newline.
                 out.push_str(&rest[..len].replace('m', "s"));
+                branch = if partway { branch } else { out.len() };
             }
             ')' if depth == 0 => {
-                (extended, piece) = groups.pop().unwrap_or((extended, piece));
+                let outside = (extended, fold, partway, behind, piece);
+                (extended, fold, partway, behind, piece) = groups.pop().unwrap_or(outside);
                 out.push(')');
+            }
+            '|' if exact && depth == 0 => {
+                // Oniguruma holds the branches after it in the option's group.
+                if partway {
+                    return Err(GrokError::Unread(
+                        "an option such as (?i) partway along a branch",
+                    ));
+                }
+                out.push('|');
+                branch = out.len();
+            }
+            _ if fold && exact && depth == 0 && c.is_ascii_alphabetic() => {
+                match ligature(rest).map_err(GrokError::Unread)? {
+                    Some(_) if behind => {
+                        return Err(GrokError::Unread(
+                            "a pair such as ss in a lookbehind under (?i)",
+                        ));
+                    }
+                    Some((letters, either)) => {
+                        len = letters;
+                        out.push_str(either);
+                    }
+                    None => out.push(c),
+                }
             }
             // A comment, which the regex skips as it is.
             '#' if depth == 0 && extended => {
@@ -1114,7 +1271,7 @@ fn oniguruma(
         out.push('\n');
     }
     // A final `$` allows one line terminator, unless the tail ends the match.
-    if let Some(at) = last_dollar.filter(|_| tail.is_empty()) {
+    if let Some(at) = last_dollar.filter(|_| tail.is_empty() && !exact) {
         out.replace_range(at..=at, r"(?:\r\n|\n|\r)?$");
     }
     out.push_str(tail);
@@ -1127,10 +1284,12 @@ fn oniguruma(
 /// escape and what the class has read after it.
 fn escape(
     rest: &str,
-    classes: Classes,
+    reads: Reads,
     class: Option<Member>,
     out: &mut String,
 ) -> Result<(usize, Member), GrokError> {
+    let classes = reads.classes;
+    let exact = reads.exact != Exact::No;
     let next = rest[1..].chars().next();
     let mut len = 1 + next.map_or(0, char::len_utf8);
     let mut member = class.map_or(Member::One, Member::then_one);
@@ -1159,7 +1318,19 @@ fn escape(
         (_, Some(set)) => out.push_str(set),
         // Oniguruma has no word-boundary escape: the bracket itself.
         (Some(angle @ ('<' | '>')), _) => out.push(angle),
+        // Oniguruma never gives back the LF of a CRLF.
+        (Some('R'), _) if exact => {
+            out.push_str("(?>");
+            out.push_str(LINE_BREAK);
+            out.push(')');
+        }
         (Some('R'), _) if class.is_none() => out.push_str(LINE_BREAK),
+        // fancy-regex lets any number of newlines follow, and Oniguruma one.
+        (Some('Z'), _) if exact => out.push_str(r"(?=\n?\z)"),
+        (Some('e'), _) if exact => out.push_str(r"\x1B"),
+        (Some(c), _) if exact && c.is_ascii() && !c.is_ascii_alphanumeric() => {
+            let _ = write!(out, "\\x{{{:X}}}", u32::from(c));
+        }
         // A property or a hex code point keeps its braces, and an
         // octal one or a run of code points becomes an escape each.
         (Some(escape @ ('p' | 'P' | 'x' | 'o')), _) if rest[len..].starts_with('{') => {
@@ -1332,14 +1503,26 @@ fn inline_flags(rest: &str, extended: bool) -> Option<(bool, usize, bool)> {
 }
 
 /// The `[:name:]` or `[:^name:]` at the start of `rest`, inside a class, as
-/// the Unicode set Oniguruma gives it, and how many bytes it took.
-fn posix(rest: &str) -> Option<(String, usize)> {
+/// the Unicode set Oniguruma gives it, and how many bytes it took. joni's sets
+/// are its own, and `exact` gives the grok crate's.
+fn posix(rest: &str, exact: Exact) -> Option<(String, usize)> {
     let body = rest.strip_prefix("[:")?;
     let end = posix_end(rest)?;
     let (negated, name) = body[..end]
         .strip_prefix('^')
         .map_or((false, &body[..end]), |name| (true, name));
+    let crates = match name {
+        "alnum" => r"\p{Alphabetic}\p{Nd}",
+        "alpha" => r"\p{Alphabetic}",
+        "cntrl" => r"\p{Cc}",
+        "lower" => r"\p{Lowercase}",
+        "punct" => r"\p{P}\p{S}",
+        "upper" => r"\p{Uppercase}",
+        "word" => r"\p{Alphabetic}\p{M}\p{Nd}\p{Pc}",
+        _ => "",
+    };
     let items = match name {
+        _ if exact != Exact::No && !crates.is_empty() => crates,
         "alnum" => r"\p{L}\p{M}\p{Nd}",
         "alpha" => r"\p{L}\p{M}",
         "ascii" => r"\x00-\x7F",
@@ -1364,7 +1547,7 @@ fn posix(rest: &str) -> Option<(String, usize)> {
 
 /// How a possessive repeat, `x*+` in PCRE and in Oniguruma, is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Possessive {
+pub(in crate::sub::grok) enum Possessive {
     /// As written, for the planner and the backtracking engine.
     Kept,
     /// As the greedy repeat, for the linear regex.

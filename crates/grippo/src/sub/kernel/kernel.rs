@@ -8,12 +8,40 @@
 
 //! How many bytes at the start of a slice belong to a set of ASCII bytes.
 //!
-//! This is the one module with `unsafe`. A vector step tests 16 or 32 bytes
+//! This is the one module with `unsafe`, and `trust_me!` opens every block of it. Most are a call
+//! to a `#[target_feature]` function, or a vector load or store, which has no safe form that
+//! compiles to one instruction.
+//!
+//! A vector step tests 16 or 32 bytes
 //! with two nibble lookups, after aho-corasick's Teddy (`members1`): AVX2 or
 //! SSSE3 on x86-64, found at run time, and NEON on aarch64. A byte loop over
 //! a 256-entry table takes a run's first bytes, the bytes after the last whole
 //! step, and every CPU with no vector tier.
 //! `crates/grippo/benches/class_run.rs` measures one against the other by run length.
+
+/// An `unsafe` block that asks for its reason, and tests it in a debug build where it can.
+///
+/// It takes the reason, then a test of it where one is cheap, then the code. A release build drops
+/// the test, and code with no reason doesn't compile.
+macro_rules! trust_me {
+    ($why:literal, $code:expr $(,)?) => {
+        trust_me!($why, true, $code)
+    };
+    ($why:literal, $check:expr, $code:expr $(,)?) => {{
+        const { assert!(!$why.is_empty(), "trust_me! needs a reason") };
+        debug_assert!($check, "you said to trust you: {}", $why);
+        #[allow(
+            unsafe_code,
+            reason = "the one place the kernel opens an `unsafe` block"
+        )]
+        // SAFETY: the caller's reason.
+        let trusted = unsafe { $code };
+        trusted
+    }};
+    ($($code:tt)*) => {
+        compile_error!("says who? trust_me!(\"the reason\", a test of it, the code)")
+    };
+}
 
 pub mod base64;
 #[cfg(any(
@@ -250,18 +278,12 @@ mod x86 {
     /// How far into `h` whole vector steps go: the place of the first
     /// non-member a step saw (the first member without `IN`), or the end of
     /// the last whole step. 0 on a CPU with no tier.
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only after its feature is detected"
-    )]
     pub(super) fn whole_steps<const IN: bool>(low: &[u8; 16], h: &[u8]) -> usize {
         if is_x86_feature_detected!("avx2") {
-            // SAFETY: this CPU has AVX2, by the check on the line above.
-            return unsafe { avx2::<IN>(low, h) };
+            return trust_me!("the line above found AVX2", avx2::<IN>(low, h));
         }
         if is_x86_feature_detected!("ssse3") {
-            // SAFETY: this CPU has SSSE3, by the check on the line above.
-            return unsafe { ssse3::<IN>(low, h) };
+            return trust_me!("the line above found SSSE3", ssse3::<IN>(low, h));
         }
         0
     }
@@ -326,52 +348,40 @@ mod x86 {
         at
     }
 
-    #[allow(
-        unsafe_code,
-        reason = "an unaligned vector load has no safe form that compiles to one load"
-    )]
     #[inline]
     #[target_feature(enable = "sse2")]
     pub(super) fn load16(bytes: &[u8; 16]) -> __m128i {
-        // SAFETY: `bytes` is 16 readable bytes, and this load needs no
-        // alignment.
-        unsafe { _mm_loadu_si128(std::ptr::from_ref(bytes).cast()) }
+        trust_me!(
+            "`bytes` is 16 readable bytes, and this load needs no alignment",
+            _mm_loadu_si128(std::ptr::from_ref(bytes).cast())
+        )
     }
 
-    #[allow(
-        unsafe_code,
-        reason = "an unaligned vector load has no safe form that compiles to one load"
-    )]
     #[inline]
     #[target_feature(enable = "avx")]
     pub(super) fn load32(bytes: &[u8; 32]) -> __m256i {
-        // SAFETY: `bytes` is 32 readable bytes, and this load needs no
-        // alignment.
-        unsafe { _mm256_loadu_si256(std::ptr::from_ref(bytes).cast()) }
+        trust_me!(
+            "`bytes` is 32 readable bytes, and this load needs no alignment",
+            _mm256_loadu_si256(std::ptr::from_ref(bytes).cast())
+        )
     }
 
-    #[allow(
-        unsafe_code,
-        reason = "an unaligned vector store has no safe form that compiles to one store"
-    )]
     #[inline]
     #[target_feature(enable = "sse2")]
     pub(super) fn store16(dst: &mut [u8; 16], bytes: __m128i) {
-        // SAFETY: `dst` is 16 writable bytes, and this store needs no
-        // alignment.
-        unsafe { _mm_storeu_si128(std::ptr::from_mut(dst).cast(), bytes) }
+        trust_me!(
+            "`dst` is 16 writable bytes, and this store needs no alignment",
+            _mm_storeu_si128(std::ptr::from_mut(dst).cast(), bytes)
+        );
     }
 
-    #[allow(
-        unsafe_code,
-        reason = "an unaligned vector store has no safe form that compiles to one store"
-    )]
     #[inline]
     #[target_feature(enable = "avx")]
     pub(super) fn store32(dst: &mut [u8; 32], bytes: __m256i) {
-        // SAFETY: `dst` is 32 writable bytes, and this store needs no
-        // alignment.
-        unsafe { _mm256_storeu_si256(std::ptr::from_mut(dst).cast(), bytes) }
+        trust_me!(
+            "`dst` is 32 writable bytes, and this store needs no alignment",
+            _mm256_storeu_si256(std::ptr::from_mut(dst).cast(), bytes)
+        );
     }
 }
 
@@ -390,14 +400,11 @@ mod neon {
 
     /// [`whole_steps`], from a caller that has NEON only by this build's
     /// `cfg`.
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only where its feature is compiled in"
-    )]
     pub(super) fn run_steps<const IN: bool>(low: &[u8; 16], h: &[u8]) -> usize {
-        // SAFETY: this module builds only with `target_feature = "neon"`, so
-        // every CPU this binary runs on has NEON.
-        unsafe { whole_steps::<IN>(low, h) }
+        trust_me!(
+            "this module builds only with NEON",
+            whole_steps::<IN>(low, h)
+        )
     }
 
     /// How far into `h` whole steps of 16 bytes go: the place of the first
@@ -433,16 +440,13 @@ mod neon {
         at
     }
 
-    #[allow(
-        unsafe_code,
-        reason = "a vector load from a pointer has no safe form that compiles to one load"
-    )]
     #[inline]
     #[target_feature(enable = "neon")]
     pub(super) fn load16(bytes: &[u8; 16]) -> uint8x16_t {
-        // SAFETY: `bytes` is 16 readable bytes, and this load needs no
-        // alignment.
-        unsafe { vld1q_u8(bytes.as_ptr()) }
+        trust_me!(
+            "`bytes` is 16 readable bytes, and this load needs no alignment",
+            vld1q_u8(bytes.as_ptr())
+        )
     }
 }
 

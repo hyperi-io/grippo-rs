@@ -11,9 +11,18 @@ Drop-in grok and regex, plus CEL and scrubbing, on optimised tuned typed primiti
 
 grippo parses, filters and scrubs logs and events.
 
-```sh
-cargo add grippo --features grok
+Using the regex or grok crate already? Change the import and keep the rest of your code.
+
+```rust
+use grippo::regex::Regex; // was regex::Regex
+use grippo::grok_crate::Grok; // was grok::Grok
 ```
+
+```sh
+cargo add grippo --features grok,regex
+```
+
+Or start on grippo's own API:
 
 ```rust
 use grippo::grok::Grok;
@@ -28,6 +37,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 ```
+
+Saved you some time and CPU? [Star it on GitHub](https://github.com/hyperi-io/grippo-rs).
 
 ## How fast
 
@@ -104,6 +115,7 @@ Grok, the formats, CEL filters and scrub are all built from the same two primiti
 *Figure 1. L3 Components -- How grippo's parts build on each other. CEL filters and scrub call `strmatch` too.* Up: top of grippo-rs.
 
 - [The API reference](https://docs.rs/grippo).
+- What the one-line swap gains and leaves out for [regex](https://github.com/hyperi-io/grippo-rs/blob/main/docs/regex.md) and [grok](https://github.com/hyperi-io/grippo-rs/blob/main/docs/grok-crate.md).
 - [How the parts and crates fit together](https://github.com/hyperi-io/grippo-rs/blob/main/docs/architecture.md) and how a record moves through them.
 - [What changed between releases](https://github.com/hyperi-io/grippo-rs/blob/main/docs/upgrading.md).
 - [The record](https://github.com/hyperi-io/grippo-rs/blob/main/docs/record.md) a filter or scrub reads, from JSON, text, XML or parser fields.

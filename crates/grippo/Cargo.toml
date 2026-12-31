@@ -562,6 +562,12 @@ name = "vs_crates"
 harness = false
 required-features = ["grok"]
 
+# grippo::grok_crate against the grok crate, with and without text in front: docs/grok-crate.md.
+[[bench]]
+name = "grok_drop_in"
+harness = false
+required-features = ["grok"]
+
 [[bench]]
 name = "compose"
 harness = false
@@ -680,6 +686,14 @@ required-features = ["strmatch", "glob", "grok", "macros", "regex"]
 [[test]]
 name = "regex_drop_in"
 required-features = ["regex"]
+
+[[test]]
+name = "grok_crate_drop_in"
+required-features = ["grok"]
+
+[[test]]
+name = "grok_crate_ported"
+required-features = ["grok"]
 
 [[test]]
 name = "scan_pool"

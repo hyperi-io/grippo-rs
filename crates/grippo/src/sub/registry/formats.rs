@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::sub::core::whole_names;
 use crate::sub::parser::parse::{
     Parser, Resolve, ResolveError, detects, format_of, opt_in, valid_parser_name,
 };
@@ -89,12 +90,18 @@ impl Formats {
             if !opt_in(parser.name()) {
                 formats.order.push(parser.name().to_owned());
             }
-            formats.hold(Arc::clone(parser));
+            formats.hold(parser.name().to_owned(), Arc::clone(parser));
         }
         #[cfg(feature = "format-uri")]
-        formats.hold(Arc::new(crate::sub::formats::format::uri::Uri::new()));
+        formats.hold(
+            "uri".to_owned(),
+            Arc::new(crate::sub::formats::format::uri::Uri::new()),
+        );
         #[cfg(feature = "format-query")]
-        formats.hold(Arc::new(crate::sub::formats::format::query::Query::new()));
+        formats.hold(
+            "query".to_owned(),
+            Arc::new(crate::sub::formats::format::query::Query::new()),
+        );
         for (format, factory) in stock_factories(&stock) {
             formats
                 .entries
@@ -117,9 +124,8 @@ impl Formats {
         names
     }
 
-    /// Hold `parser` ready under its own name, with no factory.
-    fn hold(&mut self, parser: Arc<dyn Parser>) {
-        let name = parser.name().to_owned();
+    /// Hold `parser` ready under `name`, with no factory.
+    fn hold(&mut self, name: String, parser: Arc<dyn Parser>) {
         let entry = Entry {
             parser: Some(parser),
             factory: None,
@@ -146,9 +152,9 @@ impl Formats {
         if self.order.contains(&name) {
             self.keeps_detection(&name, parser.as_ref())?;
         } else if !opt_in(&name) || !self.entries.contains_key(&name) {
-            self.order.push(name);
+            self.order.push(name.clone());
         }
-        self.hold(parser);
+        self.hold(name, parser);
         Ok(())
     }
 
@@ -443,11 +449,13 @@ where
             reason,
         };
         let config = match (settings, default) {
-            (Some(value), _) => C::deserialize(value).map_err(|e| bad(e.to_string()))?,
+            (Some(value), _) => {
+                whole_names(|| C::deserialize(value).map_err(|e| bad(e.to_string())))?
+            }
             (None, Some(default)) => default(),
             (None, None) => return Err(bad("this format needs settings".to_owned())),
         };
-        let parser = build(name, &config).map_err(|e| bad(e.to_string()))?;
+        let parser = whole_names(|| build(name, &config).map_err(|e| bad(e.to_string())))?;
         Ok(Arc::new(parser) as Arc<dyn Parser>)
     })
 }

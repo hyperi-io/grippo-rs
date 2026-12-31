@@ -35,10 +35,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::tree::{Tree, each_scalar};
-use crate::sub::core::hex;
 use crate::sub::core::number::Number;
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
+use crate::sub::core::{Brief, brief_message, hex};
 #[cfg(feature = "format-otlp")]
 use crate::sub::framing::frame::otlp_pool;
 use crate::sub::kernel::kernel::base64;
@@ -72,16 +72,16 @@ pub struct ProtobufConfig {
 #[non_exhaustive]
 pub enum ProtobufError {
     /// The descriptor set doesn't decode, or its files don't link.
-    #[error("a descriptor set that doesn't decode: {0}")]
+    #[error("a descriptor set that doesn't decode: {}", brief_message(.0))]
     Descriptor(String),
     /// The descriptor set has no message of this full name.
-    #[error("no message {0:?} in the descriptor set")]
+    #[error("no message {:?} in the descriptor set", Brief(.0))]
     NoMessage(String),
     /// The name's format isn't `protobuf`, or `otlp` where this build has it.
-    #[error("parser name {0:?} is not a protobuf format this build has")]
+    #[error("parser name {:?} is not a protobuf format this build has", Brief(.0))]
     Name(String),
     /// Descriptors for `otlp`, which has its schema built in.
-    #[error("{0:?} reads the OTLP schema built in and takes no descriptors")]
+    #[error("{:?} reads the OTLP schema built in and takes no descriptors", Brief(.0))]
     BuiltIn(String),
 }
 

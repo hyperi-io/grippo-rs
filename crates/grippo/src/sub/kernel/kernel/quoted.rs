@@ -90,13 +90,15 @@ fn plain_escape(h: &[u8], at: usize) -> bool {
 }
 
 /// `h` as text, checked as UTF-8 only where it holds a byte past ASCII.
-#[allow(unsafe_code, reason = "bytes that are all ASCII are UTF-8")]
 #[inline]
 #[must_use]
 pub fn text(h: &[u8]) -> Option<&str> {
     if ascii(h) {
-        // SAFETY: bytes that are all ASCII are UTF-8.
-        Some(unsafe { std::str::from_utf8_unchecked(h) })
+        Some(trust_me!(
+            "bytes that are all ASCII are UTF-8",
+            h.is_ascii(),
+            std::str::from_utf8_unchecked(h)
+        ))
     } else {
         std::str::from_utf8(h).ok()
     }
@@ -212,27 +214,16 @@ mod x86 {
     const CONTROL_TOP: i8 = 0x1F;
 
     /// Whether every byte of `h`, 16 or more, is ASCII.
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only where its feature is compiled in"
-    )]
     #[inline]
     pub(super) fn ascii(h: &[u8]) -> bool {
-        // SAFETY: SSE2 is part of x86-64, so every CPU this binary runs on has it.
-        unsafe { ascii_sse2(h) }
+        trust_me!("SSE2 is part of x86-64", ascii_sse2(h))
     }
 
     /// Whether every byte of `h`, 32 or more, is ASCII, in steps of 32 with the last 32 read again.
     #[cfg(target_feature = "avx2")]
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only where its feature is compiled in"
-    )]
     #[inline]
     pub(super) fn ascii32(h: &[u8]) -> bool {
-        // SAFETY: this function builds only with `target_feature = "avx2"`, so
-        // every CPU this binary runs on has AVX2.
-        unsafe { ascii_avx2(h) }
+        trust_me!("this function builds only with AVX2", ascii_avx2(h))
     }
 
     #[cfg(target_feature = "avx2")]
@@ -264,19 +255,13 @@ mod x86 {
     }
 
     /// The whole steps of `h`, at the widest this build has.
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only where its feature is compiled in"
-    )]
     #[inline]
     pub(super) fn steps<const CONTROL: bool>(h: &[u8]) -> Steps {
-        // SAFETY: SSE2 is part of x86-64, and the AVX2 arm builds only with
-        // `target_feature = "avx2"`, so every CPU this binary runs on has it.
-        unsafe {
-            cfg_select! {
-                target_feature = "avx2" => avx2::<CONTROL>(h),
-                _ => sse2::<CONTROL>(h, 0),
+        cfg_select! {
+            target_feature = "avx2" => {
+                trust_me!("this arm builds only with AVX2", avx2::<CONTROL>(h))
             }
+            _ => trust_me!("SSE2 is part of x86-64", sse2::<CONTROL>(h, 0)),
         }
     }
 
@@ -388,15 +373,12 @@ mod neon {
     use crate::sub::kernel::kernel::neon::load16;
 
     /// [`whole_steps`], from a caller that has NEON only by this build's `cfg`.
-    #[allow(
-        unsafe_code,
-        reason = "a #[target_feature] function is called only where its feature is compiled in"
-    )]
     #[inline]
     pub(super) fn steps<const CONTROL: bool>(h: &[u8]) -> Steps {
-        // SAFETY: this module builds only with `target_feature = "neon"`, so
-        // every CPU this binary runs on has NEON.
-        unsafe { whole_steps::<CONTROL>(h) }
+        trust_me!(
+            "this module builds only with NEON",
+            whole_steps::<CONTROL>(h)
+        )
     }
 
     /// Four bits a lane, as memchr's aarch64 code does in place of a movemask.

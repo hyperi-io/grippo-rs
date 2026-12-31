@@ -13,6 +13,7 @@
 //! - `list-json`: a grok list of the access, syslog and `key=value ` patterns on a line of JSON.
 //! - `properties-json`: a JSON file as `.properties`, which finds most of its keys more than once.
 //! - `s3-json`: a JSON file as an S3 access log, which it isn't.
+//! - `s3-line`: an S3 access log line, the one row whose text is what its format is written for.
 //! - `kv-csv`: a line of CSV as `key=value` pairs.
 //!
 //! Run `instr_other_text list-json 200000` under `perf stat -e instructions:u`, or
@@ -131,8 +132,12 @@ fn list() -> Grok {
 /// Every field and refusal of each arm's inputs.
 const LIST: u64 = 0x1189_7ef8_b1a6_0795;
 const PROPERTIES: u64 = 0xfe23_227f_5e54_5549;
-const S3: u64 = 0x0a6f_218d_15b6_1c97;
+const S3: u64 = 0x6fe4_5ade_18a4_b165;
+const S3_READ: u64 = 0x7259_bc9e_9e03_e187;
 const KV: u64 = 0xa7a0_f495_c06a_5527;
+
+/// The first example record on AWS's "Amazon S3 server access log format" page.
+const S3_LINE: &[u8] = b"79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be amzn-s3-demo-bucket1 [06/Feb/2019:00:00:38 +0000] 192.0.2.3 79a59df900b949e55d96a1e698fbacedfd6e09d98eacf8f8d5218e7cd47ef2be 3E57427F3EXAMPLE REST.GET.VERSIONING - \"GET /amzn-s3-demo-bucket1?versioning HTTP/1.1\" 200 - 113 - 7 - \"-\" \"S3Console/0.4\" - s9lzHYrFp76ZVxRcpX9+5cjAnEH2ROuNkd2BHfIa6UkFVdtjf5mKR3/eTPFvsiP/XV/VLi31234= SigV4 ECDHE-RSA-AES128-GCM-SHA256 AuthHeader amzn-s3-demo-bucket1.s3.us-west-1.amazonaws.com TLSV1.2 arn:aws:s3:us-west-1:123456789012:accesspoint/example-AP Yes us-east-1";
 
 fn main() -> ExitCode {
     let properties = || Ini::new(IniSyntax::Properties);
@@ -147,6 +152,12 @@ fn main() -> ExitCode {
             PROPERTIES,
         ),
         read("s3-json", CloudLog::aws_s3, || files("audit-json"), S3),
+        read(
+            "s3-line",
+            CloudLog::aws_s3,
+            || vec![S3_LINE.to_vec()],
+            S3_READ,
+        ),
         read("kv-csv", Kv::default, || lines("csv"), KV),
     ];
     instr::run("instr_other_text", &arms)

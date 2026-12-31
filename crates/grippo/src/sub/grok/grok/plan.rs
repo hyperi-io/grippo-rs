@@ -20,8 +20,11 @@
 //! goes to the regex.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::ops::{ControlFlow, Range};
 use std::sync::{LazyLock, OnceLock};
+
+use memchr::memmem;
 
 use regex_syntax::hir::{Class, ClassUnicode, Hir, HirKind, LookSet};
 
@@ -167,30 +170,39 @@ struct Ambiguous {
 }
 
 impl Ambiguous {
-    /// The field's one end from `at`. Kept out of the step loop, which every
-    /// other step runs through.
+    /// Whether what follows the field can start at `p`.
+    fn viable(&self, h: &[u8], p: usize) -> bool {
+        self.open || char_at(h, p).map_or(self.eoi, |(c, _)| self.follow.has(c))
+    }
+
+    /// The field's one end from `at` where no walk is needed, `None` where one is. Kept out of
+    /// the step loop, which every other step runs through.
     #[inline(never)]
-    fn end(&self, field: &Field, h: &[u8], at: usize, budget: &mut usize) -> End {
-        let viable =
-            |p: usize| self.open || char_at(h, p).map_or(self.eoi, |(c, _)| self.follow.has(c));
+    fn end(&self, field: &Field, h: &[u8], at: usize, budget: &mut usize) -> Option<End> {
+        let viable = |p: usize| self.viable(h, p);
         if let Some(end) = self.ends.sole(h, at, budget, viable) {
-            return end;
+            return Some(end);
         }
         let known = if self.unique {
             match (field.scan)(h, at) {
-                Scan::Match(end) => Some(end),
-                _ => None,
+                Scan::Match(end) => end,
+                _ => return None,
             }
         } else if self.open {
-            None
+            return None;
         } else {
             match self.lone_end(field, h, at, budget) {
-                End::At(end) => Some(end),
-                End::Unsure => None,
-                end => return end,
+                End::At(end) => end,
+                End::Unsure => return None,
+                end => return Some(end),
             }
         };
-        self.ends.only(h, at, budget, known, viable)
+        Some(self.ends.only(h, at, budget, Some(known), viable))
+    }
+
+    /// The field's one end from `at`, of all its regex has.
+    fn walked(&self, h: &[u8], at: usize, budget: &mut usize) -> End {
+        self.ends.only(h, at, budget, None, |p| self.viable(h, p))
     }
 
     /// The field's end from `at` where its characters and its scanner can say.
@@ -277,6 +289,8 @@ enum Step {
         held: bool,
         /// Held, and a pass has one end, so passes run one after another.
         straight: bool,
+        /// Each pass writes its captures, for a caller that keeps the last.
+        recaptures: bool,
     },
     /// Where capture `n` starts and ends, around a name with no native scanner.
     Open(usize),
@@ -302,6 +316,9 @@ pub(super) struct Plan {
     /// after one of its characters reaches no end the run's own start
     /// can't, so the leftmost match never starts there.
     lead: Option<Set>,
+    /// What a match can start with, and whether one can start at the line's
+    /// end, for a pattern whose steps look all along the line.
+    starts: Option<(Chars, bool)>,
     steps: Vec<Step>,
     /// A class in the steps reads as Rust reads it, where Oniguruma's `\d`,
     /// `\w` and `\s` are ASCII and its POSIX brackets are Unicode, so the steps
@@ -418,6 +435,7 @@ struct Lowerer<'l> {
     by_dialect: bool,
     /// The names read as atomic groups: [`super::ATOMIC`], or none.
     atomic: &'static [&'static str],
+    exact: super::Exact,
     /// Groups and definitions open now, up to [`NEST_LIMIT`].
     nest: usize,
     /// References expanded so far, up to [`MAX_REFERENCES`].
@@ -435,17 +453,18 @@ impl Plan {
         dialect: super::Dialect,
         span: super::Span,
     ) -> Result<Self, &'static str> {
-        Self::lower_with(pattern, library, dialect, span, false, Ends::force_table)
+        let reads = super::Reads::default();
+        Self::lower_with(pattern, library, dialect, span, reads, Ends::force_table)
     }
 
-    /// [`Plan::lower`] with `NUMBER` read as an atomic group when `atomic`, and
-    /// `tables` run on each field whose end is settled per record.
+    /// [`Plan::lower`] as `reads` says, with `tables` run on each field whose
+    /// end is settled per record.
     pub(super) fn lower_with(
         pattern: &str,
         library: &Library,
         dialect: super::Dialect,
         span: super::Span,
-        atomic: bool,
+        reads: super::Reads,
         tables: fn(&Ends),
     ) -> Result<Self, &'static str> {
         let onig = dialect == super::Dialect::Oniguruma;
@@ -459,7 +478,8 @@ impl Plan {
             fold: false,
             dotall: whole,
             by_dialect: false,
-            atomic: if atomic { &super::ATOMIC } else { &[] },
+            atomic: if reads.atomic { &super::ATOMIC } else { &[] },
+            exact: reads.exact,
             nest: 0,
             references: 0,
             bytes: 0,
@@ -474,6 +494,7 @@ impl Plan {
         } else {
             let (body, anchored) = pattern
                 .strip_prefix('^')
+                .filter(|_| reads.exact != super::Exact::LineStarts)
                 .map_or((pattern, false), |rest| (rest, true));
             // After an odd run of backslashes the `$` is the character.
             let slashes = |s: &str| s.len() - s.trim_end_matches('\\').len();
@@ -530,13 +551,14 @@ impl Plan {
         }
         let mut work = Budget::new(MAX_CHECK_STEPS);
         let track = reads_atomic(&steps);
-        check(
+        let f = check(
             &mut steps,
             &Follow::nothing(track),
             &mut work,
             track,
             tables,
         )?;
+        let looks = reads.exact != super::Exact::No && !anchored && !f.nullable;
         // Only a group step reads a slot, so a pattern without one needs none.
         let slots = if opens(&steps) { l.captures } else { 0 };
         let mut size = 0;
@@ -552,6 +574,7 @@ impl Plan {
             anchored,
             lines: onig && !whole,
             lead,
+            starts: looks.then(|| (Chars::new(f.first), f.eoi)),
             steps,
             ascii_lines: onig && l.by_dialect,
             size,
@@ -565,6 +588,7 @@ impl Plan {
             anchored: hir.is_some_and(starts_at_start),
             lines: false,
             lead: None,
+            starts: None,
             steps: Vec::new(),
             ascii_lines: false,
             size: 0,
@@ -656,6 +680,49 @@ impl Plan {
         First::of(&outcome, spent)
     }
 
+    /// The leftmost match in `h`, valid UTF-8, or [`First::Open`] where the
+    /// steps don't look for one. Every place shares one budget, so the look
+    /// takes time in the line's length.
+    pub(super) fn search(&self, h: &[u8], caps: &mut Vec<(usize, Range<usize>)>) -> First {
+        let Some((first, at_end)) = &self.starts else {
+            return First::Open;
+        };
+        let opens = &mut super::scratch::opens(self.slots);
+        let mut budget = self.located(h);
+        // A long literal that leads is found, not tried at every place.
+        let lead = self.steps.iter().find(|s| !matches!(s, Step::Open(_)));
+        let long = match lead {
+            Some(Step::Literal(l)) if l.len() > STEP => Some(memmem::Finder::new(l)),
+            _ => None,
+        };
+        let mut next = 0;
+        for at in 0..=h.len() {
+            if at < next {
+                continue;
+            }
+            if let Some(long) = &long {
+                let Some(n) = long.find(&h[at..]) else {
+                    return First::Missed;
+                };
+                next = at + n;
+                if n > 0 {
+                    continue;
+                }
+            }
+            // No character starts at a continuation byte.
+            if h.get(at).is_some_and(|b| b & 0xC0 == 0x80)
+                || !char_at(h, at).map_or(*at_end, |(c, _)| first.has(c))
+            {
+                continue;
+            }
+            match self.try_at(h, at, (&mut *caps, &mut *opens), &mut budget) {
+                First::Missed => {}
+                found => return found,
+            }
+        }
+        First::Missed
+    }
+
     /// Whether the pattern's own `^` lets a match start at `at`.
     pub(super) const fn starts_at(&self, h: &[u8], at: usize) -> bool {
         !self.anchored || at == 0 || self.lines && h[at - 1] == b'\n'
@@ -702,12 +769,13 @@ impl Plan {
             spent: false,
             passes: 0,
             pass_end: 0,
+            straight: false,
             depth: 0,
         };
         ctx.caps.clear();
         let outcome = seq(&self.steps, None, at, &mut ctx);
         if outcome == Outcome::Matched {
-            ctx.caps.sort_unstable_by_key(|(i, _)| *i);
+            in_order(ctx.caps);
         }
         (outcome, ctx.budget, ctx.spent)
     }
@@ -745,6 +813,7 @@ impl Plan {
             spent: false,
             passes: 0,
             pass_end: 0,
+            straight: false,
             depth: 0,
         };
         let last = if self.anchored { 0 } else { h.len() };
@@ -767,7 +836,7 @@ impl Plan {
             match seq(&self.steps, None, at, &mut ctx) {
                 Outcome::NoMatch => {}
                 Outcome::Matched => {
-                    ctx.caps.sort_unstable_by_key(|(i, _)| *i);
+                    in_order(ctx.caps);
                     return (Outcome::Matched, ctx.budget);
                 }
                 Outcome::Unsure => return (Outcome::Unsure, ctx.budget),
@@ -835,7 +904,7 @@ impl Lowerer<'_> {
             (None, after, Some(Flag::Fold))
         } else if let Some(after) = rest.strip_prefix("(?s:").filter(|_| !self.onig()) {
             (None, after, Some(Flag::Dotall))
-        } else if let Some((_, after)) = super::named_group(rest, self.onig()) {
+        } else if let Some((_, after)) = super::named_group(rest, self.onig(), self.exact) {
             self.captures += 1;
             (Some(self.captures - 1), after, None)
         } else if rest.starts_with('(') && !rest.starts_with("(?") {
@@ -867,7 +936,7 @@ impl Lowerer<'_> {
         } else {
             vec![Step::Choice(branches)]
         };
-        repeated(group, tail).map(Some)
+        repeated(group, tail, self.exact != super::Exact::No).map(Some)
     }
 
     /// Steps up to `|`, an unmatched `)`, or the end.
@@ -898,7 +967,8 @@ impl Lowerer<'_> {
                 let mark = steps.len();
                 self.reference(&after[..end], &mut steps)?;
                 let inner = steps.split_off(mark);
-                let (inner, after) = repeated(inner, &after[end + 1..])?;
+                let (inner, after) =
+                    repeated(inner, &after[end + 1..], self.exact != super::Exact::No)?;
                 steps.extend(inner);
                 rest = after;
                 continue;
@@ -916,7 +986,9 @@ impl Lowerer<'_> {
                 rest = after;
                 continue;
             }
-            if let Some((class, after)) = raw_class(rest, self.onig(), self.fold, self.dotall)? {
+            if let Some((class, after)) =
+                raw_class(rest, self.onig(), self.fold, self.dotall, self.exact)?
+            {
                 self.by_dialect |= reads_by_dialect(&rest[..rest.len() - after.len()]);
                 flush(&mut literal, &mut steps);
                 let (step, after) = quantified(&class, after, self.possessive(after))?;
@@ -935,6 +1007,9 @@ impl Lowerer<'_> {
             if let Some((step, len)) = look {
                 flush(&mut literal, &mut steps);
                 steps.push(step);
+                if c == '^' && self.exact == super::Exact::LineStarts {
+                    steps.push(Step::Look(Look::Edge(Edge::TextToCome)));
+                }
                 rest = &rest[len..];
                 continue;
             }
@@ -993,6 +1068,8 @@ impl Lowerer<'_> {
         }
         flush(&mut literal, &mut steps);
         if let Some(from) = fold_from {
+            // One character past ASCII stands for `ss` or `st`, which the regex reads.
+            self.by_dialect |= self.exact != super::Exact::No;
             let folded = fold_literals(steps.split_off(from))?;
             steps.extend(folded);
         }
@@ -1129,8 +1206,13 @@ fn stands_alone(field: &Field, onig: bool) -> bool {
             && hir.properties().look_set().union(word) == word
             && !["(?P<", "(?<"].iter().any(|group| regex.contains(group))
             && (!onig
-                || super::oniguruma(regex, "", super::Classes::Ascii, super::Possessive::Greedy)
-                    .is_ok_and(|r| same(&hir, r)))
+                || super::oniguruma(
+                    regex,
+                    "",
+                    super::Reads::default(),
+                    super::Possessive::Greedy,
+                )
+                .is_ok_and(|r| same(&hir, r)))
     })
 }
 
@@ -1234,6 +1316,7 @@ fn raw_class(
     onig: bool,
     fold: bool,
     dotall: bool,
+    exact: super::Exact,
 ) -> Result<Option<(ClassUnicode, &str)>, &'static str> {
     if onig && rest.starts_with("\\h") {
         let hex = regex_syntax::parse("[0-9A-Fa-f]").map_err(|_| "a class that doesn't parse")?;
@@ -1263,7 +1346,11 @@ fn raw_class(
     let class = &rest[..len];
     // The regex gets an Oniguruma class rewritten, so the steps read that.
     let text = if onig && class.starts_with('[') {
-        let read = super::oniguruma(class, "", super::Classes::Ascii, super::Possessive::Kept);
+        let reads = super::Reads {
+            exact,
+            ..super::Reads::default()
+        };
+        let read = super::oniguruma(class, "", reads, super::Possessive::Kept);
         format!("{flags}{}", read.map_err(|_| "a class that doesn't parse")?)
     } else {
         format!("{flags}{class}")
@@ -1447,7 +1534,11 @@ fn quantified<'t>(
 
 /// `inner` with the quantifier at the start of `rest`, if any: `?` as a
 /// choice of it or nothing, any other as a loop.
-fn repeated(mut inner: Vec<Step>, rest: &str) -> Result<(Vec<Step>, &str), &'static str> {
+fn repeated(
+    mut inner: Vec<Step>,
+    rest: &str,
+    recaptures: bool,
+) -> Result<(Vec<Step>, &str), &'static str> {
     Ok(match quantifier(rest)? {
         None => (inner, rest),
         Some(Quant {
@@ -1471,6 +1562,7 @@ fn repeated(mut inner: Vec<Step>, rest: &str) -> Result<(Vec<Step>, &str), &'sta
             ..
         }) => (
             vec![Step::Loop {
+                recaptures: recaptures && captures(&inner),
                 body: inner,
                 min,
                 max,
@@ -1669,7 +1761,8 @@ fn check(
 ) -> Result<Follow, &'static str> {
     let mut f = after.clone();
     for step in steps.iter_mut().rev() {
-        spend(work)?;
+        let kept = matches!(step, Step::Open(_) | Step::Close(_));
+        spend(work, if kept { 0 } else { f.first.ranges().len() })?;
         f = match step {
             Step::Open(_) | Step::Close(_) => f,
             // A check can hold inside a field's characters, so every end of
@@ -1689,7 +1782,12 @@ fn check(
                 } else {
                     Set::empty()
                 },
-                sheds: Set::empty(),
+                // No line ends in front of any other character.
+                sheds: if track && matches!(look, Look::EndLine) {
+                    all_but_newline()
+                } else {
+                    Set::empty()
+                },
             },
             Step::Literal(l) => {
                 let mut first = Set::empty();
@@ -1833,12 +1931,13 @@ fn check_loop(
         lazy,
         held,
         straight,
+        recaptures,
         ..
     } = step
     else {
         unreachable!("invariant: check hands check_loop only a loop step");
     };
-    if captures(body) {
+    if !*recaptures && captures(body) {
         // The regex keeps only the last iteration's capture.
         return Err("a repeated group with a capture");
     }
@@ -2009,9 +2108,13 @@ fn one_end_steps(steps: &[Step], work: &mut Budget) -> Result<bool, &'static str
 /// loops stays on the regex before it costs more than this.
 const MAX_CHECK_STEPS: usize = 1 << 22;
 
-/// One step visit off `work`, or why the pattern is too much to check.
-const fn spend(work: &mut Budget) -> Result<(), &'static str> {
-    if work.spend(1) {
+/// The ranges of a set [`spend`] charges nothing for, more than `\w` has.
+const WIDE_SET: usize = 1024;
+
+/// One step visit off `work`, and `ranges` for a set each step keeps a copy of, or why the
+/// pattern is too much to check.
+const fn spend(work: &mut Budget, ranges: usize) -> Result<(), &'static str> {
+    if work.spend(1 + ranges.saturating_sub(WIDE_SET)) {
         Ok(())
     } else {
         Err("a pattern with too many steps to check")
@@ -2025,7 +2128,7 @@ const fn spend(work: &mut Budget) -> Result<(), &'static str> {
 fn start_of(steps: &[Step], work: &mut Budget) -> Result<(Set, bool), &'static str> {
     let mut first = Set::empty();
     for step in steps {
-        spend(work)?;
+        spend(work, 0)?;
         let (own, nullable) = match step {
             Step::Open(_) | Step::Close(_) => continue,
             Step::Look(_) => (anything(), false),
@@ -2528,6 +2631,7 @@ enum Cont<'a> {
     /// Iteration `n` of a loop that started at `start` has just ended.
     Again {
         body: &'a [Step],
+        recaptures: bool,
         min: usize,
         max: Option<usize>,
         lazy: bool,
@@ -2546,13 +2650,14 @@ fn resume(cont: Option<&Cont<'_>>, i: usize, ctx: &mut Ctx<'_, '_>) -> Outcome {
         Some(Cont::Steps { steps, next }) => seq(steps, *next, i, ctx),
         Some(&Cont::Again {
             body,
+            recaptures,
             min,
             max,
             lazy,
             n,
             start,
             next,
-        }) => repeat(body, (min, max, lazy), n, start, i, next, ctx),
+        }) => repeat((body, recaptures), (min, max, lazy), n, start, i, next, ctx),
         Some(Cont::Pass) => {
             ctx.pass_end = i;
             Outcome::Matched
@@ -2563,7 +2668,7 @@ fn resume(cont: Option<&Cont<'_>>, i: usize, ctx: &mut Ctx<'_, '_>) -> Outcome {
 /// A loop at iteration `n`, ended at `i`: go round again or stop, in the
 /// regex's order. An iteration that matched nothing ends the loop.
 fn repeat(
-    body: &[Step],
+    (body, recaptures): (&[Step], bool),
     (min, max, lazy): (usize, Option<usize>, bool),
     n: usize,
     start: usize,
@@ -2588,6 +2693,7 @@ fn repeat(
             }
             let again = Cont::Again {
                 body,
+                recaptures,
                 min,
                 max,
                 lazy,
@@ -2595,9 +2701,14 @@ fn repeat(
                 start: i,
                 next,
             };
+            // The pass before may yet close, at another end, the groups this one opens.
+            let opens = (recaptures && n > 0).then(|| ctx.opens.clone());
             ctx.passes += 1;
             let out = seq(body, Some(&again), i, ctx);
             ctx.passes -= 1;
+            if let Some(opens) = opens {
+                *ctx.opens = opens;
+            }
             out
         } else {
             if !stop {
@@ -2624,6 +2735,8 @@ struct Ctx<'h, 'c> {
     passes: usize,
     /// Where the last pass of a straight loop ended.
     pass_end: usize,
+    /// In a pass of a straight loop, which the steps never go back into.
+    straight: bool,
     /// [`seq`] calls open now, up to [`MAX_OPEN`].
     depth: usize,
 }
@@ -2703,20 +2816,22 @@ fn seq_in(steps: &[Step], cont: Option<&Cont<'_>>, mut i: usize, ctx: &mut Ctx<'
                 ..
             } => {
                 if let Some(a) = ambiguous {
-                    match a.end(field, h, i, &mut ctx.budget) {
-                        End::At(end) => {
+                    match settled(
+                        a,
+                        (field, alphabet),
+                        *capture,
+                        (&steps[k + 1..], cont),
+                        i,
+                        ctx,
+                    ) {
+                        Ok(end) => {
                             if let Some(c) = capture {
                                 ctx.caps.push((*c, i..end));
                             }
                             i = end;
                             continue;
                         }
-                        End::Nowhere => return Outcome::NoMatch,
-                        End::Unsure => return Outcome::Unsure,
-                        End::Spent => {
-                            ctx.spent = true;
-                            return Outcome::Unsure;
-                        }
+                        Err(out) => return out,
                     }
                 }
                 let end = match (field.scan)(h, i) {
@@ -2783,24 +2898,69 @@ fn seq_in(steps: &[Step], cont: Option<&Cont<'_>>, mut i: usize, ctx: &mut Ctx<'
                 min,
                 max,
                 lazy,
+                recaptures,
                 ..
             } => {
                 let after = Cont::Steps {
                     steps: &steps[k + 1..],
                     next: cont,
                 };
+                let body = (&**body, *recaptures);
                 return repeat(body, (*min, *max, *lazy), 0, i, i, Some(&after), ctx);
             }
+            Step::Run {
+                capture,
+                class,
+                min,
+                max: Some(max),
+                ..
+            } if min == max => match counted(class, *min, i, ctx) {
+                Ok(end) => {
+                    if let Some(c) = capture {
+                        ctx.caps.push((*c, i..end));
+                    }
+                    i = end;
+                }
+                Err(out) => return out,
+            },
             Step::Run { .. } => return run_class_step(step, &steps[k + 1..], cont, i, ctx),
         }
     }
     resume(cont, i, ctx)
 }
 
+/// The one end from `i` of `n` characters of `class`, which nothing after it comes back to.
+#[inline]
+fn counted(class: &Chars, n: usize, i: usize, ctx: &mut Ctx<'_, '_>) -> Result<usize, Outcome> {
+    let (mut end, mut taken) = (i, 0);
+    while let Some(w) = run_step(ctx.h, end, class, taken, Some(n)) {
+        (end, taken) = (end + w, taken + 1);
+    }
+    if !charge(ctx, taken + 1) {
+        return Err(Outcome::Unsure);
+    }
+    if taken < n {
+        return Err(Outcome::NoMatch);
+    }
+    Ok(end)
+}
+
+/// Sort a match's captures by number, and a repeat's by start.
+#[inline]
+fn in_order(caps: &mut [(usize, Range<usize>)]) {
+    // Only a group around another field, or a repeat, writes them out of order.
+    if !caps.is_sorted_by(|(a, _), (b, _)| a < b) {
+        caps.sort_unstable_by_key(|(c, at)| (*c, at.start));
+    }
+}
+
 /// Whether text of `h`, valid UTF-8, that starts at `i` can end at `end`.
 fn can_end(h: &[u8], i: usize, end: usize) -> bool {
     end > i && h.get(end).map_or(end == h.len(), |b| b & 0xC0 != 0x80)
 }
+
+/// The captures a straight loop keeps before it drops all but the last of each.
+const MAX_REPEATED: usize = 1024;
 
 /// A straight loop's passes from `i`, in turn: each has one end and the most
 /// passes is the only count that can work, so none nests in the one before.
@@ -2809,10 +2969,26 @@ fn straight_loop(step: &Step, mut i: usize, ctx: &mut Ctx<'_, '_>) -> Result<usi
         unreachable!("invariant: seq hands straight_loop only a loop step");
     };
     let mut n = 0;
+    let first = ctx.caps.len();
+    let mut most = first + MAX_REPEATED;
     while max.is_none_or(|m| n < m) {
-        match seq(body, Some(&Cont::Pass), i, ctx) {
+        if ctx.caps.len() > most {
+            let mut last = ctx.caps.split_off(first);
+            last.sort_unstable_by_key(|(c, at)| (*c, Reverse(at.start)));
+            last.dedup_by_key(|(c, _)| *c);
+            ctx.caps.append(&mut last);
+            most = ctx.caps.len() + MAX_REPEATED;
+        }
+        let mark = ctx.caps.len();
+        let outer = std::mem::replace(&mut ctx.straight, true);
+        let pass = seq(body, Some(&Cont::Pass), i, ctx);
+        ctx.straight = outer;
+        match pass {
             Outcome::Matched if ctx.pass_end > i => (i, n) = (ctx.pass_end, n + 1),
-            Outcome::Matched | Outcome::NoMatch => break,
+            Outcome::Matched | Outcome::NoMatch => {
+                ctx.caps.truncate(mark);
+                break;
+            }
             Outcome::Unsure => return Err(Outcome::Unsure),
         }
     }
@@ -2960,6 +3136,67 @@ fn take_end(
         }
         done => Some(done),
     }
+}
+
+/// The one end from `i` of a field that shares characters with what follows it, or what the
+/// line comes to.
+///
+/// Where only a walk of the field's regex would say, the rest runs from the end the scan gives
+/// first. The regex tries that end first, so a match from it is the regex's.
+fn settled(
+    a: &Ambiguous,
+    (field, alphabet): (&Field, &Chars),
+    capture: Option<usize>,
+    (rest, cont): (&[Step], Option<&Cont<'_>>),
+    i: usize,
+    ctx: &mut Ctx<'_, '_>,
+) -> Result<usize, Outcome> {
+    let mut missed = None;
+    let found = if let Some(found) = a.end(field, ctx.h, i, &mut ctx.budget) {
+        found
+    } else {
+        match (field.scan)(ctx.h, i) {
+            Scan::NoMatch => {
+                // A branch that fails still pays for what it read.
+                let read = alphabet.run(&ctx.h[i..]);
+                let paid = charge(ctx, read);
+                return Err(if paid {
+                    Outcome::NoMatch
+                } else {
+                    Outcome::Unsure
+                });
+            }
+            // The steps never go back into a pass of a straight loop, so its field needs one end.
+            Scan::Match(end) if !ctx.straight && a.viable(ctx.h, end) => {
+                if !charge(ctx, end - i) {
+                    return Err(Outcome::Unsure);
+                }
+                if let Some(done) = take_end(rest, cont, capture, i..end, ctx) {
+                    #[cfg(test)]
+                    FIRST_ENDS.with(|n| n.set(n.get() + usize::from(done == Outcome::Matched)));
+                    return Err(done);
+                }
+                missed = Some(end);
+            }
+            _ => {}
+        }
+        a.walked(ctx.h, i, &mut ctx.budget)
+    };
+    match found {
+        End::At(end) if missed != Some(end) => Ok(end),
+        End::At(_) | End::Nowhere => Err(Outcome::NoMatch),
+        End::Unsure => Err(Outcome::Unsure),
+        End::Spent => {
+            ctx.spent = true;
+            Err(Outcome::Unsure)
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The matches [`settled`] took from a scan's end on this thread.
+    pub(super) static FIRST_ENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Every character.

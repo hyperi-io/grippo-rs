@@ -3446,3 +3446,216 @@ fn grok_macro_misses_after_a_give_back_are_linear() {
     }
     assert!(broke.is_empty(), "{broke:#?}");
 }
+
+/// Errors that quote a long name.
+#[cfg(all(
+    feature = "full",
+    feature = "scrub",
+    feature = "expr-cel",
+    feature = "framing",
+    feature = "time"
+))]
+mod long_names {
+    use std::error::Error;
+
+    use grippo::format::Formats;
+    use grippo::parse::{Fields, Resolve, ResolveError};
+    use grippo::xml::{XmlConfig, XmlPath, to_records};
+    use grippo_testkit::alloc;
+
+    use super::{all_formats, none_broke};
+
+    /// What an error still says once the name is cut, and a call that quotes the name it's given.
+    type Refusal = (&'static str, fn(&str) -> Option<Box<dyn Error>>);
+
+    fn refused<T, E: Error + 'static>(result: Result<T, E>) -> Option<Box<dyn Error>> {
+        result.err().map(|e| Box::new(e) as Box<dyn Error>)
+    }
+
+    fn xml(doc: &str) -> Option<Box<dyn Error>> {
+        refused(to_records(doc.as_bytes(), &XmlConfig::default()))
+    }
+
+    fn resolve(name: &str) -> Option<Box<dyn Error>> {
+        refused(Formats::stock().resolve(name, None))
+    }
+
+    fn expand(pattern: &str) -> Option<Box<dyn Error>> {
+        let dialect = grippo::grok::Dialect::default();
+        refused(grippo::grok::expand(
+            pattern,
+            &grippo::grok::Library::default(),
+            dialect,
+        ))
+    }
+
+    const REFUSALS: &[Refusal] = &[
+        ("ends inside", |n| xml(&format!("<r><{n}>"))),
+        ("closes <m>", |n| xml(&format!("<r><m></{n}></r>"))),
+        ("an unknown entity", |n| xml(&format!("<r>&{n};</r>"))),
+        ("entity", |n| xml(&format!("<r a=\"&{n};\"/>"))),
+        ("isn't UTF-8", |n| {
+            xml(&format!("<?xml version=\"1.0\" encoding=\"{n}\"?><r/>"))
+        }),
+        ("has no namespace bound", |n| {
+            refused(XmlPath::parse(&format!("{n}:a")))
+        }),
+        ("no parser named", resolve),
+        ("in lower case", |n| resolve(&n.to_uppercase())),
+        ("an instance name has no `.`", |n| {
+            resolve(&format!("json:{n}.{n}"))
+        }),
+        ("needs settings", |n| resolve(&format!("grok:{n}"))),
+        ("can't detect this one", |n| {
+            Some(Box::new(ResolveError::Undetectable(n.to_owned())))
+        }),
+        ("no grok definition", |n| {
+            expand(&format!("%{{{}}}", n.to_uppercase()))
+        }),
+        ("a JSON pointer is empty", |n| {
+            refused(n.parse::<grippo::framing::JsonPointer>())
+        }),
+        ("has letter Q", |n| {
+            let java = grippo::time::StrptimeDialect::Java;
+            refused(grippo::time::TimeFormat::strptime(java, &format!("Q{n}")))
+        }),
+        ("names no group", |n| {
+            let matcher = grippo::strmatch::StrMatcher::new("a").unwrap();
+            let syntax = grippo::strmatch::ReplaceSyntax::Java;
+            refused(matcher.try_replacement(format!("${{{n}}}"), syntax))
+        }),
+        ("names no code page", |n| {
+            let settings = serde_json::json!({ "charset": n });
+            let formats = grippo::format::Formats::stock();
+            refused(formats.resolve("charset:x", Some(&settings)))
+        }),
+        ("unknown field", |n| {
+            let settings = serde_json::json!({ n: 1 });
+            let formats = grippo::format::Formats::stock();
+            refused(formats.resolve("aws_vpc_flow", Some(&settings)))
+        }),
+        ("a path is empty", |n| {
+            let mut config = grippo::xml::XmlConfig::default();
+            n.clone_into(&mut config.envelopes[0].element);
+            config.envelopes[0].content = String::new();
+            refused(config.check())
+        }),
+        ("not a path of local names", |n| {
+            let mut config = grippo::xml::XmlConfig::default();
+            config.carry = vec![(n.to_owned(), "/a//b".to_owned())];
+            refused(config.check())
+        }),
+        ("fault:", |n| {
+            let ns = "http://schemas.xmlsoap.org/soap/envelope/";
+            let fault = format!("<faultcode>s:Server</faultcode><faultstring>{n}</faultstring>");
+            xml(&format!(
+                "<s:Envelope xmlns:s=\"{ns}\"><s:Body><s:Fault>{fault}</s:Fault></s:Body></s:Envelope>"
+            ))
+        }),
+        ("no LogFP member", |n| {
+            refused(n.parse::<grippo::scrub::LogFp>())
+        }),
+        ("unknown PII region", |n| {
+            let config = grippo::scrub::RuleConfig::default();
+            let rules = grippo::scrub::ScrubRules::builder().regions([n]);
+            refused(rules.build(&config))
+        }),
+        ("at bytes 2..", |n| {
+            refused(grippo::expr::Program::compile(&format!("1 {n}")))
+        }),
+    ];
+
+    /// An error shows 64 bytes of a name and what was wrong with it, asks for no more than it
+    /// shows, and holds the whole name.
+    #[test]
+    fn a_long_name_is_cut_where_an_error_is_shown() {
+        // Past what a CEL text may hold, no name in it is read.
+        let names = ["a", "b"].map(|end| "n".repeat(90_000) + end);
+        let mut broke = Vec::new();
+        for (why, call) in REFUSALS {
+            let Some(errors) = call(&names[0]).zip(call(&names[1])) else {
+                broke.push(format!("{why}: not refused"));
+                continue;
+            };
+            let held = [&errors.0, &errors.1].map(|e| format!("{e:?}"));
+            if held[0] == held[1] || held[0].len() < names[0].len() {
+                broke.push(format!("{why}: a field holds a cut name"));
+            }
+            // The first showing of a CEL refusal runs cel's parser.
+            let _ = errors.0.to_string();
+            let (shown, asked) = alloc::requested_by(|| errors.0.to_string());
+            let run = shown.to_lowercase();
+            if !shown.contains(why)
+                || !run.contains(&"n".repeat(50))
+                || run.contains(&names[0][..65])
+            {
+                broke.push(format!("{why}: {shown:.300}"));
+            }
+            if asked > 8 << 10 {
+                broke.push(format!("{why}: {asked} bytes asked to show it"));
+            }
+        }
+        // These put more than the name in what they quote.
+        let longer = ["an instance name has", "needs settings", "has letter Q"];
+        let name = "n".repeat(64);
+        for (why, call) in REFUSALS
+            .iter()
+            .filter(|(why, _)| !longer.iter().any(|l| why.starts_with(l)))
+        {
+            let shown = call(&name).map_or_else(String::new, |e| e.to_string());
+            if !shown.to_lowercase().contains(&name) || shown.contains("...") {
+                broke.push(format!("{why}: 64 bytes shown as {shown}"));
+            }
+        }
+        none_broke(&broke);
+    }
+
+    /// cel reports each bad character of a text, a line each.
+    #[test]
+    fn a_long_list_of_cel_errors_says_how_many_it_left_out() {
+        let error = grippo::expr::Program::compile(&"# ".repeat(1_000)).unwrap_err();
+        let shown = error.to_string();
+        assert!(
+            shown.len() < 1_100 && shown.contains(" more lines "),
+            "{shown}"
+        );
+        assert!(error.why().lines().count() >= 1_000);
+    }
+
+    /// Each format reads a record that opens with a long name and breaks after it.
+    #[test]
+    fn a_long_name_is_cut_in_every_format_error() {
+        let n = "n".repeat(1 << 20);
+        let formats = all_formats();
+        let records = [
+            format!("{{\"{n}\":"),
+            format!("{{\"{n}\":1,\"{n}\":tru}}"),
+            format!("{n}=\"a"),
+            format!("{n}: [a\n{n}: }}"),
+            format!("[{n}]\n{n}\n[{n}"),
+            format!("{n} = {n}\n{n} = 1"),
+            format!("\"{n}\",\"a"),
+            format!("<14>1 - - - - - [{n} a=\"b"),
+            format!("CEF:0|{n}|a"),
+            format!("LEEF:2.0|{n}|a"),
+            format!("<r><{n}></r>"),
+            format!("{n}{{a=\"b}} 1"),
+            format!("{n}%zz={n}"),
+        ];
+        let (mut broke, mut refusing) = (Vec::new(), 0);
+        for chain in formats.formats() {
+            let Ok(parser) = formats.resolve(chain, None) else {
+                continue;
+            };
+            let parse = |record: &String| parser.parse(record.as_bytes(), &mut Fields::new()).err();
+            let errors = records.iter().filter_map(parse);
+            let shown: Vec<usize> = errors.map(|e| e.to_string().len()).collect();
+            refusing += usize::from(!shown.is_empty());
+            if shown.iter().any(|&len| len > 1024) {
+                broke.push(format!("{chain}: {shown:?} bytes shown"));
+            }
+        }
+        none_broke(&broke);
+        assert!(refusing >= 20, "{refusing} formats refused a record");
+    }
+}

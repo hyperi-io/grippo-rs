@@ -36,10 +36,10 @@ use memchr::{memchr, memchr_iter};
 
 use super::NameBudget;
 use crate::sub::core::escape::{quote_end, undo_by};
-use crate::sub::core::hex;
 use crate::sub::core::lease::{Lease, recycle};
 use crate::sub::core::path::key_part;
 use crate::sub::core::tier::Tier;
+use crate::sub::core::{Brief, hex};
 use crate::sub::parser::parse::{FieldSink, FieldValue, Hint, ParseError, Parsed, Parser, Scope};
 use crate::sub::signature::signature::Signature;
 
@@ -67,9 +67,7 @@ mod settings {
 #[non_exhaustive]
 pub enum IniConfigError {
     /// The name's format isn't `ini`, `properties` or `dotenv`.
-    #[error(
-        "parser name {0:?} is not `ini`, `properties` or `dotenv`, with or without an instance"
-    )]
+    #[error("parser name {:?} is not `ini`, `properties` or `dotenv`, with or without an instance", Brief(.0))]
     Name(String),
 }
 
@@ -244,13 +242,16 @@ fn names_fit(text: &str) -> bool {
     most.charge(longest.saturating_mul(lines))
         || text.lines().all(|line| {
             // As configparser reads a line, a comment ends it.
-            let line = line.trim();
-            let line = line
-                .find([';', '#'])
-                .map_or(line, |at| line[..at].trim_end());
-            let opens = line.starts_with('[');
-            section = if opens { line.len() } else { section };
-            opens || line.is_empty() || names.charge(section)
+            let line = line.trim_start();
+            match line.as_bytes().first() {
+                Some(b'[') => {
+                    let name = line.find([';', '#']).map_or(line, |at| &line[..at]);
+                    section = name.trim_end().len();
+                    true
+                }
+                None | Some(b';' | b'#') => true,
+                Some(_) => names.charge(section),
+            }
         })
 }
 
@@ -708,6 +709,12 @@ mod tests {
             assert_eq!((got.is_ok(), limit), (reads, !reads), "{section}: {got:?}");
             assert_eq!(out.len(), usize::from(reads), "{section}");
         }
+        // A value in brackets is no section, and a long name counts only up to the next section.
+        let value = format!("[s]\nlong=[{}]\n{keys}", "v".repeat(32_768));
+        assert!(
+            names_fit(&value) && names_fit(&format!("  [{}]\n[s]\n{keys}", "s".repeat(32_768)))
+        );
+        assert!(!names_fit(&format!("  [{}]\n{keys}", "s".repeat(32_768))));
         // A comment is no part of a name, after a section or on a line of its own.
         for (text, fields) in [
             (

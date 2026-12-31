@@ -661,26 +661,41 @@ pub fn unescape(mut raw: &[u8], mut out: impl FnMut(&[u8])) -> Result<(), Malfor
         let Some((_, rest)) = rest.split_first() else {
             return Ok(());
         };
+        if let Some((&letter, rest)) = rest.split_first()
+            && let Some(byte) = one_byte(letter)
+        {
+            raw = rest;
+            out(&[byte]);
+            continue;
+        }
         let (c, rest) = escaped(rest)?;
         raw = rest;
         out(c.encode_utf8(&mut [0; 4]).as_bytes());
     }
 }
 
+/// The byte an escape spells by the letter after its backslash, for all but `\u`.
+#[inline]
+const fn one_byte(letter: u8) -> Option<u8> {
+    Some(match letter {
+        b'"' | b'\\' | b'/' => letter,
+        b'b' => 0x08,
+        b'f' => 0x0c,
+        b'n' => b'\n',
+        b'r' => b'\r',
+        b't' => b'\t',
+        _ => return None,
+    })
+}
+
 /// The character an escape spells, from the byte after its backslash, and what follows it.
 pub(crate) fn escaped(raw: &[u8]) -> Result<(char, &[u8]), Malformed> {
     let (&letter, rest) = raw.split_first().ok_or(Malformed)?;
-    let c = match letter {
-        b'"' | b'\\' | b'/' => char::from(letter),
-        b'b' => '\u{8}',
-        b'f' => '\u{c}',
-        b'n' => '\n',
-        b'r' => '\r',
-        b't' => '\t',
-        b'u' => return code_point(rest),
-        _ => return Err(Malformed),
-    };
-    Ok((c, rest))
+    match one_byte(letter) {
+        Some(byte) => Ok((char::from(byte), rest)),
+        None if letter == b'u' => code_point(rest),
+        None => Err(Malformed),
+    }
 }
 
 /// A JSON string's contents as [`unescape`] decodes them, in one allocation: decoding never makes

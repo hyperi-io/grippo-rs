@@ -65,15 +65,13 @@ fn short(bytes: &[u8]) -> [u8; 16] {
 }
 
 /// The text of `lowered`, which is a `&str`'s bytes with `A` to `Z` changed to `a` to `z`.
-#[allow(
-    unsafe_code,
-    reason = "the lower-cased copy of valid text is valid text, and checking it again cost 14% of an HTTP message"
-)]
+/// Checking it again cost 14% of an HTTP message.
 fn text_of(lowered: &[u8]) -> &str {
-    debug_assert!(std::str::from_utf8(lowered).is_ok());
-    // SAFETY: only the bytes `A` to `Z` change, so every byte past ASCII, and so every multi-byte
-    // sequence of the valid text, is as it was.
-    unsafe { std::str::from_utf8_unchecked(lowered) }
+    trust_me!(
+        "only `A` to `Z` changed, so each multi-byte sequence of the valid text is as it was",
+        std::str::from_utf8(lowered).is_ok(),
+        std::str::from_utf8_unchecked(lowered)
+    )
 }
 
 #[cfg(test)]

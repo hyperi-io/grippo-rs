@@ -185,7 +185,9 @@ These bound a pattern and its steps:
 - A pattern of more than 8,192 references, or groups and definitions nested past 250, stays on the regex.
 - A repeated group holds at most 128 passes open on the steps, shared with any group nested in it, and leaves a longer record to the regex. The exception is a greedy group where nothing after it can start where a pass starts and each pass has one end. Its passes then run in turn with no limit, as RFC 5424's structured data does.
 
-A field that is one class repeated (`%{DATA}`, `%{NOTSPACE}`, `%{GREEDYDATA}`) tries its ends in the regex's order, and a choice tries its branches in order. Any other field settles its end per record. Where its characters leave one place the rest of the pattern can start, the field's scanner settles it, and where they leave none the record misses. Otherwise the field regex's DFA lists every end it can reach, and when one of those alone lets the rest start, the regex has to end the field there as well. The first record that needs a costly DFA builds it, and others take the regex until it's ready.
+A field that is one class repeated (`%{DATA}`, `%{NOTSPACE}`, `%{GREEDYDATA}`) tries its ends in the regex's order, and a choice tries its branches in order. Any other field settles its end per record.
+
+Where a field's characters leave one place the rest of the pattern can start, its scanner settles it, and where they leave none the record misses. Otherwise the steps try the end the scanner gives, which is the one the regex tries first. Where the rest then misses, or in a repeated group whose passes run in turn, the field regex's DFA looks for the ends it can reach. One end alone that lets the rest start is the regex's end too, and with more than one the line goes to the regex. The first record that needs a costly DFA builds it, and others take the regex until it's ready.
 
 `GrokBuilder::shadow(n)` takes a `NonZeroU32` and runs every `n`th line on the regex beside the steps. It counts a disagreement. When the steps take more than twice the regex's time it runs the regex first, and it switches back when they don't. See [the counters](benchmarks.md#metrics).
 

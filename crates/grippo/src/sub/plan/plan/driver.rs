@@ -27,6 +27,7 @@ use super::capture::{Budget, Capture, Captured, Glob, GotPool, POOLED_ROOM, Prom
 use super::chain::ChainError;
 use super::config::{FallbackConfig, FormatChoice, HopConfig, ParseConfig, Settings};
 use super::trace::{Trace, TraceEvent, TraceFailure, TraceInput, TraceStep};
+use crate::sub::core::Brief;
 use crate::sub::core::path::canonical;
 use crate::sub::framing::frame::{Frame, FrameError, FrameState, FramingConfigError, FramingPlan};
 use crate::sub::kernel::kernel::pool::{Guard, Pool};
@@ -59,14 +60,14 @@ pub enum PlanError {
     Signature(#[from] SignatureError),
     /// Settings keyed by a parser the chain never runs: no hop names it, and
     /// `auto` doesn't detect it.
-    #[error("settings under {key:?} belong to no parser the chain runs")]
+    #[error("settings under {:?} belong to no parser the chain runs", Brief(.key))]
     StraySettings {
         /// The settings key.
         key: String,
     },
     /// A name in `candidates` whose parser `auto` can't detect, or settings
     /// that build a candidate `auto` detects into one it can't.
-    #[error("auto can't pick candidate {name:?}, so a chain has to name it")]
+    #[error("auto can't pick candidate {:?}, so a chain has to name it", Brief(.name))]
     Undetectable {
         /// The name.
         name: String,

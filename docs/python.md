@@ -4,7 +4,7 @@ grippo's Python package runs grippo's Rust code through one native module. This 
 
 ## Install and threads
 
-PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, so threads share the work. So does every scrub, every compile but `grippo.re`'s and a filter that runs on cel. In `grippo.re`, `search`, `findall`, `split` and a template `sub` let go on text that long, for a pattern grippo runs. One that falls back to `re` keeps it. `match`, `fullmatch`, `finditer`, `scanner` and a `sub` that calls a function keep it.
+PyPI has one abi3 wheel a platform, for CPython 3.11 and later. It has no wheel or source package for free-threaded Python (3.14t). A call over text or a record of 4096 bytes or more lets go of the GIL while it runs, so threads share the work. So does every scrub, every compile but those of `grippo.re` and `grippo.regex`, and a filter that runs on cel. In those two, `search`, `findall`, `split` and a template `sub` let go on text that long, for a pattern grippo runs. One that falls back keeps it under `grippo.re`, and under `grippo.regex` the `regex` package decides. `match`, `fullmatch`, `finditer`, `scanner` and a `sub` that calls a function keep it.
 
 The glibc (manylinux) x86_64 wheel is built for x86-64-v3 with PCLMULQDQ. The musl one runs on any x86_64 CPU. The glibc one needs an Intel Haswell or newer CPU, or an AMD Excavator or newer one. An older CPU, or a VM whose CPU model lacks AVX2, can't run it. `import grippo` warns when Linux lists the CPU's features without AVX2. The aarch64 Linux, Apple Silicon macOS and Windows x86_64 builds use no target CPU flags.
 
@@ -118,6 +118,8 @@ The whole dict is written as JSON first for a program `engine` calls `"cel"`, a 
 | `grippo.xml` | XML to JSON and records, path reads | [xml](xml.md) |
 | `grippo.expr` | CEL text read as a tree | [python-cel](python-cel.md) |
 | `grippo.re` | Python's `re`, with grippo's matcher under some patterns | [below](#in-place-of-re) |
+| `grippo.pygrok` | pygrok 1.0.0's `Grok`, for code that uses it now | [moving from pygrok](pygrok.md) |
+| `grippo.regex` | the `regex` package, with grippo under some patterns | [below](#in-place-of-regex) |
 | `grippo.convert`, `grippo.domain`, `grippo.html`, `grippo.text`, `grippo.uri`, `grippo.windows`, `grippo.ua`, `grippo.ip` | text conversions, domains, HTML, log-line escapes, white space, code names, `${NAME}` references, URIs, Windows command lines, user agents, IP sets | [convert](convert.md), [domain](domain.md), [uri](uri.md), [windows](windows.md), [ua](ua.md) |
 | `grippo.check` | your own grok definition checked by `check.pattern(name, regex, lines)`, in your tests | [your own fields](grok-reference.md#your-own-fields) |
 | `grippo.cost`, `grippo.fp`, `grippo.score` | the measured cost of a primitive, its false-positive estimate where one was made and each job's score out of 10 | [performance](performance.md), [false-positives](false-positives.md), [scores.tsv](data/scores.tsv) |
@@ -173,7 +175,7 @@ These need no `Scrubber`:
 
 ## Fields and literal sets
 
-- `Field(name)` is one of grippo's field parsers, named for the grok pattern it reads: `IPV4`, `IPV6`, `MAC`, `UUID`, `HOSTNAME`, `EMAILADDRESS`, `TIMESTAMP_ISO8601`, `UNIXPATH` and the rest in `FIELD_NAMES`. Each reads exactly as its `regex`, leftmost first, with no regex run unless a non-ASCII digit needs one.
+- `Field(name)` is one of grippo's field parsers, named for the grok pattern it reads: `IPV4`, `IPV6`, `MAC`, `UUID`, `HOSTNAME`, `EMAILADDRESS`, `TIMESTAMP_ISO8601`, `UNIXPATH` and the rest in `FIELD_NAMES`. Each reads exactly as its `regex`, leftmost first. `find_all` uses the regex to find the next place to look, and the others run it only on text past ASCII.
 - `fullmatch(text)` says whether the field, read from the start, takes all of the text. `scan(text, at=0)` gives where it ends from an index, and `find_all(text)` the `(start, end)` of each match. Indices are `str` indices.
 - The first call on a text that isn't ASCII encodes it as UTF-8 once. A `scan(text, at)` or `StrMatcher.search(text, pos)` counts characters from the index last asked about, so a loop through a text, or through two in turn, costs time in proportion to its length. The thread holds those last two texts until others replace them. A text with a lone surrogate is encoded on every call.
 - `Field("IPV6", validate=True)` takes an address whole with no `:` or `.` beside it that would extend it, and `Field("PORT", validate=True)` holds a port to 16 bits. `IPV4` holds each octet to 255 or less with or without it.
@@ -248,6 +250,35 @@ A `str` pattern with `\d` or `\w` runs on grippo on Python 3.14 alone, because e
 `re.Match.group` and the other methods of `re.Pattern` and `re.Match` take either library's object, as `map(re.Match.group, matches)` needs. `type(p) is re.Pattern` is `False`, so test with `isinstance`.
 
 `grippo.re` also reads a `str` with a lone surrogate, a buffer such as a `bytearray` and a subclass such as `numpy.str_` or `markupsafe.Markup`. Test a match with `m.re == p`, because `m.re is p` can be false there.
+
+## In place of `regex`
+
+`from grippo import regex` has the API of the [`regex` package](https://pypi.org/project/regex/), which has to be installed. The [two kinds of pattern](#in-place-of-re) `grippo.re` takes run on grippo on every Python, under `VERSION0` and with no flag but `ASCII` or `UNICODE`. `regex` compiles every other pattern and gives the functions, flags and errors.
+
+`search` on 494 log lines of 168 characters each, from `grippo-py/benches/regex_swap.py`:
+
+| Pattern | `regex` ns | `grippo.regex` ns | Runs on |
+| --- | ---: | ---: | --- |
+| `(\w+)=(\S+)` | 1,522 | 164 | grippo |
+| `GET\|POST\|DELETE` | 839 | 160 | grippo |
+| `\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}` | 568 | 178 | grippo |
+| `^(\S+)\s+(\S+)\s+(\S+)` | 654 | 228 | grippo |
+| `[A-Za-z_][A-Za-z0-9_]*\(\)` | 361 | 135 | grippo |
+| `[0-9]+` | 296 | 191 | grippo |
+| `\b\d{1,3}(?:\.\d{1,3}){3}\b` | 762 | 762 | `regex` |
+| `\b(ERROR\|WARN\|INFO\|DEBUG)\b` | 977 | 975 | `regex` |
+| `/(?:[\w.-]+/)*[\w.-]+` | 584 | 584 | `regex` |
+| `user[= ](\S+)` | 347 | 347 | `regex` |
+
+A `sub` that finds nothing in a text shorter than any match is slower, at about 101 ns against 85. A pattern left to `regex` takes up to 8% longer to compile. On a pattern grippo has, a call with `overlapped=True` or `partial=True` takes up to 26% longer.
+
+`regex` also answers these on a pattern grippo has:
+
+- an argument only `regex` has, such as `overlapped=True` or `partial=True`
+- a method only `regex` has, such as `captures`. After `detach_string` the match still holds the text
+- a `\w` or `\d` without `ASCII`, on a `str` with a character from U+0540 on, or on one past ASCII of over 4,096 bytes
+
+Test a match with `m.re == p`, because `m.re is p` can be false. Test a type with `isinstance`, as for `re`.
 
 ## Filter sets
 

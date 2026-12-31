@@ -10,6 +10,7 @@
 
 use std::net::IpAddr;
 
+use grippo::__private::Brief;
 use grippo::ip::{
     Families, IpNetwork as RustNetwork, IpNetworkError as RustNetworkError, IpSet as RustSet,
     IpSetError as RustSetError,
@@ -19,7 +20,7 @@ use pyo3::types::{PyAnyMethods, PyBytes, PyBytesMethods, PyModule, PyModuleMetho
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python, intern, pyclass, pymethods};
 
 use super::{IpNetworkError, IpSetError};
-use crate::arguments::{named, strings, text as text_bytes, wrong_type};
+use crate::arguments::{named, strings, text as text_bytes, whole, wrong_type};
 use crate::errors::{classed, guarded};
 use crate::fields::readable;
 use crate::gil::detached;
@@ -37,10 +38,12 @@ fn address(value: &Bound<'_, PyAny>) -> PyResult<IpAddr> {
         let text = readable(text)?;
         return text
             .parse()
-            .map_err(|_| PyValueError::new_err(format!("{text:?} is not an IP address")));
+            .map_err(|_| PyValueError::new_err(format!("{:?} is not an IP address", Brief(text))));
     }
-    if let Some(packed) = value.getattr_opt(intern!(value.py(), "packed"))? {
-        let packed = packed.cast::<PyBytes>()?.as_bytes();
+    if let Some(packed) = value.getattr_opt(intern!(value.py(), "packed"))?
+        && let Ok(packed) = packed.cast::<PyBytes>()
+    {
+        let packed = packed.as_bytes();
         let short = <[u8; 4]>::try_from(packed).map(IpAddr::from);
         if let Ok(address) = short.or_else(|_| <[u8; 16]>::try_from(packed).map(IpAddr::from)) {
             return Ok(address);
@@ -66,7 +69,10 @@ struct IpNetwork {
 impl IpNetwork {
     /// The network of `addr` and its first `prefix_len` bits. The address keeps its host bits.
     #[new]
-    fn new(addr: &Bound<'_, PyAny>, prefix_len: i64) -> PyResult<Self> {
+    fn new(
+        addr: &Bound<'_, PyAny>,
+        #[pyo3(from_py_with = whole)] prefix_len: i64,
+    ) -> PyResult<Self> {
         guarded(|| {
             let prefix = u8::try_from(prefix_len)
                 .map_err(|_| PyValueError::new_err("prefix_len is 0 to 255"))?;

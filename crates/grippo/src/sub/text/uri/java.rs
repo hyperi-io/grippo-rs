@@ -185,11 +185,12 @@ fn legal(part: &str) -> bool {
         let hex = bytes.get(at + 1..at + 3);
         hex.is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
     };
-    part.char_indices().all(|(at, c)| match c {
-        '%' => escape(at),
-        '"' | '<' | '>' | '\\' | '^' | '`' | '{' | '|' | '}' => false,
-        _ => !c.is_control() && !is_space_char(c),
-    })
+    let ascii = bytes.iter().enumerate().all(|(at, b)| match b {
+        b'%' => escape(at),
+        b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}' => false,
+        _ => *b > b' ' && *b != 0x7F,
+    });
+    ascii && (part.is_ascii() || !part.contains(|c: char| c.is_control() || is_space_char(c)))
 }
 
 /// Whether `port` is what `Integer.parseInt` reads from a URI's port: empty,

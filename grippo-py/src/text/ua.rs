@@ -9,6 +9,7 @@
 //! `grippo.ua`: `UaParser`, built from a `regexes.yaml` table already loaded as a `dict` or
 //! given as JSON text.
 
+use grippo::__private::brief_message;
 use grippo::ua::{
     Client, Device, Domain, Os, Rules, UaError as RustError, UaParser as RustParser, UserAgent,
 };
@@ -42,8 +43,14 @@ fn rules_of(table: &Bound<'_, PyAny>) -> PyResult<Rules> {
         Some(json) => json,
         None => mapping_json(table)?,
     };
+    // serde fills a struct from an array too, field by field.
+    if json.trim_ascii_start().starts_with(b"[") {
+        return Err(PyValueError::new_err(
+            "not a rule table: an array, not an object",
+        ));
+    }
     serde_json::from_slice(&json)
-        .map_err(|e| PyValueError::new_err(format!("not a rule table: {e}")))
+        .map_err(|e| PyValueError::new_err(format!("not a rule table: {}", brief_message(e))))
 }
 
 /// A `UserAgent(family, major, minor, patch, patch_minor)` row.

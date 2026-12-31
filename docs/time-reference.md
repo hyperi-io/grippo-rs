@@ -125,7 +125,7 @@ The time:
 Zones, era and week year:
 
 - `X`, `x`, `Z` - A numeric offset up to 18 hours, its minutes and seconds up to 59: `+11`, `+1100` or `+11:00`. `X` and `ZZZZZ` take `Z` for zero
-- `z`, `v`, `VV`, `ZZZZ` - A zone name: `UTC`, `GMT+01:00`, an abbreviation with one offset such as `AEST` or `PST`, an IANA tz database id, or an offset
+- `z`, `v`, `VV`, `ZZZZ` - A zone name: `UTC`, `GMT+01:00`, an abbreviation with one offset such as `AEST` or `PST`, an IANA tz database id, or an offset. An offset `X`, `x` or a shorter `Z` reads beside a name gives the instant, whichever is first
 - `G` - The era, `AD` or `BC`, where `BC` counts the year back from year 0
 - `Y` - A week-based year. Its month and day digits are read and dropped, and the date is the Sunday on or before 1 January
 
@@ -133,7 +133,7 @@ Zones, era and week year:
 
 Java resolves some patterns to less than they spell, and so does this:
 
-- `h` with no `a`, or an hour with a fraction or seconds but no minute and second, reads the date at midnight, unless `N` gave the time.
+- `h` with no `a`, `H` or `k`, or an hour with a fraction or seconds but no minute and second, reads the date at midnight, unless `N` gave the time.
 - A pattern with a month and no year takes `TimeDefaults::year`, else the year `year_rule` gives. Java takes the year it is read in, which is `YearRule::ThisYear`. One with no date at all takes the record's or batch's date under a `TimeReader`, else 1 January of `year`, else of the year `now` is in. A year with no month or day is 1 January of it, and a `D` day with no year takes `year`, else the year `now` is in.
 
 An abbreviation with one offset, such as `CET` or `PST`, is that offset. Java's other short ids name zones, such as `CST` for `America/Chicago` and `IST` for `Asia/Kolkata`, and they and IANA ids need `time-tz`. Other abbreviations are misses. A region id the database doesn't spell exactly, such as `Mars/Olympus_Mons` or `australia/sydney`, is `TimeError::Zone`, with a year in the text or without one. A letter grippo doesn't read, such as `Q` or `K`, a letter beside `Y` other than `M L d D w W F H k m s S`, an unclosed quote or a `]` with no `[` is a `FormatError::Pattern` when the format is built.

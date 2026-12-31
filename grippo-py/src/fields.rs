@@ -12,6 +12,7 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+use grippo::__private::Brief;
 use grippo::LiteralSet as RustLiteralSet;
 use grippo::field::{Edge, FIELDS, Field as GrokField, SEMVER, Scan, checked, field, validator};
 use grippo::strmatch::{BacktrackLimitError, Hold, Match, StrMatcher as RustMatcher};
@@ -74,8 +75,9 @@ impl Field {
     #[pyo3(signature = (name, *, validate=false))]
     fn new(name: &str, validate: bool) -> PyResult<Self> {
         guarded(|| {
-            let field = field(name)
-                .ok_or_else(|| PyValueError::new_err(format!("no field named {name:?}")))?;
+            let field = field(name).ok_or_else(|| {
+                PyValueError::new_err(format!("no field named {:?}", Brief(name)))
+            })?;
             let own = validate.then(|| checked(name)).flatten();
             Ok(Self {
                 grok: own.unwrap_or(field),
@@ -280,9 +282,9 @@ fn covering(
 ) -> Result<Option<Match>, BacktrackLimitError> {
     let (mut found, mut from) = (last, last.map_or(at, |m| m.end));
     while found.is_none_or(|m| m.start < at && m.end <= at) {
-        found = regex.try_find_from(hay.as_bytes(), from)?;
+        found = regex.try_find_from_str(hay, from)?;
         let Some(m) = found else { break };
-        from = hay.ceil_char_boundary(m.end.max(m.start + 1));
+        from = m.end.max(m.start + 1);
     }
     Ok(found)
 }

@@ -79,6 +79,7 @@ fn an_s3_value_keeps_the_quotes_inside_it() {
         // Six words and a quote aren't the columns after a request.
         ["GET /b?q=\"x\" a b c d e f \"y\"", "-", "curl"],
         ["GET /b HTTP/1.1", "-", "a \"b\" c d e f g h \"i\""],
+        ["GET /b HTTP/1.1", "-", "x\" 404 - - 0 0 0 - y"],
     ] {
         let line = s3_with(quoted);
         let got = read(&p, &line).unwrap();
@@ -91,6 +92,13 @@ fn an_s3_value_keeps_the_quotes_inside_it() {
         );
         assert_eq!(of("http_status"), "200", "{line}");
         assert_eq!(of("source_region"), "us-east-1", "{line}");
+    }
+    // Two spaces part columns as one does.
+    for (one, two) in [(" 200 -", "  200  -"), (" \"-\" ", "  \"-\"  ")] {
+        assert_eq!(
+            read(&p, &S3.replace(one, two)).unwrap(),
+            read(&p, S3).unwrap()
+        );
     }
     // A value it has none of may be a `-` with no quotes.
     for [referer, agent] in [["-", "-"], ["-", "a \"b\" c"], ["x \"y\"", "-"]] {
@@ -128,6 +136,42 @@ fn an_s3_value_keeps_the_quotes_inside_it() {
         };
         assert!(line[offset..].starts_with(value), "{line}");
     }
+    // A version id of digits isn't a status with a request's columns after it.
+    let short = format!("{} 123 HOST", S3.split_once(" - 10S").unwrap().0);
+    for (tail, fields) in [(" - - - - -", 24), (" SigV4 - - - - - - -", 27)] {
+        let got = read(&p, &(short.clone() + tail)).unwrap();
+        assert_eq!(got.len(), fields, "{tail}");
+        assert_eq!(got[17].1, "123", "{tail}");
+    }
+    // AWS quotes a request, a referer and a user agent alone, and a bare referer hides no second close.
+    let bare = |request| s3_with([request, "-", "-"]).replace("\"-\"", "-");
+    let forged = bare("GET /b\" 404 - - 0 0 0 - \"HTTP/1.1");
+    let three = |gaps: [&str; 2]| {
+        s3_with(["GET /b HTTP/1.1", "x", &format!("y\"{}\"z", gaps[1])])
+            .replace("\"x\" ", &format!("\"x\"{}", gaps[0]))
+    };
+    let (owner, rest) = S3.split_once(' ').unwrap();
+    let lines = [
+        format!("\"{owner}\" {rest}"),
+        bare("GET /b HTTP/1.1")
+            .replace("- 10S62", "\"v1\" 10S62")
+            .replace("SigV4", "\"SigV4\""),
+        forged.replace("1\" 200", "1\"  200"),
+        forged.replace(' ', "  "),
+        forged,
+        three(["  ", "  "]),
+        three([" ", "  "]),
+        three(["  ", " "]),
+        serde_json::json!({ "log": S3 }).to_string(),
+        serde_json::json!([S3]).to_string(),
+        serde_json::json!(S3).to_string(),
+        serde_json::to_string_pretty(&[S3]).unwrap(),
+        format!("[ {} ]", serde_json::json!(S3)),
+        serde_json::json!({ "log": bare("-") }).to_string(),
+    ];
+    let refused = |line: &&String| matches!(read(&p, line), Err(ParseError::Malformed { .. }));
+    let taken: Vec<&String> = lines.iter().filter(|line| !refused(line)).collect();
+    assert!(taken.is_empty(), "{taken:#?}");
 }
 
 /// The fields `p` writes for `line`, by name.

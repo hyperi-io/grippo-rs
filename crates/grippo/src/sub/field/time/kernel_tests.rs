@@ -1720,7 +1720,11 @@ fn edge_floats() -> Vec<f64> {
         f64::MAX,
         f64::MIN_POSITIVE,
     ];
-    for edge in [2_f64.powi(33), 2_f64.powi(43), 2_f64.powi(53)] {
+    for edge in [
+        8_589_934_592.0_f64,
+        8_796_093_022_208.0,
+        9_007_199_254_740_992.0,
+    ] {
         for f in [
             edge.next_down(),
             edge,
@@ -2022,6 +2026,8 @@ proptest! {
         for _ in 0..step.abs() {
             f = if step < 0 { f.next_down() } else { f.next_up() };
         }
+        // From 2^33 up the gate leaves the float to the count kernel.
+        prop_assume!(f.abs() < 8_589_934_592.0);
         prop_assert_eq!(
             gate_float(Count::Seconds, f),
             count_float(EpochUnit::Seconds, f),

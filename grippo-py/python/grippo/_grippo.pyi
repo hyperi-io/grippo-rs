@@ -726,9 +726,40 @@ _ERROR_NAMES: tuple[str, ...]
 
 _RePattern: type[Any]
 _ReMatch: type[Any]
+_RegexPattern: type[Any]
+_RegexMatch: type[Any]
+
+def _brief_message(part: object) -> str:
+    """Return `part` as an error shows it, a long name in it cut."""
 
 def _re_compile(pattern: Any, flags: Any) -> Any:
     """Return `pattern` compiled, by grippo where `grippo.re` takes it and by `re` elsewhere."""
+
+@final
+class _PygrokMatcher:
+    """A pattern of `grippo.pygrok` on grippo's grok."""
+
+    def __new__(cls, text: str, names: Sequence[str]) -> Self:
+        """Compile `text`, whose groups `g0000`, `g0001` and on stand for `names`.
+
+        Raises:
+            ValueError: For a pattern grippo doesn't take.
+        """
+
+    def groupdict(self, text: str) -> Any:
+        """Return the first match's groups, `None` for no match, or `NotImplemented`."""
+
+    def __reduce__(self) -> tuple[type[Self], tuple[str, list[str]]]:
+        """Return what a pickle builds the matcher from."""
+
+def _pygrok_patterns() -> list[tuple[str, str]]:
+    """Return the grok crate's default patterns, by name."""
+
+def _regex_compile(pattern: Any, flags: Any) -> Any:
+    """Return `pattern` compiled by grippo, or `None` where `regex` compiles it."""
+
+def _regex_own(ours: Any) -> Any:
+    """Return `regex`'s own pattern or match for one of `grippo.regex`'s."""
 
 def _detached_calls() -> int:
     """Return how many calls have released the GIL since the module loaded.
@@ -1757,8 +1788,7 @@ def convert_to_bool(value: object) -> bool:
     """Return `value` as a `bool`: a `bool`, or a `str` read as `parse_bool` reads it.
 
     Raises:
-        ConvertError: `not_boolean` for anything else, a number included, and
-            `out_of_range` for an `int` past Python's digit limit.
+        ConvertError: `not_boolean` for anything else, a number included.
         TypeError: For a value of any other type.
     """
 
@@ -1766,8 +1796,7 @@ def convert_to_ip(value: object) -> IpText:
     """Return `value`, a `str`, as an IP address.
 
     Raises:
-        ConvertError: `not_ip` for anything else, and `out_of_range` for an `int`
-            past Python's digit limit.
+        ConvertError: `not_ip` for anything else.
         TypeError: For a value of a type that isn't `None`, `bool`, `int`,
             `float`, `str`, list, tuple or dict.
     """
@@ -3462,9 +3491,9 @@ class XmlPathSet:
     ) -> Self:
         """Parse `paths`, in the order given, one slot each.
 
-        `check_names` checks each skipped element's close tag names it and
-        refuses a name holding a quote, so a fault is `XmlError` for every
-        path read past it.
+        `check_names` checks each skipped element's close tag names it, but
+        for a child after the last one wanted, and refuses a name holding a
+        quote, so a fault it finds is `XmlError` for every path read past it.
 
         Raises:
             ValueError: For a path that doesn't parse, or a prefix no

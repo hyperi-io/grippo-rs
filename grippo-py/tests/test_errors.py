@@ -19,6 +19,7 @@ import itertools
 import pickle
 from collections.abc import Callable
 from types import MappingProxyType
+from typing import Any
 
 import grippo
 import pytest
@@ -446,3 +447,111 @@ def test_a_parse_error_held_on_a_result_is_classed_too() -> None:
     result = grippo.ParsePlan("ndjson", fallback="reject").parse('{"a": 1')
     assert result.error is not None
     assert result.error.error_class == "malformed"
+
+
+def _long(prefix: str = "") -> str:
+    return prefix + "n" * (1 << 20)
+
+
+# What the message still says, and a call that quotes a long name.
+LONG_NAMES: list[tuple[str, Callable[[], object]]] = [
+    ("closes <r>", lambda: grippo.xml.to_records(f"<r></{_long()}></r>".encode())),
+    ("expected", lambda: grippo.xml.XmlConfig({_long(): 1})),
+    ("no field named", lambda: Field(_long())),
+    ("expected", lambda: grippo.grok.Grok.from_config("g", {_long(): 1})),
+    ("not one character", lambda: grippo.compose.Chars.range(_long(), "z")),
+    ("no charset labelled", lambda: grippo.charset.Transcoder(_long())),
+    ("dialect is one of", lambda: StrMatcher("a", dialect=_long())),
+    ("no tier named", lambda: StrMatcher("a", min_tier=_long())),
+    ("letter Q", lambda: grippo.time.TimeFormat.strptime(_long("Q"), "java")),
+    ("profile is one of", lambda: grippo.time.TimeFormat.iso(profile=_long())),
+    ("expected", lambda: grippo.framing.FramingPlan({"kind": _long()})),
+    ("no layer named", lambda: ScrubRules(layers=[_long()])),
+    ("redaction is", lambda: Scrubber(redaction=_long())),
+    ("not an IP address", lambda: grippo.ip.IpNetwork(_long(), 8)),
+    (
+        "bytes or str, not",
+        lambda: grippo.ParsePlan("ndjson").parse(type(_long(), (), {})()),
+    ),
+    (
+        "repeats",
+        lambda: grippo.read_path(f'{{"{_long()}":1,"{_long()}":2}}', [_long()]),
+    ),
+    ("regex syntax error", lambda: StrMatcher(_long("("))),
+    ("regex syntax error", lambda: grippo.StrMatcherSet([_long("(")])),
+    ("glob", lambda: grippo.GlobMatcher(_long("["))),
+    (
+        "start pattern",
+        lambda: grippo.framing.FramingPlan({"kind": "multi_line", "start": _long("(")}),
+    ),
+    (
+        "pair_pattern",
+        lambda: grippo.format.kv_pairs("a=1", {"pair_pattern": _long("(")}),
+    ),
+    (
+        "an ipaddress address, not",
+        lambda: grippo.ip.IpNetwork(type(_long(), (), {"packed": 5})(), 8),
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("why", "call"), LONG_NAMES, ids=[str(i) for i in range(len(LONG_NAMES))]
+)
+def test_a_long_name_is_cut_in_the_message(
+    why: str, call: Callable[[], object]
+) -> None:
+    with pytest.raises((GrippoError, ValueError, TypeError)) as caught:
+        call()
+    assert not isinstance(caught.value, PanicError)
+    shown = str(caught.value)
+    assert why in shown
+    assert "n" * 50 in shown and "n" * 65 not in shown and "..." in shown
+
+
+@pytest.mark.parametrize(
+    "quoting",
+    [
+        lambda name: grippo.convert.to_int(type(name, (), {})()),
+        lambda name: grippo.PathSet([grippo.path.Path.whole_key_first(name)]),
+    ],
+    ids=["type", "path"],
+)
+def test_a_name_with_spaces_is_cut_past_64_bytes(
+    quoting: Callable[[str], object],
+) -> None:
+    name = ("ab " * 22)[:64]
+    for given, shown in ((name, name), (name + "b", name + "...")):
+        with pytest.raises((ValueError, TypeError)) as caught:
+            quoting(given)
+        assert shown in str(caught.value) and name + "b" not in str(caught.value)
+
+
+class _Unprintable:
+    def __str__(self) -> str:
+        raise RuntimeError("no text")
+
+
+@pytest.mark.parametrize("why", ["a \ud800", None, 5, b"x", _Unprintable()])
+@pytest.mark.parametrize("span", [(0, 1), None, (1,), (10**5000, _Unprintable())])
+def test_a_refusal_built_in_python_always_has_text(why: Any, span: Any) -> None:
+    refusal = grippo.Refusal(why, span, "malformed")
+    assert isinstance(str(refusal), str)
+    assert refusal.why is why and refusal.span is span
+    if why == "a \ud800" and span == (0, 1):
+        assert str(refusal).startswith("a ") and str(refusal).endswith(" at 0..1")
+    assert isinstance(str(grippo.ParseError(why, None, why)), str)
+
+
+def test_a_cut_message_leaves_the_attributes_whole() -> None:
+    name = _long()
+    with pytest.raises(grippo.ResolveError) as caught:
+        grippo.ParsePlan(name)
+    assert caught.value.name == name and len(str(caught.value)) < 1024
+    document = f'<?xml version="1.0" encoding="{name}"?><r/>'
+    with pytest.raises(grippo.xml.XmlError) as refused:
+        grippo.xml.to_records(document.encode())
+    assert refused.value.label == name and len(str(refused.value)) < 1024
+    with pytest.raises(grippo.Refusal) as unread:
+        Program.compile("1 " + name[:90_000])
+    assert name[:90_000] in unread.value.why and len(str(unread.value)) < 1024

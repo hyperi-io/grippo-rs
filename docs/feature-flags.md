@@ -24,7 +24,7 @@ Everything that isn't a stock format or a decoder:
 | [`framing`](framing.md) | `false` | The `stream`, `container` and `json_pointer` framers |
 | `full` | `false` | Every format and decoder, `grok` and `backtracking` |
 | `glob` | `false` | `strmatch::GlobMatcher`: globs on the cheapest engine |
-| [`grok`](grok.md) | `false` | Grok patterns run as a `Parser` |
+| [`grok`](grok.md) | `false` | Grok as a `Parser`, and [`grok_crate`](grok-crate.md) |
 | `grok-meter` | `false` | For tests: bytes charged to missed field scans |
 | `html` | `false` | `html::strip_html`, an HTML fragment's text |
 | [`json`](json.md) | `false` | `json::depth_within`, `Paths`, `LiteralRowSet`, `KeyIndex` |
