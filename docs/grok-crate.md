@@ -50,6 +50,23 @@ These are instructions a line on real logs, with `with_alias_only` on. `crates/g
 
 Two rows are slower: `%{SYSLOGLINE}` behind a stray quote, by 2%, and behind a priority, by 25%. grippo's own [grok](grok.md) takes 3,709 on the first row and 6,979 on the sixth, as its patterns are written for its scanners.
 
+A short pattern can be slower than on the `grok` crate. These are instructions a line on a web server's access log, with grippo's own grok beside the two:
+
+| Pattern | `grok` | `grippo::grok_crate` | `grippo::grok` |
+| --- | ---: | ---: | ---: |
+| `%{COMMONAPACHELOG}` | 12,388 | 11,019 | 6,258 |
+| `%{WORD:w}` | 2,092 | 1,182 | 868 |
+| `%{IPORHOST:h}` | 4,195 | 2,302 | 1,262 |
+| `%{NUMBER:n}` | 2,668 | 1,829 | 1,933 |
+| `%{HTTPDATE:when}` | 3,896 | 10,282 | 2,754 |
+| `" %{INT:status} %{INT:bytes}` | 2,973 | 5,914 | 2,243 |
+| `%{QS:q}` | 6,223 | 27,079 | 2,520 |
+| `%{MONTH:m}` | 9,907 | 27,801 | 1,778 |
+| `%{TIMESTAMP_ISO8601:t}`, no match | 16,330 | 24,227 | 1,448 |
+| `%{UUID:u}`, no match | 4,426 | 19,228 | 1,308 |
+
+The last six are slower with the import changed, by 1.5 to 4.4 times. Their matches start partway along the line, or nowhere, and `grippo::grok_crate` tries the pattern at each character that can start one. Move such a pattern to [`grippo::grok`](grok.md), which is faster than the `grok` crate on every row.
+
 Your build also stops compiling Oniguruma, a C library.
 
 ## What costs more

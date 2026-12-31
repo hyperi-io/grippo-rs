@@ -74,6 +74,16 @@ const RULES: &[(&str, &str, Files, &[&str])] = &[
         ACCESS,
         &["none"],
     ),
+    ("common", "%{COMMONAPACHELOG}", COMMON, &["none"]),
+    ("word", "%{WORD:w}", COMMON, &["none"]),
+    ("host", "%{IPORHOST:h}", COMMON, &["none"]),
+    ("number", "%{NUMBER:n}", COMMON, &["none"]),
+    ("date", "%{HTTPDATE:when}", COMMON, &["none"]),
+    ("status", "\" %{INT:status} %{INT:bytes}", COMMON, &["none"]),
+    ("quoted", "%{QS:q}", COMMON, &["none"]),
+    ("month", "%{MONTH:m}", COMMON, &["none"]),
+    ("iso_miss", "%{TIMESTAMP_ISO8601:t}", COMMON, &["none"]),
+    ("uuid_miss", "%{UUID:u}", COMMON, &["none"]),
 ];
 
 /// `line`, the `n`th of its file, behind `prefix`. The times and numbers move with `n`, so no two
